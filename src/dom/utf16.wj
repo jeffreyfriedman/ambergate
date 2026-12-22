@@ -1,0 +1,30 @@
+// CharacterData offsets and counts are in UTF-16 code units (DOM section 4.10). Strings here are UTF-8,
+// so these helpers convert. An offset that falls inside a surrogate pair rounds down to the pair start.
+
+pub fn utf16_len(s: string) -> int {
+    let mut n = 0
+    for ch in s.chars() {
+        if (ch as int) >= 65536 { n += 2 } else { n += 1 }
+    }
+    n
+}
+
+// The code points of `s` whose UTF-16 start offset is in [from, to).
+fn slice_units(s: string, from: int, to: int) -> string {
+    let mut out = ""
+    let mut at = 0
+    for ch in s.chars() {
+        let w = if (ch as int) >= 65536 { 2 } else { 1 }
+        if at >= from && at < to { out.push(ch) }
+        at += w
+    }
+    out
+}
+
+pub fn utf16_substring(s: string, offset: int, count: int) -> string {
+    slice_units(s, offset, offset + count)
+}
+
+pub fn utf16_prefix(s: string, offset: int) -> string { slice_units(s, 0, offset) }
+
+pub fn utf16_suffix(s: string, offset: int) -> string { slice_units(s, offset, utf16_len(s) + 1) }

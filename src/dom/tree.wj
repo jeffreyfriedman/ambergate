@@ -1,0 +1,128 @@
+// Link primitives and the mutation log. Everything else mutates the tree only through
+// `link_before` and `unlink`, so the parent/first/last/prev/next invariants live in one place.
+// These work on arena indexes, do no validity checks and emit no records; insert.wj layers the
+// spec algorithms (validity, fragments, records) on top.
+use crate::dom::document::Document
+use crate::dom::node::*
+
+// Detaches slot `i` from its parent, repairing its neighbors' links. No-op for a root.
+pub fn unlink(doc: Document, i: int) {
+    let p = doc.parents[i]
+    if p < 0 { return }
+    let pr = doc.prevs[i]
+    let nx = doc.nexts[i]
+    if pr >= 0 { doc.nexts[pr] = nx } else { doc.firsts[p] = nx }
+    if nx >= 0 { doc.prevs[nx] = pr } else { doc.lasts[p] = pr }
+    doc.parents[i] = -1
+    doc.prevs[i] = -1
+    doc.nexts[i] = -1
+}
+
+// Links detached slot `node` under `parent` immediately before `before` (append when `before` < 0).
+pub fn link_before(doc: Document, parent: int, node: int, before: int) {
+    doc.parents[node] = parent
+    if before < 0 {
+        let last = doc.lasts[parent]
+        doc.prevs[node] = last
+        doc.nexts[node] = -1
+        if last >= 0 { doc.nexts[last] = node } else { doc.firsts[parent] = node }
+        doc.lasts[parent] = node
+    } else {
+        let pr = doc.prevs[before]
+        doc.prevs[node] = pr
+        doc.nexts[node] = before
+        if pr >= 0 { doc.nexts[pr] = node } else { doc.firsts[parent] = node }
+        doc.prevs[before] = node
+    }
+}
+
+// The next slot in tree order after `i` within the subtree rooted at `root`, or -1.
+pub fn next_index(doc: Document, i: int, root: int) -> int {
+    if doc.firsts[i] >= 0 { return doc.firsts[i] }
+    let mut n = i
+    while n >= 0 && n != root {
+        if doc.nexts[n] >= 0 { return doc.nexts[n] }
+        n = doc.parents[n]
+    }
+    -1
+}
+
+// The next slot in tree order after the whole subtree of `i`, staying inside `root`, or -1.
+pub fn next_skipping_children(doc: Document, i: int, root: int) -> int {
+    let mut n = i
+    while n >= 0 && n != root {
+        if doc.nexts[n] >= 0 { return doc.nexts[n] }
+        n = doc.parents[n]
+    }
+    -1
+}
+
+// Slots of the inclusive descendants of `i`, in tree order.
+pub fn subtree_indexes(doc: Document, i: int) -> Vec<int> {
+    let mut out: Vec<int> = []
+    let mut n = i
+    while n >= 0 {
+        out.push(n)
+        n = next_index(doc, n, i)
+    }
+    out
+}
+
+// Sets the owner document of `i` and all its descendants (and template contents).
+pub fn set_owner(doc: Document, i: int, owner: NodeId) {
+    for n in subtree_indexes(doc, i) {
+        doc.owners[n] = owner.index
+        doc.owner_gens[n] = owner.gen
+        let c = doc.contents[n]
+        if c >= 0 { set_owner(doc, c, owner) }
+    }
+}
+
+// ---- the mutation log ----
+
+fn empty_record(kind: string, target: NodeId) -> MutationRecord {
+    MutationRecord {
+        kind: kind, target: target, added: [], removed: [],
+        previous_sibling: NodeId::none(), next_sibling: NodeId::none(),
+        attribute_name: "", attribute_namespace: "", old_value: "", has_old_value: false,
+    }
+}
+
+pub fn queue_child_list(doc: Document, target: NodeId, added: Vec<NodeId>, removed: Vec<NodeId>, prev: NodeId, next: NodeId) {
+    if !doc.recording { return }
+    let mut r = empty_record("childList", target)
+    r.added = added
+    r.removed = removed
+    r.previous_sibling = prev
+    r.next_sibling = next
+    doc.records.push(r)
+}
+
+pub fn queue_attribute(doc: Document, target: NodeId, name: string, ns: string, old_value: string, had_old: bool) {
+    if !doc.recording { return }
+    let mut r = empty_record("attributes", target)
+    r.attribute_name = name
+    r.attribute_namespace = ns
+    r.old_value = old_value
+    r.has_old_value = had_old
+    doc.records.push(r)
+}
+
+pub fn queue_character_data(doc: Document, target: NodeId, old_value: string) {
+    if !doc.recording { return }
+    let mut r = empty_record("characterData", target)
+    r.old_value = old_value
+    r.has_old_value = true
+    doc.records.push(r)
+}
+
+impl Document {
+    // Removes and returns the records queued so far (the MutationObserver "take records" step).
+    pub fn take_records(self) -> Vec<MutationRecord> {
+        let out = self.records
+        self.records = []
+        out
+    }
+
+    pub fn set_recording(self, on: bool) { self.recording = on }
+}

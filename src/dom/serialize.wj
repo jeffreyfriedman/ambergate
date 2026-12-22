@@ -1,0 +1,98 @@
+// Canonical tree serializer in the html5lib tree-construction test format ("| <html>" lines).
+// Used as the tree builder's conformance gate: the expected `#document` section of a test is
+// compared with `serialize_children(doc, document)`.
+//
+//   | <!DOCTYPE html "public" "system">     (ids only when either is non-empty)
+//   | <html>
+//   |   <head>
+//   |     attr="value"                        (attributes sorted by name, one level deeper)
+//   |   "text"
+//   |   <!-- comment -->
+//   |   <?target data>
+//   | <svg path>                             (foreign elements are prefixed svg / math)
+//   |   xlink href="x"                       (namespaced attributes: "prefix local")
+//   | <template>
+//   |   content                              (template contents, one level deeper)
+use crate::dom::document::Document
+use crate::dom::node::*
+
+fn indent(depth: int) -> string {
+    let mut s = "| "
+    let mut i = 0
+    while i < depth {
+        s = "${s}  "
+        i += 1
+    }
+    s
+}
+
+fn element_label(doc: Document, id: NodeId) -> string {
+    let ns = doc.namespace(id)
+    if ns == SVG_NS { "svg ${doc.local_name(id)}" }
+    else if ns == MATHML_NS { "math ${doc.local_name(id)}" }
+    else { doc.local_name(id) }
+}
+
+fn attr_label(a: Attr) -> string {
+    if a.prefix.len() > 0 { "${a.prefix} ${a.local}" } else { a.local }
+}
+
+// Attributes sorted by display name (code point order).
+fn sorted_attrs(list: Vec<Attr>) -> Vec<Attr> {
+    let mut out: Vec<Attr> = []
+    for a in list {
+        let mut pos = out.len() as int
+        while pos > 0 && attr_label(out[pos - 1]) > attr_label(a) { pos -= 1 }
+        out.insert(pos, a)
+    }
+    out
+}
+
+fn write_children(doc: Document, parent: NodeId, depth: int, lines: Vec<string>) {
+    for c in doc.children(parent) { write_node(doc, c, depth, lines) }
+}
+
+fn write_node(doc: Document, id: NodeId, depth: int, lines: Vec<string>) {
+    let k = doc.kind(id)
+    let pad = indent(depth)
+    if k == ELEMENT_NODE {
+        lines.push("${pad}<${element_label(doc, id)}>")
+        for a in sorted_attrs(doc.attributes(id)) {
+            lines.push("${indent(depth + 1)}${attr_label(a)}=\"${a.value}\"")
+        }
+        let contents = doc.template_contents(id)
+        if contents.is_some() {
+            lines.push("${indent(depth + 1)}content")
+            write_children(doc, contents, depth + 2, lines)
+        }
+        write_children(doc, id, depth + 1, lines)
+    } else if k == TEXT_NODE {
+        lines.push("${pad}\"${doc.data(id)}\"")
+    } else if k == COMMENT_NODE {
+        lines.push("${pad}<!-- ${doc.data(id)} -->")
+    } else if k == PROCESSING_INSTRUCTION_NODE {
+        lines.push("${pad}<?${doc.local_name(id)} ${doc.data(id)}>")
+    } else if k == DOCUMENT_TYPE_NODE {
+        let pub_id = doc.data(id)
+        let sys_id = doc.extras[id.index]
+        if pub_id.len() > 0 || sys_id.len() > 0 {
+            lines.push("${pad}<!DOCTYPE ${doc.local_name(id)} \"${pub_id}\" \"${sys_id}\">")
+        } else {
+            lines.push("${pad}<!DOCTYPE ${doc.local_name(id)}>")
+        }
+    }
+}
+
+// The lines for the children of `root` (a Document or DocumentFragment), joined by "\n", no trailing newline.
+pub fn serialize_children(doc: Document, root: NodeId) -> string {
+    let mut lines: Vec<string> = []
+    write_children(doc, root, 0, lines)
+    lines.join("\n")
+}
+
+// The lines for one node and its subtree.
+pub fn serialize_node(doc: Document, id: NodeId) -> string {
+    let mut lines: Vec<string> = []
+    write_node(doc, id, 0, lines)
+    lines.join("\n")
+}

@@ -1,0 +1,108 @@
+// Node cloning (DOM "clone a node") and arena release.
+use crate::dom::document::Document
+use crate::dom::insert
+use crate::dom::node::*
+use crate::dom::tree
+
+// Shallow copy of slot `i` owned by document slot `owner` (a Document copy owns itself).
+fn clone_one(doc: Document, i: int, owner: NodeId) -> NodeId {
+    let k = doc.kinds[i]
+    let mut c = NodeId::none()
+    if k == ELEMENT_NODE {
+        c = doc.new_element(owner, doc.nss[i], doc.prefixes[i], doc.locals[i])
+        let mut list: Vec<Attr> = []
+        for a in doc.attrs[i] { list.push(Attr { ns: a.ns, prefix: a.prefix, local: a.local, value: a.value }) }
+        doc.attrs[c.index] = list
+    } else if k == TEXT_NODE {
+        c = doc.new_text(owner, doc.datas[i])
+    } else if k == COMMENT_NODE {
+        c = doc.new_comment(owner, doc.datas[i])
+    } else if k == PROCESSING_INSTRUCTION_NODE {
+        c = doc.new_pi(owner, doc.locals[i], doc.datas[i])
+    } else if k == DOCUMENT_TYPE_NODE {
+        c = doc.new_doctype(owner, doc.locals[i], doc.datas[i], doc.extras[i])
+    } else if k == DOCUMENT_FRAGMENT_NODE {
+        c = doc.new_fragment(owner)
+    } else {
+        c = doc.new_document(doc.htmls[i])
+        doc.extras[c.index] = doc.extras[i]
+    }
+    c
+}
+
+fn clone_children(doc: Document, from: int, to: NodeId, owner: NodeId) {
+    let mut ch = doc.firsts[from]
+    while ch >= 0 {
+        let cc = clone_rec(doc, ch, owner, true)
+        tree::link_before(doc, to.index, cc.index, -1)
+        ch = doc.nexts[ch]
+    }
+}
+
+fn clone_rec(doc: Document, i: int, owner: NodeId, deep: bool) -> NodeId {
+    let c = clone_one(doc, i, owner)
+    let own = if doc.kinds[i] == DOCUMENT_NODE { c } else { owner }
+    if deep {
+        clone_children(doc, i, c, own)
+        // Template cloning steps: the contents are copied only for a deep clone.
+        if doc.kinds[i] == ELEMENT_NODE && doc.contents[i] >= 0 && doc.contents[c.index] >= 0 {
+            clone_children(doc, doc.contents[i], doc.id_at(doc.contents[c.index]), own)
+        }
+    }
+    c
+}
+
+// Node.cloneNode. The copy is detached, in the original's document (a cloned Document is its own).
+pub fn clone_node(doc: Document, node: NodeId, deep: bool) -> Result<NodeId, DomError> {
+    if !doc.is_live(node) { return Err(DomError::StaleNode) }
+    Ok(clone_rec(doc, node.index, doc.owner_document(node), deep))
+}
+
+// Detaches `node` (with a record) and frees its whole subtree; every id into it goes stale.
+pub fn release(doc: Document, node: NodeId) -> Result<(), DomError> {
+    if !doc.is_live(node) { return Err(DomError::StaleNode) }
+    // A template contents fragment lives and dies with its host template.
+    if doc.hosts[node.index] >= 0 { return Err(DomError::InvalidState) }
+    insert::remove_node(doc, node, false)
+    for i in tree::subtree_indexes(doc, node.index) {
+        let c = doc.contents[i]
+        if c >= 0 { release_slots(doc, c) }
+        doc.release_slot(i)
+    }
+    Ok(())
+}
+
+fn release_slots(doc: Document, i: int) {
+    for n in tree::subtree_indexes(doc, i) {
+        let c = doc.contents[n]
+        if c >= 0 { release_slots(doc, c) }
+        doc.release_slot(n)
+    }
+}
+
+// Node.isEqualNode: structural equality of two subtrees.
+pub fn is_equal_node(doc: Document, a: NodeId, b: NodeId) -> bool {
+    if !doc.is_live(a) || !doc.is_live(b) { return false }
+    let i = a.index
+    let j = b.index
+    if doc.kinds[i] != doc.kinds[j] { return false }
+    if doc.locals[i] != doc.locals[j] || doc.datas[i] != doc.datas[j] || doc.extras[i] != doc.extras[j] { return false }
+    if doc.nss[i] != doc.nss[j] || doc.prefixes[i] != doc.prefixes[j] { return false }
+    if doc.attrs[i].len() != doc.attrs[j].len() { return false }
+    for x in doc.attrs[i] {
+        let mut found = false
+        for y in doc.attrs[j] {
+            if x.ns == y.ns && x.local == y.local && x.value == y.value { found = true }
+        }
+        if !found { return false }
+    }
+    let ca = doc.children(a)
+    let cb = doc.children(b)
+    if ca.len() != cb.len() { return false }
+    let mut k = 0
+    while k < ca.len() as int {
+        if !is_equal_node(doc, ca[k], cb[k]) { return false }
+        k += 1
+    }
+    true
+}

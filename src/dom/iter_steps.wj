@@ -1,0 +1,44 @@
+// NodeIterator "pre-removing steps" (DOM section 6.1): before a node leaves the tree, every
+// registered NodeIterator whose reference sits inside it is moved so it stays valid.
+use crate::dom::document::Document
+use crate::dom::traverse
+use crate::dom::tree
+
+// The first node after the subtree of `removed`, inside `root`, in tree order; none if there is none.
+fn following_outside(doc: Document, removed: int, root: int) -> int {
+    tree::next_skipping_children(doc, removed, root)
+}
+
+pub fn run_pre_removing_steps(doc: Document, removed: int) {
+    let mut k = 0
+    while k < doc.iters.len() as int {
+        if doc.iters[k].active {
+            let root = doc.iters[k].root
+            let reference = doc.iters[k].reference
+            if doc.is_live(root) && doc.is_live(reference) && removed != root.index {
+                if traverse::is_inclusive_ancestor(doc, doc.id_at(removed), reference)
+                    && traverse::is_inclusive_ancestor(doc, root, doc.id_at(removed)) {
+                    let mut done = false
+                    if doc.iters[k].pointer_before {
+                        let nx = following_outside(doc, removed, root.index)
+                        if nx >= 0 {
+                            doc.iters[k].reference = doc.id_at(nx)
+                            done = true
+                        } else {
+                            doc.iters[k].pointer_before = false
+                        }
+                    }
+                    if !done {
+                        let pr = doc.prevs[removed]
+                        if pr < 0 {
+                            doc.iters[k].reference = doc.id_at(doc.parents[removed])
+                        } else {
+                            doc.iters[k].reference = traverse::last_inclusive_descendant(doc, doc.id_at(pr))
+                        }
+                    }
+                }
+            }
+        }
+        k += 1
+    }
+}

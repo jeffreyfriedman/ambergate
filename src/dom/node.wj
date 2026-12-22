@@ -1,0 +1,119 @@
+// Plain types of the DOM arena: ids, attributes, errors, mutation records, iterator state.
+// Kept free of logic so every other dom module can depend on it without cycles.
+
+// A handle to a node. `index` addresses the arena slot; `gen` is the slot's generation when the
+// id was issued, so an id that outlives its node (the slot was freed and maybe reused) is detected;
+// `arena` names the issuing Document arena (arenas are numbered from 1; 0 is the "none" id), so an
+// id from another arena is refused.
+pub struct NodeId {
+    pub index: int,
+    pub gen: int,
+    pub arena: int,
+}
+
+impl NodeId {
+    pub fn none() -> NodeId { NodeId { index: -1, gen: 0, arena: 0 } }
+    pub fn is_none(self) -> bool { self.index < 0 }
+    pub fn is_some(self) -> bool { self.index >= 0 }
+    pub fn same(self, other: NodeId) -> bool { self.index == other.index && self.gen == other.gen && self.arena == other.arena }
+}
+
+// Node kinds use the DOM `nodeType` values.
+pub const ELEMENT_NODE: int = 1
+pub const TEXT_NODE: int = 3
+pub const PROCESSING_INSTRUCTION_NODE: int = 7
+pub const COMMENT_NODE: int = 8
+pub const DOCUMENT_NODE: int = 9
+pub const DOCUMENT_TYPE_NODE: int = 10
+pub const DOCUMENT_FRAGMENT_NODE: int = 11
+
+pub const HTML_NS: string = "http://www.w3.org/1999/xhtml"
+pub const MATHML_NS: string = "http://www.w3.org/1998/Math/MathML"
+pub const SVG_NS: string = "http://www.w3.org/2000/svg"
+pub const XLINK_NS: string = "http://www.w3.org/1999/xlink"
+pub const XML_NS: string = "http://www.w3.org/XML/1998/namespace"
+pub const XMLNS_NS: string = "http://www.w3.org/2000/xmlns/"
+
+// One attribute. Namespace and prefix use "" for null (the DOM normalizes an empty namespace to null).
+pub struct Attr {
+    pub ns: string,
+    pub prefix: string,
+    pub local: string,
+    pub value: string,
+}
+
+impl Attr {
+    // A plain attribute: null namespace, null prefix.
+    pub fn new(local: string, value: string) -> Attr {
+        Attr { ns: "", prefix: "", local: local, value: value }
+    }
+
+    // The qualified name: prefix:local, or local when the prefix is null.
+    pub fn qualified_name(self) -> string {
+        if self.prefix.len() == 0 { self.local } else { "${self.prefix}:${self.local}" }
+    }
+}
+
+// The DOM exceptions the core can raise, named as in the spec's exception table.
+pub enum DomError {
+    HierarchyRequest,
+    NotFound,
+    InvalidCharacter,
+    Namespace,
+    InvalidState,
+    Syntax,
+    NotSupported,
+    IndexSize,
+    InvalidNodeType,
+    // The id does not name a live node (freed, or issued by another arena).
+    StaleNode,
+}
+
+impl DomError {
+    pub fn name(self) -> string {
+        match self {
+            DomError::HierarchyRequest => "HierarchyRequestError",
+            DomError::NotFound => "NotFoundError",
+            DomError::InvalidCharacter => "InvalidCharacterError",
+            DomError::Namespace => "NamespaceError",
+            DomError::InvalidState => "InvalidStateError",
+            DomError::Syntax => "SyntaxError",
+            DomError::NotSupported => "NotSupportedError",
+            DomError::IndexSize => "IndexSizeError",
+            DomError::InvalidNodeType => "InvalidNodeTypeError",
+            DomError::StaleNode => "StaleNodeError",
+        }
+    }
+}
+
+// A mutation record (DOM section 4.3.1). `kind` is "childList", "attributes" or "characterData".
+// Unused fields hold NodeId::none() / empty strings. Records are appended to the document log in
+// the order the mutations happened.
+pub struct MutationRecord {
+    pub kind: string,
+    pub target: NodeId,
+    pub added: Vec<NodeId>,
+    pub removed: Vec<NodeId>,
+    pub previous_sibling: NodeId,
+    pub next_sibling: NodeId,
+    pub attribute_name: string,
+    pub attribute_namespace: string,
+    pub old_value: string,
+    pub has_old_value: bool,
+}
+
+// State of a registered NodeIterator. The arena owns it so removals can run the spec's
+// pre-removing steps over every live iterator.
+pub struct IterState {
+    pub root: NodeId,
+    pub reference: NodeId,
+    pub pointer_before: bool,
+    pub what_to_show: int,
+    pub active: bool,
+}
+
+// A position for insertion: before `before` under `parent` (before none = append).
+pub struct InsertLocation {
+    pub parent: NodeId,
+    pub before: NodeId,
+}

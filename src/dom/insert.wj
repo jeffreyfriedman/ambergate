@@ -1,0 +1,285 @@
+// The spec's insertion and removal algorithms (DOM section 4.2.3): pre-insert validity, insert,
+// replace, remove, adopt, replace all. Every structural mutation of the tree goes through here
+// (or through html_ops.wj, which reuses `insert_node` and `remove_node`), and each emits
+// the mutation records the spec prescribes.
+use crate::dom::document::Document
+use crate::dom::iter_steps
+use crate::dom::node::*
+use crate::dom::traverse
+use crate::dom::tree
+
+fn count_kind(doc: Document, parent: NodeId, kind: int) -> int {
+    let mut n = 0
+    for c in doc.children(parent) { if doc.kind(c) == kind { n += 1 } }
+    n
+}
+
+// True when a DocumentType is a following sibling of `child`.
+fn doctype_follows(doc: Document, child: NodeId) -> bool {
+    let mut s = doc.next_sibling(child)
+    while s.is_some() {
+        if doc.is_doctype(s) { return true }
+        s = doc.next_sibling(s)
+    }
+    false
+}
+
+// True when an Element is a preceding sibling of `child`.
+fn element_precedes(doc: Document, child: NodeId) -> bool {
+    let mut s = doc.previous_sibling(child)
+    while s.is_some() {
+        if doc.is_element(s) { return true }
+        s = doc.previous_sibling(s)
+    }
+    false
+}
+
+// The node's document: a Document is its own.
+pub fn node_document(doc: Document, id: NodeId) -> NodeId {
+    if doc.is_document(id) { id } else { doc.owner_document(id) }
+}
+
+fn insertable_kind(k: int) -> bool {
+    k == DOCUMENT_FRAGMENT_NODE || k == DOCUMENT_TYPE_NODE || k == ELEMENT_NODE || k == TEXT_NODE
+        || k == COMMENT_NODE || k == PROCESSING_INSTRUCTION_NODE
+}
+
+fn parent_kind_ok(k: int) -> bool {
+    k == DOCUMENT_NODE || k == DOCUMENT_FRAGMENT_NODE || k == ELEMENT_NODE
+}
+
+// Spec steps 1 and 2 of pre-insert and replace: parent type, then the ancestor cycle check.
+fn parent_checks(doc: Document, node: NodeId, parent: NodeId) -> Result<(), DomError> {
+    if !doc.is_live(node) || !doc.is_live(parent) { return Err(DomError::StaleNode) }
+    if !parent_kind_ok(doc.kind(parent)) { return Err(DomError::HierarchyRequest) }
+    if traverse::is_host_including_inclusive_ancestor(doc, node, parent) { return Err(DomError::HierarchyRequest) }
+    Ok(())
+}
+
+// Spec steps 4 and 5 (after the NotFoundError check): node type, Text under Document,
+// DocumentType under a non-Document.
+fn node_checks(doc: Document, node: NodeId, parent: NodeId) -> Result<(), DomError> {
+    let nk = doc.kind(node)
+    if !insertable_kind(nk) { return Err(DomError::HierarchyRequest) }
+    if nk == TEXT_NODE && doc.is_document(parent) { return Err(DomError::HierarchyRequest) }
+    if nk == DOCUMENT_TYPE_NODE && !doc.is_document(parent) { return Err(DomError::HierarchyRequest) }
+    Ok(())
+}
+
+// The fragment rule shared by both algorithms: more than one element child, or a Text child, is invalid.
+fn fragment_shape_ok(doc: Document, frag: NodeId) -> bool {
+    count_kind(doc, frag, ELEMENT_NODE) <= 1 && count_kind(doc, frag, TEXT_NODE) == 0
+}
+
+// DOM "ensure pre-insertion validity" for inserting `node` into `parent` before `child` (none = append).
+pub fn ensure_pre_insert_validity(doc: Document, node: NodeId, parent: NodeId, child: NodeId) -> Result<(), DomError> {
+    parent_checks(doc, node, parent)?
+    if child.is_some() {
+        if !doc.is_live(child) { return Err(DomError::StaleNode) }
+        if !doc.parent(child).same(parent) { return Err(DomError::NotFound) }
+    }
+    node_checks(doc, node, parent)?
+    if doc.is_document(parent) {
+        let nk = doc.kind(node)
+        if nk == DOCUMENT_FRAGMENT_NODE {
+            if !fragment_shape_ok(doc, node) { return Err(DomError::HierarchyRequest) }
+            if count_kind(doc, node, ELEMENT_NODE) == 1 {
+                if count_kind(doc, parent, ELEMENT_NODE) > 0 { return Err(DomError::HierarchyRequest) }
+                if child.is_some() && doc.is_doctype(child) { return Err(DomError::HierarchyRequest) }
+                if child.is_some() && doctype_follows(doc, child) { return Err(DomError::HierarchyRequest) }
+            }
+        } else if nk == ELEMENT_NODE {
+            if count_kind(doc, parent, ELEMENT_NODE) > 0 { return Err(DomError::HierarchyRequest) }
+            if child.is_some() && doc.is_doctype(child) { return Err(DomError::HierarchyRequest) }
+            if child.is_some() && doctype_follows(doc, child) { return Err(DomError::HierarchyRequest) }
+        } else if nk == DOCUMENT_TYPE_NODE {
+            if count_kind(doc, parent, DOCUMENT_TYPE_NODE) > 0 { return Err(DomError::HierarchyRequest) }
+            if child.is_some() && element_precedes(doc, child) { return Err(DomError::HierarchyRequest) }
+            if child.is_none() && count_kind(doc, parent, ELEMENT_NODE) > 0 { return Err(DomError::HierarchyRequest) }
+        }
+    }
+    Ok(())
+}
+
+// DOM "pre-insert": validates, then inserts `node` into `parent` before `child` (none = append).
+pub fn pre_insert(doc: Document, node: NodeId, parent: NodeId, child: NodeId) -> Result<NodeId, DomError> {
+    ensure_pre_insert_validity(doc, node, parent, child)?
+    let mut reference = child
+    if reference.is_some() && reference.same(node) { reference = doc.next_sibling(node) }
+    insert_node(doc, node, parent, reference, false)
+    Ok(node)
+}
+
+// DOM "insert": no validity checks. A fragment contributes its children (and is emptied).
+// `suppress` skips the childList record (replace and replace-all queue their own).
+pub fn insert_node(doc: Document, node: NodeId, parent: NodeId, child: NodeId, suppress: bool) {
+    let mut nodes: Vec<NodeId> = []
+    if doc.is_fragment(node) { nodes = doc.children(node) } else { nodes = [node] }
+    if nodes.len() == 0 { return }
+    if doc.is_fragment(node) {
+        for n in nodes { remove_node(doc, n, true) }
+        tree::queue_child_list(doc, node, [], nodes, NodeId::none(), NodeId::none())
+    }
+    let prev = if child.is_some() { doc.previous_sibling(child) } else { doc.last_child(parent) }
+    let owner = node_document(doc, parent)
+    for n in nodes {
+        remove_node(doc, n, false)
+        if !node_document(doc, n).same(owner) { adopt_into(doc, n, owner) }
+        tree::link_before(doc, parent.index, n.index, child.index)
+    }
+    if !suppress { tree::queue_child_list(doc, parent, nodes, [], prev, child) }
+}
+
+// DOM "remove": detaches `node` from its parent. Runs the iterator pre-removing steps first.
+pub fn remove_node(doc: Document, node: NodeId, suppress: bool) {
+    let parent = doc.parent(node)
+    if parent.is_none() { return }
+    iter_steps::run_pre_removing_steps(doc, node.index)
+    let prev = doc.previous_sibling(node)
+    let next = doc.next_sibling(node)
+    tree::unlink(doc, node.index)
+    if !suppress { tree::queue_child_list(doc, parent, [], [node], prev, next) }
+}
+
+// Node.appendChild / ParentNode.append for one node.
+pub fn append_child(doc: Document, parent: NodeId, node: NodeId) -> Result<NodeId, DomError> {
+    pre_insert(doc, node, parent, NodeId::none())
+}
+
+// Node.insertBefore. A none `child` appends.
+pub fn insert_before(doc: Document, parent: NodeId, node: NodeId, child: NodeId) -> Result<NodeId, DomError> {
+    pre_insert(doc, node, parent, child)
+}
+
+// ParentNode.prepend for one node.
+pub fn prepend(doc: Document, parent: NodeId, node: NodeId) -> Result<NodeId, DomError> {
+    if !doc.is_live(parent) { return Err(DomError::StaleNode) }
+    pre_insert(doc, node, parent, doc.first_child(parent))
+}
+
+// Node.removeChild ("pre-remove"): NotFoundError unless `child` is a child of `parent`.
+pub fn remove_child(doc: Document, parent: NodeId, child: NodeId) -> Result<NodeId, DomError> {
+    if !doc.is_live(parent) || !doc.is_live(child) { return Err(DomError::StaleNode) }
+    if !doc.parent(child).same(parent) { return Err(DomError::NotFound) }
+    remove_node(doc, child, false)
+    Ok(child)
+}
+
+// ChildNode.remove: no-op for a node without a parent.
+pub fn remove(doc: Document, node: NodeId) -> Result<(), DomError> {
+    if !doc.is_live(node) { return Err(DomError::StaleNode) }
+    remove_node(doc, node, false)
+    Ok(())
+}
+
+// DOM "replace": replaces `child` of `parent` with `node`; returns the removed child.
+pub fn replace_child(doc: Document, parent: NodeId, node: NodeId, child: NodeId) -> Result<NodeId, DomError> {
+    parent_checks(doc, node, parent)?
+    if !doc.is_live(child) { return Err(DomError::StaleNode) }
+    if !doc.parent(child).same(parent) { return Err(DomError::NotFound) }
+    node_checks(doc, node, parent)?
+    if doc.is_document(parent) {
+        let nk = doc.kind(node)
+        if nk == DOCUMENT_FRAGMENT_NODE {
+            if !fragment_shape_ok(doc, node) { return Err(DomError::HierarchyRequest) }
+            if count_kind(doc, node, ELEMENT_NODE) == 1 {
+                if other_element_child(doc, parent, child) { return Err(DomError::HierarchyRequest) }
+                if doctype_follows(doc, child) { return Err(DomError::HierarchyRequest) }
+            }
+        } else if nk == ELEMENT_NODE {
+            if other_element_child(doc, parent, child) { return Err(DomError::HierarchyRequest) }
+            if doctype_follows(doc, child) { return Err(DomError::HierarchyRequest) }
+        } else if nk == DOCUMENT_TYPE_NODE {
+            let mut other = false
+            for c in doc.children(parent) { if doc.is_doctype(c) && !c.same(child) { other = true } }
+            if other { return Err(DomError::HierarchyRequest) }
+            if element_precedes(doc, child) { return Err(DomError::HierarchyRequest) }
+        }
+    }
+    let mut reference = doc.next_sibling(child)
+    if reference.is_some() && reference.same(node) { reference = doc.next_sibling(node) }
+    let prev = doc.previous_sibling(child)
+    let mut removed: Vec<NodeId> = []
+    if doc.parent(child).is_some() {
+        removed = [child]
+        remove_node(doc, child, true)
+    }
+    let mut added: Vec<NodeId> = []
+    if doc.is_fragment(node) { added = doc.children(node) } else { added = [node] }
+    insert_node(doc, node, parent, reference, true)
+    tree::queue_child_list(doc, parent, added, removed, prev, reference)
+    Ok(child)
+}
+
+fn other_element_child(doc: Document, parent: NodeId, child: NodeId) -> bool {
+    for c in doc.children(parent) { if doc.is_element(c) && !c.same(child) { return true } }
+    false
+}
+
+// DOM "replace all": removes every child of `parent`, then inserts `node` (none = nothing),
+// queuing a single childList record.
+pub fn replace_all(doc: Document, node: NodeId, parent: NodeId) {
+    let removed = doc.children(parent)
+    let mut added: Vec<NodeId> = []
+    if node.is_some() {
+        if doc.is_fragment(node) { added = doc.children(node) } else { added = [node] }
+    }
+    for c in removed { remove_node(doc, c, true) }
+    if node.is_some() { insert_node(doc, node, parent, NodeId::none(), true) }
+    if added.len() > 0 || removed.len() > 0 {
+        tree::queue_child_list(doc, parent, added, removed, NodeId::none(), NodeId::none())
+    }
+}
+
+// Moves `node` and its subtree into `document` (internal: no checks, no removal).
+fn adopt_into(doc: Document, node: NodeId, document: NodeId) {
+    tree::set_owner(doc, node.index, document)
+}
+
+// Document.adoptNode: removes `node` from its parent and moves it to `document`.
+pub fn adopt(doc: Document, node: NodeId, document: NodeId) -> Result<NodeId, DomError> {
+    if !doc.is_live(node) || !doc.is_live(document) { return Err(DomError::StaleNode) }
+    if !doc.is_document(document) { return Err(DomError::InvalidNodeType) }
+    if doc.is_document(node) { return Err(DomError::NotSupported) }
+    remove_node(doc, node, false)
+    if !node_document(doc, node).same(document) { adopt_into(doc, node, document) }
+    Ok(node)
+}
+
+// ChildNode.before for one node.
+pub fn before(doc: Document, this: NodeId, node: NodeId) -> Result<(), DomError> {
+    if !doc.is_live(this) { return Err(DomError::StaleNode) }
+    let parent = doc.parent(this)
+    if parent.is_none() { return Ok(()) }
+    let mut viable = doc.previous_sibling(this)
+    if viable.is_some() && viable.same(node) { viable = doc.previous_sibling(viable) }
+    let reference = if viable.is_none() { doc.first_child(parent) } else { doc.next_sibling(viable) }
+    pre_insert(doc, node, parent, reference)?
+    Ok(())
+}
+
+// ChildNode.after for one node.
+pub fn after(doc: Document, this: NodeId, node: NodeId) -> Result<(), DomError> {
+    if !doc.is_live(this) { return Err(DomError::StaleNode) }
+    let parent = doc.parent(this)
+    if parent.is_none() { return Ok(()) }
+    let mut viable = doc.next_sibling(this)
+    if viable.is_some() && viable.same(node) { viable = doc.next_sibling(viable) }
+    pre_insert(doc, node, parent, viable)?
+    Ok(())
+}
+
+// ChildNode.replaceWith for one node.
+pub fn replace_with(doc: Document, this: NodeId, node: NodeId) -> Result<(), DomError> {
+    if !doc.is_live(this) { return Err(DomError::StaleNode) }
+    let parent = doc.parent(this)
+    if parent.is_none() { return Ok(()) }
+    let mut viable = doc.next_sibling(this)
+    if viable.is_some() && viable.same(node) { viable = doc.next_sibling(viable) }
+    if doc.parent(this).same(parent) {
+        replace_child(doc, parent, node, this)?
+    } else {
+        pre_insert(doc, node, parent, viable)?
+    }
+    Ok(())
+}

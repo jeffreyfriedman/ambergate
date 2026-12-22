@@ -1,0 +1,233 @@
+// Attribute APIs: get/set/remove/toggle, namespaced variants, HTML case folding, records.
+use crate::dom::testkit
+use crate::dom::document::Document
+use crate::dom::node::*
+use crate::dom::names
+use crate::dom::attrs
+
+fn mk() -> Document { Document::new() }
+
+@test
+fn set_and_get_attribute() {
+    let mut d = mk()
+    let doc = testkit::html_doc(d)
+    let e = testkit::el(d, doc, "div")
+    assert(attrs::get_attribute(d, e, "id").is_none())
+    testkit::must(attrs::set_attribute(d, e, "id", "x"))
+    assert_eq(testkit::some(attrs::get_attribute(d, e, "id")), "x")
+    testkit::must(attrs::set_attribute(d, e, "id", "y"))
+    assert_eq(testkit::some(attrs::get_attribute(d, e, "id")), "y")
+    assert_eq(attrs::attribute_names(d, e).len(), 1)
+}
+
+@test
+fn html_element_in_html_document_lowercases_names() {
+    let mut d = mk()
+    let doc = testkit::html_doc(d)
+    let e = testkit::el(d, doc, "div")
+    testkit::must(attrs::set_attribute(d, e, "DATA-X", "1"))
+    assert_eq(attrs::attribute_names(d, e).join(","), "data-x")
+    assert_eq(testkit::some(attrs::get_attribute(d, e, "Data-X")), "1")
+    assert(attrs::has_attribute(d, e, "DATA-x"))
+    assert(attrs::remove_attribute(d, e, "DATA-X"))
+    assert(!attrs::has_attribute(d, e, "data-x"))
+}
+
+@test
+fn xml_document_keeps_name_case() {
+    let mut d = mk()
+    let doc = d.new_document(false)
+    let e = d.new_element(doc, "", "", "Div")
+    testkit::must(attrs::set_attribute(d, e, "Foo", "1"))
+    assert_eq(attrs::attribute_names(d, e).join(","), "Foo")
+    assert(attrs::get_attribute(d, e, "foo").is_none())
+    assert(attrs::get_attribute(d, e, "Foo").is_some())
+}
+
+@test
+fn non_html_element_in_html_document_keeps_case() {
+    let mut d = mk()
+    let doc = testkit::html_doc(d)
+    let e = d.new_element(doc, SVG_NS, "", "svg")
+    testkit::must(attrs::set_attribute(d, e, "viewBox", "0 0 1 1"))
+    assert_eq(attrs::attribute_names(d, e).join(","), "viewBox")
+    assert(attrs::get_attribute(d, e, "viewbox").is_none())
+}
+
+@test
+fn set_attribute_rejects_invalid_names() {
+    let mut d = mk()
+    let doc = testkit::html_doc(d)
+    let e = testkit::el(d, doc, "div")
+    assert_eq(testkit::err_of_unit(attrs::set_attribute(d, e, "", "v")), "InvalidCharacterError")
+    assert_eq(testkit::err_of_unit(attrs::set_attribute(d, e, "a b", "v")), "InvalidCharacterError")
+    assert_eq(testkit::err_of_unit(attrs::set_attribute(d, e, "1a", "v")), "ok")
+    assert_eq(testkit::err_of_unit(attrs::set_attribute(d, e, "a<b", "v")), "ok")
+    assert_eq(testkit::err_of_unit(attrs::set_attribute(d, e, "a@b", "v")), "ok")
+    assert_eq(testkit::err_of_unit(attrs::set_attribute(d, e, "a=b", "v")), "InvalidCharacterError")
+    assert_eq(testkit::err_of_unit(attrs::set_attribute(d, e, "a/b", "v")), "InvalidCharacterError")
+    assert_eq(testkit::err_of_unit(attrs::set_attribute(d, e, "a>b", "v")), "InvalidCharacterError")
+    assert(testkit::must(attrs::toggle_attribute(d, e, "1b", Some(true))))
+    assert(testkit::must(attrs::toggle_attribute(d, e, "a@c", Some(true))))
+    assert_eq(testkit::err_of_unit(attrs::set_attribute(d, e, "a:b", "v")), "ok")
+    assert_eq(testkit::err_of_unit(attrs::set_attribute(d, e, "_ok-1.x", "v")), "ok")
+}
+
+@test
+fn attribute_order_is_insertion_order() {
+    let mut d = mk()
+    let doc = testkit::html_doc(d)
+    let e = testkit::el(d, doc, "div")
+    testkit::must(attrs::set_attribute(d, e, "b", "1"))
+    testkit::must(attrs::set_attribute(d, e, "a", "2"))
+    testkit::must(attrs::set_attribute(d, e, "b", "3"))
+    assert_eq(attrs::attribute_names(d, e).join(","), "b,a")
+}
+
+@test
+fn namespaced_set_get_remove() {
+    let mut d = mk()
+    let doc = testkit::html_doc(d)
+    let e = testkit::el(d, doc, "div")
+    testkit::must(attrs::set_attribute_ns(d, e, XLINK_NS, "xlink:href", "u"))
+    assert_eq(testkit::some(attrs::get_attribute_ns(d, e, XLINK_NS, "href")), "u")
+    assert(attrs::get_attribute_ns(d, e, "", "href").is_none())
+    assert(attrs::has_attribute_ns(d, e, XLINK_NS, "href"))
+    assert_eq(attrs::attribute_names(d, e).join(","), "xlink:href")
+    assert_eq(testkit::some(attrs::get_attribute(d, e, "xlink:href")), "u")
+    testkit::must(attrs::set_attribute_ns(d, e, XLINK_NS, "xlink:href", "v"))
+    assert_eq(attrs::attribute_names(d, e).len(), 1)
+    assert(attrs::remove_attribute_ns(d, e, XLINK_NS, "href"))
+    assert(!attrs::remove_attribute_ns(d, e, XLINK_NS, "href"))
+}
+
+@test
+fn same_local_name_in_different_namespaces_are_distinct() {
+    let mut d = mk()
+    let doc = testkit::html_doc(d)
+    let e = testkit::el(d, doc, "div")
+    testkit::must(attrs::set_attribute(d, e, "href", "plain"))
+    testkit::must(attrs::set_attribute_ns(d, e, XLINK_NS, "xlink:href", "ns"))
+    assert_eq(attrs::attribute_names(d, e).len(), 2)
+    assert_eq(testkit::some(attrs::get_attribute_ns(d, e, "", "href")), "plain")
+}
+
+@test
+fn namespace_validation_errors() {
+    let mut d = mk()
+    let doc = testkit::html_doc(d)
+    let e = testkit::el(d, doc, "div")
+    // prefix with null namespace
+    assert_eq(testkit::err_of_unit(attrs::set_attribute_ns(d, e, "", "a:b", "v")), "NamespaceError")
+    // xml prefix needs the XML namespace
+    assert_eq(testkit::err_of_unit(attrs::set_attribute_ns(d, e, "http://x", "xml:lang", "v")), "NamespaceError")
+    assert_eq(testkit::err_of_unit(attrs::set_attribute_ns(d, e, XML_NS, "xml:lang", "v")), "ok")
+    // xmlns needs the XMLNS namespace
+    assert_eq(testkit::err_of_unit(attrs::set_attribute_ns(d, e, "http://x", "xmlns", "v")), "NamespaceError")
+    assert_eq(testkit::err_of_unit(attrs::set_attribute_ns(d, e, "http://x", "xmlns:a", "v")), "NamespaceError")
+    assert_eq(testkit::err_of_unit(attrs::set_attribute_ns(d, e, XMLNS_NS, "xmlns:a", "v")), "ok")
+    // XMLNS namespace needs an xmlns name
+    assert_eq(testkit::err_of_unit(attrs::set_attribute_ns(d, e, XMLNS_NS, "a:b", "v")), "NamespaceError")
+    // malformed QName
+    assert_eq(testkit::err_of_unit(attrs::set_attribute_ns(d, e, "http://x", "a:b:c", "v")), "ok")
+    // split at the FIRST colon: prefix "a", local name "b:c"
+    let q = testkit::must(names::validate_and_extract("http://x", "a:b:c", false))
+    assert_eq(q.prefix, "a")
+    assert_eq(q.local, "b:c")
+    assert_eq(testkit::err_of_unit(attrs::set_attribute_ns(d, e, "http://x", ":a", "v")), "InvalidCharacterError")
+    assert_eq(testkit::err_of_unit(attrs::set_attribute_ns(d, e, "http://x", "a:", "v")), "InvalidCharacterError")
+    assert_eq(testkit::err_of_unit(attrs::set_attribute_ns(d, e, "http://x", "", "v")), "InvalidCharacterError")
+}
+
+@test
+fn remove_attribute_reports_presence() {
+    let mut d = mk()
+    let doc = testkit::html_doc(d)
+    let e = testkit::el(d, doc, "div")
+    assert(!attrs::remove_attribute(d, e, "x"))
+    testkit::must(attrs::set_attribute(d, e, "x", "1"))
+    assert(attrs::remove_attribute(d, e, "x"))
+    assert(!attrs::has_attributes(d, e))
+}
+
+@test
+fn toggle_attribute_semantics() {
+    let mut d = mk()
+    let doc = testkit::html_doc(d)
+    let e = testkit::el(d, doc, "div")
+    assert(testkit::must(attrs::toggle_attribute(d, e, "hidden", None)))
+    assert(attrs::has_attribute(d, e, "hidden"))
+    assert_eq(testkit::some(attrs::get_attribute(d, e, "hidden")), "")
+    assert(!testkit::must(attrs::toggle_attribute(d, e, "hidden", None)))
+    assert(!attrs::has_attribute(d, e, "hidden"))
+    // force true: add, and keep when present (value untouched)
+    assert(testkit::must(attrs::toggle_attribute(d, e, "a", Some(true))))
+    testkit::must(attrs::set_attribute(d, e, "a", "keep"))
+    assert(testkit::must(attrs::toggle_attribute(d, e, "a", Some(true))))
+    assert_eq(testkit::some(attrs::get_attribute(d, e, "a")), "keep")
+    // force false: remove, and stay absent
+    assert(!testkit::must(attrs::toggle_attribute(d, e, "a", Some(false))))
+    assert(!testkit::must(attrs::toggle_attribute(d, e, "a", Some(false))))
+    assert(!attrs::has_attribute(d, e, "a"))
+    assert_eq(testkit::err_of_unit(attrs::toggle_attribute(d, e, "a b", None).map(|_| ())), "InvalidCharacterError")
+}
+
+@test
+fn toggle_lowercases_in_html() {
+    let mut d = mk()
+    let doc = testkit::html_doc(d)
+    let e = testkit::el(d, doc, "div")
+    testkit::must(attrs::toggle_attribute(d, e, "HIDDEN", None))
+    assert_eq(attrs::attribute_names(d, e).join(","), "hidden")
+}
+
+@test
+fn attribute_apis_on_non_elements() {
+    let mut d = mk()
+    let doc = testkit::html_doc(d)
+    let t = testkit::txt(d, doc, "x")
+    assert_eq(testkit::err_of_unit(attrs::set_attribute(d, t, "a", "b")), "InvalidNodeTypeError")
+    assert(attrs::get_attribute(d, t, "a").is_none())
+    assert(!attrs::has_attribute(d, t, "a"))
+}
+
+@test
+fn add_missing_attributes_keeps_existing() {
+    let mut d = mk()
+    let doc = testkit::html_doc(d)
+    let e = testkit::el(d, doc, "html")
+    testkit::must(attrs::set_attribute(d, e, "lang", "en"))
+    attrs::add_missing_attributes(d, e, [Attr::new("lang", "fr"), Attr::new("dir", "ltr")])
+    assert_eq(testkit::some(attrs::get_attribute(d, e, "lang")), "en")
+    assert_eq(testkit::some(attrs::get_attribute(d, e, "dir")), "ltr")
+}
+
+@test
+fn attribute_mutation_records() {
+    let mut d = mk()
+    let doc = testkit::html_doc(d)
+    let e = testkit::el(d, doc, "div")
+    testkit::must(attrs::set_attribute(d, e, "a", "1"))
+    testkit::must(attrs::set_attribute(d, e, "a", "2"))
+    attrs::remove_attribute(d, e, "a")
+    let recs = d.take_records()
+    assert_eq(recs.len(), 3)
+    assert_eq(recs[0].kind, "attributes")
+    assert(!recs[0].has_old_value)
+    assert_eq(recs[1].old_value, "1")
+    assert_eq(recs[2].old_value, "2")
+    assert_eq(recs[2].attribute_name, "a")
+    assert(recs[2].target.same(e))
+    assert_eq(d.take_records().len(), 0)
+}
+
+@test
+fn namespaced_attribute_record_carries_namespace() {
+    let mut d = mk()
+    let doc = testkit::html_doc(d)
+    let e = testkit::el(d, doc, "div")
+    testkit::must(attrs::set_attribute_ns(d, e, XLINK_NS, "xlink:href", "u"))
+    let recs = d.take_records()
+    assert_eq(recs[0].attribute_namespace, XLINK_NS)
+    assert_eq(recs[0].attribute_name, "href")
+}

@@ -1,0 +1,81 @@
+// Arena safety: template-contents cycles, generation-checked owners, ids tied to their arena.
+use crate::dom::testkit
+use crate::dom::document::Document
+use crate::dom::node::*
+use crate::dom::insert
+use crate::dom::clone
+use crate::dom::serialize
+
+@test
+fn template_contents_cannot_hold_their_own_template() {
+    let mut d = Document::new()
+    let doc = testkit::html_doc(d)
+    let t = testkit::add(d, doc, testkit::el(d, doc, "template"))
+    let content = d.template_contents(t)
+    assert(content.is_some())
+    assert_eq(testkit::err_of(insert::append_child(d, content, t)), "HierarchyRequestError")
+    // the failed insert changed nothing: every walk terminates
+    let s = serialize::serialize_node(d, t)
+    assert_eq(s, "| <template>\n|   content")
+    let c = testkit::must(clone::clone_node(d, t, true))
+    assert(clone::is_equal_node(d, c, t))
+    testkit::must(clone::release(d, t))
+    assert(!d.is_live(t))
+}
+
+@test
+fn host_walk_covers_nested_templates() {
+    let mut d = Document::new()
+    let doc = testkit::html_doc(d)
+    let t1 = testkit::add(d, doc, testkit::el(d, doc, "template"))
+    // t2 lives inside t1's contents; t2's contents may not take t1
+    let t2 = testkit::add(d, d.template_contents(t1), testkit::el(d, doc, "template"))
+    assert_eq(testkit::err_of(insert::append_child(d, d.template_contents(t2), t1)), "HierarchyRequestError")
+    assert_eq(testkit::err_of(insert::append_child(d, d.template_contents(t2), doc)), "HierarchyRequestError")
+    // an unrelated node is fine
+    let x = testkit::el(d, doc, "x")
+    assert_eq(testkit::err_of(insert::append_child(d, d.template_contents(t2), x)), "ok")
+}
+
+@test
+fn contents_fragment_cannot_be_released_alone() {
+    let mut d = Document::new()
+    let doc = testkit::html_doc(d)
+    let t = testkit::add(d, doc, testkit::el(d, doc, "template"))
+    let r = clone::release(d, d.template_contents(t))
+    assert_eq(testkit::err_of_unit(r), "InvalidStateError")
+    assert(d.template_contents(t).is_some())
+}
+
+@test
+fn released_document_slot_reuse_does_not_leak_through_owner_ids() {
+    let mut d = Document::new()
+    let doc = testkit::html_doc(d)
+    let e = testkit::el(d, doc, "div")
+    assert(d.owner_document(e).same(doc))
+    testkit::must(clone::release(d, doc))
+    // before reuse: the owner is gone
+    assert(d.owner_document(e).is_none())
+    // the freed Document slot is reused by an unrelated node
+    let other = d.new_document(true)
+    assert_eq(other.index, doc.index)
+    assert(d.owner_document(e).is_none())
+    assert(!d.owner_document(e).same(other))
+}
+
+@test
+fn ids_from_another_arena_are_refused() {
+    let mut d1 = Document::new()
+    let mut d2 = Document::new()
+    let doc1 = testkit::html_doc(d1)
+    let doc2 = testkit::html_doc(d2)
+    let p1 = testkit::el(d1, doc1, "p")
+    let p2 = testkit::el(d2, doc2, "p")
+    // same index and generation, different arena
+    assert_eq(p1.index, p2.index)
+    assert_eq(p1.gen, p2.gen)
+    assert(!p1.same(p2))
+    assert(!d1.is_live(p2))
+    assert_eq(testkit::err_of(insert::append_child(d1, p1, p2)), "StaleNodeError")
+    assert_eq(d1.kind(p2), 0)
+}

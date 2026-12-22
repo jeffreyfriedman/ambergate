@@ -1,0 +1,184 @@
+// Mutation records emitted by the Document API.
+use crate::dom::testkit
+use crate::dom::document::Document
+use crate::dom::node::*
+use crate::dom::insert
+use crate::dom::attrs
+use crate::dom::clone
+
+fn setup() -> Document {
+    let mut d = Document::new()
+    d.set_recording(true)
+    d
+}
+
+@test
+fn append_emits_one_child_list_record() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    let a = testkit::el(d, doc, "a")
+    let b = testkit::el(d, doc, "b")
+    testkit::must(insert::append_child(d, p, a))
+    testkit::must(insert::append_child(d, p, b))
+    let r = d.take_records()
+    assert_eq(r.len(), 2)
+    assert_eq(r[0].kind, "childList")
+    assert(r[0].target.same(p))
+    assert(r[0].added[0].same(a))
+    assert(r[0].previous_sibling.is_none())
+    assert(r[1].previous_sibling.same(a))
+    assert(r[1].next_sibling.is_none())
+}
+
+@test
+fn insert_before_records_siblings() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    let a = testkit::add(d, p, testkit::el(d, doc, "a"))
+    let c = testkit::add(d, p, testkit::el(d, doc, "c"))
+    d.take_records()
+    let b = testkit::el(d, doc, "b")
+    testkit::must(insert::insert_before(d, p, b, c))
+    let r = d.take_records()
+    assert_eq(r.len(), 1)
+    assert(r[0].previous_sibling.same(a))
+    assert(r[0].next_sibling.same(c))
+}
+
+@test
+fn remove_records_removed_node_and_neighbors() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    let a = testkit::add(d, p, testkit::el(d, doc, "a"))
+    let b = testkit::add(d, p, testkit::el(d, doc, "b"))
+    let c = testkit::add(d, p, testkit::el(d, doc, "c"))
+    d.take_records()
+    testkit::must(insert::remove_child(d, p, b))
+    let r = d.take_records()
+    assert_eq(r.len(), 1)
+    assert(r[0].removed[0].same(b))
+    assert(r[0].previous_sibling.same(a))
+    assert(r[0].next_sibling.same(c))
+}
+
+@test
+fn fragment_insert_records_removal_from_fragment_then_one_insert() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    let f = d.new_fragment(doc)
+    testkit::add(d, f, testkit::el(d, doc, "a"))
+    testkit::add(d, f, testkit::el(d, doc, "b"))
+    d.take_records()
+    testkit::must(insert::append_child(d, p, f))
+    let r = d.take_records()
+    assert_eq(r.len(), 2)
+    assert(r[0].target.same(f))
+    assert_eq(r[0].removed.len(), 2)
+    assert(r[1].target.same(p))
+    assert_eq(r[1].added.len(), 2)
+}
+
+@test
+fn moving_a_node_records_removal_then_insertion() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    let q = testkit::el(d, doc, "q")
+    let a = testkit::add(d, p, testkit::el(d, doc, "a"))
+    d.take_records()
+    testkit::must(insert::append_child(d, q, a))
+    let r = d.take_records()
+    assert_eq(r.len(), 2)
+    assert(r[0].target.same(p))
+    assert_eq(r[0].removed.len(), 1)
+    assert(r[1].target.same(q))
+    assert_eq(r[1].added.len(), 1)
+}
+
+@test
+fn replace_child_emits_a_single_combined_record() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    let a = testkit::add(d, p, testkit::el(d, doc, "a"))
+    let b = testkit::el(d, doc, "b")
+    d.take_records()
+    testkit::must(insert::replace_child(d, p, b, a))
+    let r = d.take_records()
+    assert_eq(r.len(), 1)
+    assert(r[0].removed[0].same(a))
+    assert(r[0].added[0].same(b))
+}
+
+@test
+fn attribute_records_carry_old_values() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    testkit::must(attrs::set_attribute(d, p, "id", "1"))
+    testkit::must(attrs::set_attribute(d, p, "id", "2"))
+    attrs::remove_attribute(d, p, "id")
+    let r = d.take_records()
+    assert_eq(r.len(), 3)
+    assert_eq(r[0].kind, "attributes")
+    assert_eq(r[0].attribute_name, "id")
+    assert(!r[0].has_old_value || r[0].old_value == "")
+    assert_eq(r[1].old_value, "1")
+    assert_eq(r[2].old_value, "2")
+}
+
+@test
+fn recording_off_emits_nothing() {
+    let mut d = Document::new()
+    d.set_recording(false)
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    let a = testkit::el(d, doc, "a")
+    testkit::must(insert::append_child(d, p, a))
+    assert_eq(d.take_records().len(), 0)
+    d.set_recording(true)
+    testkit::must(insert::remove_child(d, p, a))
+    assert_eq(d.take_records().len(), 1)
+}
+
+@test
+fn take_records_drains() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    let a = testkit::el(d, doc, "a")
+    testkit::must(insert::append_child(d, p, a))
+    assert_eq(d.take_records().len(), 1)
+    assert_eq(d.take_records().len(), 0)
+}
+
+@test
+fn failed_operations_emit_nothing() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    let r1 = insert::append_child(d, p, p)
+    assert(r1.is_err())
+    assert_eq(d.take_records().len(), 0)
+}
+
+@test
+fn replace_child_record_carries_both_siblings() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    let x = testkit::add(d, p, testkit::el(d, doc, "x"))
+    let a = testkit::add(d, p, testkit::el(d, doc, "a"))
+    let y = testkit::add(d, p, testkit::el(d, doc, "y"))
+    let b = testkit::el(d, doc, "b")
+    d.take_records()
+    testkit::must(insert::replace_child(d, p, b, a))
+    let r = d.take_records()
+    assert_eq(r.len(), 1)
+    assert(r[0].previous_sibling.same(x))
+    assert(r[0].next_sibling.same(y))
+}

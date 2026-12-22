@@ -1,0 +1,128 @@
+// DOMTokenList semantics (DOM section 7.1) over an element's attribute, usually "class".
+// The token set is an ordered set parsed from the attribute value on every call, so the
+// attribute stays the single source of truth.
+use crate::dom::attrs
+use crate::dom::document::Document
+use crate::dom::names
+use crate::dom::node::*
+
+// Ordered set of tokens: ASCII-whitespace split, duplicates dropped, first occurrence kept.
+pub fn parse_tokens(s: string) -> Vec<string> {
+    let mut out: Vec<string> = []
+    let mut cur = ""
+    for ch in s.chars() {
+        if names::is_ascii_whitespace(ch as int) {
+            if cur.len() > 0 {
+                if !out.contains(cur) { out.push(cur) }
+                cur = ""
+            }
+        } else {
+            cur.push(ch)
+        }
+    }
+    if cur.len() > 0 && !out.contains(cur) { out.push(cur) }
+    out
+}
+
+// The ordered set serializer: tokens joined by one space.
+pub fn serialize_tokens(tokens: Vec<string>) -> string { tokens.join(" ") }
+
+pub fn token_set(doc: Document, el: NodeId, attr: string) -> Vec<string> {
+    parse_tokens(attrs::attribute_value_or(doc, el, attr, ""))
+}
+
+pub fn length(doc: Document, el: NodeId, attr: string) -> int { token_set(doc, el, attr).len() as int }
+
+pub fn item(doc: Document, el: NodeId, attr: string, index: int) -> Option<string> {
+    let set = token_set(doc, el, attr)
+    if index < 0 || index >= set.len() as int { None } else { Some(set[index]) }
+}
+
+pub fn contains(doc: Document, el: NodeId, attr: string, token: string) -> bool {
+    token_set(doc, el, attr).contains(token)
+}
+
+// DOMTokenList.value getter: the attribute value, or "" when absent.
+pub fn value(doc: Document, el: NodeId, attr: string) -> string { attrs::attribute_value_or(doc, el, attr, "") }
+
+// DOMTokenList.value setter: sets the attribute to the given string.
+pub fn set_value(doc: Document, el: NodeId, attr: string, v: string) { attrs::set_plain_attribute(doc, el, attr, v) }
+
+// SyntaxError for an empty token, InvalidCharacterError for one containing ASCII whitespace.
+fn validate(token: string) -> Result<(), DomError> {
+    if token.len() == 0 { return Err(DomError::Syntax) }
+    for ch in token.chars() {
+        if names::is_ascii_whitespace(ch as int) { return Err(DomError::InvalidCharacter) }
+    }
+    Ok(())
+}
+
+// The "update steps": skip when the attribute is absent and the set is empty.
+fn update(doc: Document, el: NodeId, attr: string, set: Vec<string>) {
+    if attrs::index_of_plain(doc, el, attr) < 0 && set.len() == 0 { return }
+    attrs::set_plain_attribute(doc, el, attr, serialize_tokens(set))
+}
+
+pub fn add(doc: Document, el: NodeId, attr: string, tokens: Vec<string>) -> Result<(), DomError> {
+    for t in tokens { validate(t)? }
+    let mut set = token_set(doc, el, attr)
+    for t in tokens { if !set.contains(t) { set.push(t) } }
+    update(doc, el, attr, set)
+    Ok(())
+}
+
+pub fn remove(doc: Document, el: NodeId, attr: string, tokens: Vec<string>) -> Result<(), DomError> {
+    for t in tokens { validate(t)? }
+    let old = token_set(doc, el, attr)
+    let mut set: Vec<string> = []
+    for t in old { if !tokens.contains(t) { set.push(t) } }
+    update(doc, el, attr, set)
+    Ok(())
+}
+
+// DOMTokenList.toggle: returns whether the token is in the set afterwards.
+pub fn toggle(doc: Document, el: NodeId, attr: string, token: string, force: Option<bool>) -> Result<bool, DomError> {
+    validate(token)?
+    let mut set = token_set(doc, el, attr)
+    if set.contains(token) {
+        let keep = match force { Some(b) => b, None => false }
+        if !keep {
+            let mut rest: Vec<string> = []
+            for t in set { if t != token { rest.push(t) } }
+            update(doc, el, attr, rest)
+            return Ok(false)
+        }
+        return Ok(true)
+    }
+    let add_it = match force { Some(b) => b, None => true }
+    if add_it {
+        set.push(token)
+        update(doc, el, attr, set)
+        return Ok(true)
+    }
+    Ok(false)
+}
+
+// DOMTokenList.replace: false when `token` is absent. Replaces the first occurrence of either
+// token and drops the other, as the ordered set "replace" does.
+pub fn replace(doc: Document, el: NodeId, attr: string, token: string, new_token: string) -> Result<bool, DomError> {
+    if token.len() == 0 || new_token.len() == 0 { return Err(DomError::Syntax) }
+    validate(token)?
+    validate(new_token)?
+    let set = token_set(doc, el, attr)
+    if !set.contains(token) { return Ok(false) }
+    let mut out: Vec<string> = []
+    let mut done = false
+    for t in set {
+        if t == token || t == new_token {
+            if !done {
+                out.push(new_token)
+                done = true
+            }
+        } else {
+            out.push(t)
+        }
+    }
+    update(doc, el, attr, out)
+    Ok(true)
+}

@@ -1,0 +1,121 @@
+// The insertion operations the HTML tree builder needs, expressed on the arena API: the
+// "appropriate place for inserting a node", foster parenting, character insertion with text
+// merging, element creation from a token, attribute merging, and moving all children.
+// No validity checks run here (the HTML spec guarantees them); every change still emits records.
+use crate::dom::chardata
+use crate::dom::clone
+use crate::dom::document::Document
+use crate::dom::insert
+use crate::dom::node::*
+use crate::dom::tree
+
+fn is_table_part(doc: Document, el: NodeId) -> bool {
+    doc.is_html_element(el, "table") || doc.is_html_element(el, "tbody") || doc.is_html_element(el, "tfoot")
+        || doc.is_html_element(el, "thead") || doc.is_html_element(el, "tr")
+}
+
+fn last_index_of(doc: Document, open: Vec<NodeId>, local: string) -> int {
+    let mut found = -1
+    let mut k = 0
+    while k < open.len() as int {
+        if doc.is_html_element(open[k], local) { found = k }
+        k += 1
+    }
+    found
+}
+
+// A location after the last child of `parent`; a template element resolves to its contents.
+fn resolve_template(doc: Document, loc: InsertLocation) -> InsertLocation {
+    if doc.is_html_element(loc.parent, "template") {
+        InsertLocation { parent: doc.template_contents(loc.parent), before: NodeId::none() }
+    } else {
+        loc
+    }
+}
+
+// HTML "appropriate place for inserting a node". `target` is the override target (or the current
+// node); `open` is the stack of open elements, bottom (html) first. `foster` is the foster parenting flag.
+pub fn appropriate_place(doc: Document, target: NodeId, open: Vec<NodeId>, foster: bool) -> InsertLocation {
+    let mut loc = InsertLocation { parent: target, before: NodeId::none() }
+    if foster && is_table_part(doc, target) {
+        let tmpl = last_index_of(doc, open, "template")
+        let table = last_index_of(doc, open, "table")
+        if tmpl >= 0 && (table < 0 || tmpl > table) {
+            loc = InsertLocation { parent: open[tmpl], before: NodeId::none() }
+        } else if table < 0 {
+            loc = InsertLocation { parent: open[0], before: NodeId::none() }
+        } else if doc.parent(open[table]).is_some() {
+            loc = InsertLocation { parent: doc.parent(open[table]), before: open[table] }
+        } else {
+            loc = InsertLocation { parent: open[table - 1], before: NodeId::none() }
+        }
+    }
+    resolve_template(doc, loc)
+}
+
+// Inserts `node` (detaching it from any current parent) at the location.
+pub fn insert_at(doc: Document, loc: InsertLocation, node: NodeId) {
+    insert::remove_node(doc, node, false)
+    insert::insert_node(doc, node, loc.parent, loc.before, false)
+}
+
+// "Insert a character": merges into a preceding Text node, creates one otherwise,
+// and does nothing under a Document.
+pub fn insert_character(doc: Document, loc: InsertLocation, data: string) {
+    if doc.is_document(loc.parent) { return }
+    let prev = if loc.before.is_some() { doc.previous_sibling(loc.before) } else { doc.last_child(loc.parent) }
+    if doc.is_text(prev) {
+        let _ = chardata::append_data(doc, prev, data)
+        return
+    }
+    let t = doc.new_text(insert::node_document(doc, loc.parent), data)
+    insert::insert_node(doc, t, loc.parent, loc.before, false)
+}
+
+pub fn insert_comment(doc: Document, loc: InsertLocation, data: string) -> NodeId {
+    let c = doc.new_comment(insert::node_document(doc, loc.parent), data)
+    insert::insert_node(doc, c, loc.parent, loc.before, false)
+    c
+}
+
+// "Create an element for the token": detached element with the token's attributes.
+pub fn create_element_with_attrs(doc: Document, document: NodeId, ns: string, local: string, attrs: Vec<Attr>) -> NodeId {
+    let el = doc.new_element(document, ns, "", local)
+    for a in attrs { doc.attrs[el.index].push(Attr { ns: a.ns, prefix: a.prefix, local: a.local, value: a.value }) }
+    el
+}
+
+// Creates an element for a token and inserts it at the location.
+pub fn insert_element(doc: Document, loc: InsertLocation, ns: string, local: string, attrs: Vec<Attr>) -> NodeId {
+    let el = create_element_with_attrs(doc, insert::node_document(doc, loc.parent), ns, local, attrs)
+    insert::insert_node(doc, el, loc.parent, loc.before, false)
+    el
+}
+
+// "Take all the child nodes of `from` and append them to `to`" (adoption agency, <template> handling).
+pub fn move_children(doc: Document, from: NodeId, to: NodeId) {
+    for c in doc.children(from) {
+        insert::remove_node(doc, c, false)
+        insert::insert_node(doc, c, to, NodeId::none(), false)
+    }
+}
+
+// A shallow copy of an element (reconstructing formatting elements, adoption agency).
+pub fn clone_shallow(doc: Document, el: NodeId) -> NodeId {
+    match clone::clone_node(doc, el, false) { Ok(c) => c, Err(_) => NodeId::none() }
+}
+
+// Appends a DocumentType to a Document (the "initial" insertion mode).
+pub fn append_doctype(doc: Document, document: NodeId, name: string, public_id: string, system_id: string) -> NodeId {
+    let d = doc.new_doctype(document, name, public_id, system_id)
+    insert::insert_node(doc, d, document, NodeId::none(), false)
+    d
+}
+
+// Sets the document's compatibility mode: "no-quirks", "quirks" or "limited-quirks".
+pub fn set_mode(doc: Document, document: NodeId, mode: string) {
+    if doc.is_document(document) { doc.extras[document.index] = mode }
+}
+
+// Detaches a node from its parent (HTML "remove from its parent").
+pub fn detach(doc: Document, node: NodeId) { insert::remove_node(doc, node, false) }

@@ -1,0 +1,129 @@
+// CharacterData operations (DOM section 4.10), Text splitting, textContent and normalize.
+// Offsets and counts are UTF-16 code units, as in the spec.
+use crate::dom::document::Document
+use crate::dom::insert
+use crate::dom::node::*
+use crate::dom::traverse
+use crate::dom::tree
+use crate::dom::utf16
+
+fn need_chardata(doc: Document, node: NodeId) -> Result<(), DomError> {
+    if !doc.is_live(node) { return Err(DomError::StaleNode) }
+    let k = doc.kind(node)
+    if k == TEXT_NODE || k == COMMENT_NODE || k == PROCESSING_INSTRUCTION_NODE { return Ok(()) }
+    Err(DomError::InvalidNodeType)
+}
+
+// DOM "replace data": IndexSizeError when offset is past the end; count is clamped.
+pub fn replace_data(doc: Document, node: NodeId, offset: int, count: int, data: string) -> Result<(), DomError> {
+    need_chardata(doc, node)?
+    let old = doc.data(node)
+    let length = utf16::utf16_len(old)
+    if offset < 0 || offset > length { return Err(DomError::IndexSize) }
+    let mut n = count
+    if n < 0 || offset + n > length { n = length - offset }
+    let fresh = "${utf16::utf16_prefix(old, offset)}${data}${utf16::utf16_suffix(old, offset + n)}"
+    tree::queue_character_data(doc, node, old)
+    doc.datas[node.index] = fresh
+    Ok(())
+}
+
+pub fn set_data(doc: Document, node: NodeId, data: string) -> Result<(), DomError> {
+    need_chardata(doc, node)?
+    replace_data(doc, node, 0, utf16::utf16_len(doc.data(node)), data)
+}
+
+pub fn substring_data(doc: Document, node: NodeId, offset: int, count: int) -> Result<string, DomError> {
+    need_chardata(doc, node)?
+    let old = doc.data(node)
+    let length = utf16::utf16_len(old)
+    if offset < 0 || offset > length { return Err(DomError::IndexSize) }
+    let mut n = count
+    if n < 0 || offset + n > length { n = length - offset }
+    Ok(utf16::utf16_substring(old, offset, n))
+}
+
+pub fn append_data(doc: Document, node: NodeId, data: string) -> Result<(), DomError> {
+    need_chardata(doc, node)?
+    replace_data(doc, node, utf16::utf16_len(doc.data(node)), 0, data)
+}
+
+pub fn insert_data(doc: Document, node: NodeId, offset: int, data: string) -> Result<(), DomError> {
+    replace_data(doc, node, offset, 0, data)
+}
+
+pub fn delete_data(doc: Document, node: NodeId, offset: int, count: int) -> Result<(), DomError> {
+    replace_data(doc, node, offset, count, "")
+}
+
+// Text.splitText: the new node holds the data from `offset` and follows `node` in its parent.
+pub fn split_text(doc: Document, node: NodeId, offset: int) -> Result<NodeId, DomError> {
+    if !doc.is_live(node) { return Err(DomError::StaleNode) }
+    if !doc.is_text(node) { return Err(DomError::InvalidNodeType) }
+    let old = doc.data(node)
+    let length = utf16::utf16_len(old)
+    if offset < 0 || offset > length { return Err(DomError::IndexSize) }
+    let count = length - offset
+    let tail = utf16::utf16_substring(old, offset, count)
+    let fresh = doc.new_text(doc.owner_document(node), tail)
+    let parent = doc.parent(node)
+    if parent.is_some() {
+        insert::insert_node(doc, fresh, parent, doc.next_sibling(node), false)
+    }
+    replace_data(doc, node, offset, count, "")?
+    Ok(fresh)
+}
+
+// Text.wholeText: data of the contiguous Text run around `node`.
+pub fn whole_text(doc: Document, node: NodeId) -> string {
+    let mut first = node
+    while doc.is_text(doc.previous_sibling(first)) { first = doc.previous_sibling(first) }
+    let mut out = ""
+    let mut n = first
+    while doc.is_text(n) {
+        out = "${out}${doc.data(n)}"
+        n = doc.next_sibling(n)
+    }
+    out
+}
+
+// Node.textContent setter. Element and DocumentFragment: replace all children with one Text node
+// (none when the value is empty). CharacterData: replace the data. Other kinds: nothing.
+pub fn set_text_content(doc: Document, node: NodeId, value: string) -> Result<(), DomError> {
+    if !doc.is_live(node) { return Err(DomError::StaleNode) }
+    let k = doc.kind(node)
+    if k == ELEMENT_NODE || k == DOCUMENT_FRAGMENT_NODE {
+        let mut t = NodeId::none()
+        if value.len() > 0 { t = doc.new_text(insert::node_document(doc, node), value) }
+        insert::replace_all(doc, t, node)
+    } else if k == TEXT_NODE || k == COMMENT_NODE || k == PROCESSING_INSTRUCTION_NODE {
+        set_data(doc, node, value)?
+    }
+    Ok(())
+}
+
+// Node.normalize: empties are removed and runs of Text nodes merge into the first of the run.
+pub fn normalize(doc: Document, node: NodeId) -> Result<(), DomError> {
+    if !doc.is_live(node) { return Err(DomError::StaleNode) }
+    for t in traverse::descendants(doc, node) {
+        if !doc.is_live(t) || !doc.is_text(t) { continue }
+        if doc.parent(t).is_none() { continue }
+        if utf16::utf16_len(doc.data(t)) == 0 {
+            insert::remove_node(doc, t, false)
+            continue
+        }
+        let mut merged = ""
+        let mut run: Vec<NodeId> = []
+        let mut s = doc.next_sibling(t)
+        while doc.is_text(s) {
+            merged = "${merged}${doc.data(s)}"
+            run.push(s)
+            s = doc.next_sibling(s)
+        }
+        if run.len() > 0 {
+            append_data(doc, t, merged)?
+            for r in run { insert::remove_node(doc, r, false) }
+        }
+    }
+    Ok(())
+}

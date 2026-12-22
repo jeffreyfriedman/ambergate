@@ -1,0 +1,179 @@
+// Tree-builder insertion operations.
+use crate::dom::testkit
+use crate::dom::document::Document
+use crate::dom::node::*
+use crate::dom::html_ops
+use crate::dom::attrs
+use crate::dom::serialize
+
+fn loc(parent: NodeId) -> InsertLocation { InsertLocation { parent: parent, before: NodeId::none() } }
+
+@test
+fn appropriate_place_without_foster_is_end_of_target() {
+    let mut d = Document::new()
+    let doc = testkit::html_doc(d)
+    let body = testkit::el(d, doc, "body")
+    let p = html_ops::appropriate_place(d, body, [body], false)
+    assert(p.parent.same(body))
+    assert(p.before.is_none())
+}
+
+@test
+fn foster_parenting_inserts_before_table() {
+    let mut d = Document::new()
+    let doc = testkit::html_doc(d)
+    let body = testkit::add(d, doc, testkit::el(d, doc, "body"))
+    let table = testkit::add(d, body, testkit::el(d, doc, "table"))
+    let tr = testkit::add(d, table, testkit::el(d, doc, "tr"))
+    let p = html_ops::appropriate_place(d, tr, [body, table, tr], true)
+    assert(p.parent.same(body))
+    assert(p.before.same(table))
+}
+
+@test
+fn foster_parenting_ignored_for_non_table_targets() {
+    let mut d = Document::new()
+    let doc = testkit::html_doc(d)
+    let body = testkit::add(d, doc, testkit::el(d, doc, "body"))
+    let table = testkit::add(d, body, testkit::el(d, doc, "table"))
+    let td = testkit::add(d, table, testkit::el(d, doc, "td"))
+    let p = html_ops::appropriate_place(d, td, [body, table, td], true)
+    assert(p.parent.same(td))
+    assert(p.before.is_none())
+}
+
+@test
+fn foster_parenting_with_detached_table_uses_previous_open_element() {
+    let mut d = Document::new()
+    let doc = testkit::html_doc(d)
+    let body = testkit::el(d, doc, "body")
+    let table = testkit::el(d, doc, "table")
+    let p = html_ops::appropriate_place(d, table, [body, table], true)
+    assert(p.parent.same(body))
+    assert(p.before.is_none())
+}
+
+@test
+fn foster_parenting_with_template_inside_table_uses_template_contents() {
+    let mut d = Document::new()
+    let doc = testkit::html_doc(d)
+    let body = testkit::add(d, doc, testkit::el(d, doc, "body"))
+    let table = testkit::add(d, body, testkit::el(d, doc, "table"))
+    let tmpl = testkit::add(d, table, testkit::el(d, doc, "template"))
+    let tr = testkit::add(d, d.template_contents(tmpl), testkit::el(d, doc, "tr"))
+    let p = html_ops::appropriate_place(d, tr, [body, table, tmpl, tr], true)
+    assert(p.parent.same(d.template_contents(tmpl)))
+}
+
+@test
+fn template_target_resolves_to_contents() {
+    let mut d = Document::new()
+    let doc = testkit::html_doc(d)
+    let t = testkit::el(d, doc, "template")
+    let p = html_ops::appropriate_place(d, t, [t], false)
+    assert(p.parent.same(d.template_contents(t)))
+}
+
+@test
+fn insert_character_merges_adjacent_text() {
+    let mut d = Document::new()
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    html_ops::insert_character(d, loc(p), "a")
+    html_ops::insert_character(d, loc(p), "b")
+    assert_eq(testkit::kids(d, p), "#ab")
+    html_ops::insert_comment(d, loc(p), "c")
+    html_ops::insert_character(d, loc(p), "d")
+    assert_eq(testkit::kids(d, p), "#ab,!c,#d")
+}
+
+@test
+fn insert_character_before_a_reference_merges_into_previous() {
+    let mut d = Document::new()
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    testkit::add(d, p, testkit::txt(d, doc, "x"))
+    let t = testkit::add(d, p, testkit::el(d, doc, "table"))
+    html_ops::insert_character(d, InsertLocation { parent: p, before: t }, "y")
+    assert_eq(testkit::kids(d, p), "#xy,table")
+}
+
+@test
+fn insert_character_into_document_is_ignored() {
+    let mut d = Document::new()
+    let doc = testkit::html_doc(d)
+    html_ops::insert_character(d, loc(doc), "a")
+    assert_eq(d.child_count(doc), 0)
+}
+
+@test
+fn insert_element_copies_token_attributes() {
+    let mut d = Document::new()
+    let doc = testkit::html_doc(d)
+    let body = testkit::add(d, doc, testkit::el(d, doc, "body"))
+    let at: Vec<Attr> = [Attr::new("id", "i"), Attr::new("class", "c")]
+    let e = html_ops::insert_element(d, loc(body), HTML_NS, "div", at)
+    assert_eq(testkit::kids(d, body), "div")
+    assert_eq(testkit::some(attrs::get_attribute(d, e, "class")), "c")
+    assert(d.owner_document(e).same(doc))
+}
+
+@test
+fn move_children_for_adoption_agency() {
+    let mut d = Document::new()
+    let doc = testkit::html_doc(d)
+    let a = testkit::el(d, doc, "a")
+    let b = testkit::el(d, doc, "b")
+    testkit::add(d, a, testkit::el(d, doc, "x"))
+    testkit::add(d, a, testkit::txt(d, doc, "t"))
+    testkit::add(d, b, testkit::el(d, doc, "keep"))
+    html_ops::move_children(d, a, b)
+    assert_eq(d.child_count(a), 0)
+    assert_eq(testkit::kids(d, b), "keep,x,#t")
+    assert(testkit::consistent(d, b))
+}
+
+@test
+fn clone_shallow_keeps_attributes_not_children() {
+    let mut d = Document::new()
+    let doc = testkit::html_doc(d)
+    let a = testkit::el(d, doc, "b")
+    testkit::must(attrs::set_attribute(d, a, "k", "v"))
+    testkit::add(d, a, testkit::el(d, doc, "x"))
+    let c = html_ops::clone_shallow(d, a)
+    assert_eq(d.child_count(c), 0)
+    assert_eq(testkit::some(attrs::get_attribute(d, c, "k")), "v")
+}
+
+@test
+fn doctype_and_mode() {
+    let mut d = Document::new()
+    let doc = testkit::html_doc(d)
+    html_ops::append_doctype(d, doc, "html", "", "")
+    html_ops::set_mode(d, doc, "quirks")
+    assert_eq(d.doc_mode(doc), "quirks")
+    assert_eq(serialize::serialize_children(d, doc), "| <!DOCTYPE html>")
+}
+
+@test
+fn detach_removes_from_parent() {
+    let mut d = Document::new()
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    let a = testkit::add(d, p, testkit::el(d, doc, "a"))
+    html_ops::detach(d, a)
+    assert_eq(d.child_count(p), 0)
+    assert(d.parent(a).is_none())
+}
+
+@test
+fn add_missing_attributes_keeps_existing_values() {
+    let mut d = Document::new()
+    let doc = testkit::html_doc(d)
+    let h = testkit::el(d, doc, "html")
+    testkit::must(attrs::set_attribute(d, h, "lang", "en"))
+    let extra: Vec<Attr> = [Attr::new("lang", "fr"), Attr::new("dir", "ltr")]
+    attrs::add_missing_attributes(d, h, extra)
+    assert_eq(testkit::some(attrs::get_attribute(d, h, "lang")), "en")
+    assert_eq(testkit::some(attrs::get_attribute(d, h, "dir")), "ltr")
+}

@@ -1,0 +1,699 @@
+// Pre-insert validity (every error case), insert, replace, remove, adopt. Spec: DOM 4.2.3.
+use crate::dom::testkit
+use crate::dom::document::Document
+use crate::dom::node::*
+use crate::dom::insert
+use crate::dom::traverse
+use crate::dom::clone
+use crate::dom::attrs
+
+fn setup() -> Document { Document::new() }
+
+// ---- ensure pre-insertion validity, one test per rule ----
+
+@test
+fn parent_must_be_document_fragment_or_element() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let t = testkit::txt(d, doc, "a")
+    let c = d.new_comment(doc, "c")
+    assert_eq(testkit::err_of(insert::append_child(d, t, c)), "HierarchyRequestError")
+    let cm = d.new_comment(doc, "x")
+    assert_eq(testkit::err_of(insert::append_child(d, cm, c)), "HierarchyRequestError")
+    let dt = d.new_doctype(doc, "html", "", "")
+    assert_eq(testkit::err_of(insert::append_child(d, dt, c)), "HierarchyRequestError")
+    let pi = d.new_pi(doc, "t", "d")
+    assert_eq(testkit::err_of(insert::append_child(d, pi, c)), "HierarchyRequestError")
+}
+
+@test
+fn node_cannot_be_inserted_into_itself() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let a = testkit::el(d, doc, "a")
+    assert_eq(testkit::err_of(insert::append_child(d, a, a)), "HierarchyRequestError")
+}
+
+@test
+fn node_cannot_be_inserted_into_its_descendant() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let a = testkit::el(d, doc, "a")
+    let b = testkit::el(d, doc, "b")
+    let c = testkit::el(d, doc, "c")
+    testkit::add(d, a, b)
+    testkit::add(d, b, c)
+    assert_eq(testkit::err_of(insert::append_child(d, c, a)), "HierarchyRequestError")
+    assert_eq(testkit::err_of(insert::insert_before(d, c, a, NodeId::none())), "HierarchyRequestError")
+    assert(testkit::consistent(d, a))
+}
+
+@test
+fn reference_child_must_be_a_child_of_parent() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let a = testkit::el(d, doc, "a")
+    let b = testkit::el(d, doc, "b")
+    let stray = testkit::el(d, doc, "s")
+    assert_eq(testkit::err_of(insert::insert_before(d, a, b, stray)), "NotFoundError")
+}
+
+@test
+fn document_node_cannot_be_inserted() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let other = testkit::html_doc(d)
+    let a = testkit::el(d, doc, "a")
+    assert_eq(testkit::err_of(insert::append_child(d, a, other)), "HierarchyRequestError")
+}
+
+@test
+fn text_cannot_be_child_of_document() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let t = testkit::txt(d, doc, "x")
+    assert_eq(testkit::err_of(insert::append_child(d, doc, t)), "HierarchyRequestError")
+}
+
+@test
+fn doctype_only_under_document() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let a = testkit::el(d, doc, "a")
+    let dt = d.new_doctype(doc, "html", "", "")
+    assert_eq(testkit::err_of(insert::append_child(d, a, dt)), "HierarchyRequestError")
+    let f = d.new_fragment(doc)
+    assert_eq(testkit::err_of(insert::append_child(d, f, dt)), "HierarchyRequestError")
+}
+
+@test
+fn document_allows_one_element_child() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    testkit::add(d, doc, testkit::el(d, doc, "html"))
+    assert_eq(testkit::err_of(insert::append_child(d, doc, testkit::el(d, doc, "html"))), "HierarchyRequestError")
+}
+
+@test
+fn element_cannot_be_inserted_before_a_doctype() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let dt = testkit::add(d, doc, d.new_doctype(doc, "html", "", ""))
+    let e = testkit::el(d, doc, "html")
+    assert_eq(testkit::err_of(insert::insert_before(d, doc, e, dt)), "HierarchyRequestError")
+}
+
+@test
+fn element_cannot_be_inserted_before_node_followed_by_doctype() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let c = testkit::add(d, doc, d.new_comment(doc, "c"))
+    testkit::add(d, doc, d.new_doctype(doc, "html", "", ""))
+    let e = testkit::el(d, doc, "html")
+    assert_eq(testkit::err_of(insert::insert_before(d, doc, e, c)), "HierarchyRequestError")
+}
+
+@test
+fn element_after_doctype_is_fine() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    testkit::add(d, doc, d.new_doctype(doc, "html", "", ""))
+    let e = testkit::el(d, doc, "html")
+    assert_eq(testkit::err_of(insert::append_child(d, doc, e)), "ok")
+    assertEq2(testkit::kids(d, doc), "doctype,html")
+}
+
+fn assertEq2(a: string, b: string) { assert_eq(a, b) }
+
+@test
+fn second_doctype_is_rejected() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    testkit::add(d, doc, d.new_doctype(doc, "a", "", ""))
+    assert_eq(testkit::err_of(insert::append_child(d, doc, d.new_doctype(doc, "b", "", ""))), "HierarchyRequestError")
+}
+
+@test
+fn doctype_cannot_follow_an_element() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let e = testkit::add(d, doc, testkit::el(d, doc, "html"))
+    let dt = d.new_doctype(doc, "html", "", "")
+    // appended: after the element
+    assert_eq(testkit::err_of(insert::append_child(d, doc, dt)), "HierarchyRequestError")
+    // inserted before a child that is preceded by the element
+    let c = testkit::add(d, doc, d.new_comment(doc, "c"))
+    assert_eq(testkit::err_of(insert::insert_before(d, doc, dt, c)), "HierarchyRequestError")
+    // before the element itself is allowed
+    assert_eq(testkit::err_of(insert::insert_before(d, doc, dt, e)), "ok")
+}
+
+@test
+fn fragment_with_two_elements_cannot_go_in_document() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let f = d.new_fragment(doc)
+    testkit::add(d, f, testkit::el(d, doc, "a"))
+    testkit::add(d, f, testkit::el(d, doc, "b"))
+    assert_eq(testkit::err_of(insert::append_child(d, doc, f)), "HierarchyRequestError")
+    assert_eq(d.child_count(f), 2)
+}
+
+@test
+fn fragment_with_text_cannot_go_in_document() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let f = d.new_fragment(doc)
+    testkit::add(d, f, testkit::txt(d, doc, "t"))
+    assert_eq(testkit::err_of(insert::append_child(d, doc, f)), "HierarchyRequestError")
+}
+
+@test
+fn fragment_with_element_into_document_with_element() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    testkit::add(d, doc, testkit::el(d, doc, "html"))
+    let f = d.new_fragment(doc)
+    testkit::add(d, f, testkit::el(d, doc, "x"))
+    assert_eq(testkit::err_of(insert::append_child(d, doc, f)), "HierarchyRequestError")
+}
+
+@test
+fn fragment_with_element_before_doctype_is_rejected() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let dt = testkit::add(d, doc, d.new_doctype(doc, "html", "", ""))
+    let f = d.new_fragment(doc)
+    testkit::add(d, f, testkit::el(d, doc, "x"))
+    assert_eq(testkit::err_of(insert::insert_before(d, doc, f, dt)), "HierarchyRequestError")
+    let c = d.new_comment(doc, "c")
+    let mut d2 = setup()
+    let doc2 = testkit::html_doc(d2)
+    let c2 = testkit::add(d2, doc2, d2.new_comment(doc2, "c"))
+    testkit::add(d2, doc2, d2.new_doctype(doc2, "html", "", ""))
+    let f2 = d2.new_fragment(doc2)
+    testkit::add(d2, f2, testkit::el(d2, doc2, "x"))
+    assert_eq(testkit::err_of(insert::insert_before(d2, doc2, f2, c2)), "HierarchyRequestError")
+    assert(c.is_some())
+}
+
+@test
+fn fragment_with_one_element_and_comments_goes_in_document() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let f = d.new_fragment(doc)
+    testkit::add(d, f, d.new_comment(doc, "a"))
+    testkit::add(d, f, testkit::el(d, doc, "x"))
+    assert_eq(testkit::err_of(insert::append_child(d, doc, f)), "ok")
+    assert_eq(testkit::kids(d, doc), "!a,x")
+    assert_eq(d.child_count(f), 0)
+}
+
+@test
+fn empty_fragment_is_a_no_op() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let a = testkit::el(d, doc, "a")
+    let f = d.new_fragment(doc)
+    assert_eq(testkit::err_of(insert::append_child(d, a, f)), "ok")
+    assert_eq(d.child_count(a), 0)
+}
+
+@test
+fn stale_ids_are_rejected() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let a = testkit::el(d, doc, "a")
+    let b = testkit::el(d, doc, "b")
+    testkit::must(clone::release(d, b))
+    assert_eq(testkit::err_of(insert::append_child(d, a, b)), "StaleNodeError")
+    assert_eq(testkit::err_of(insert::append_child(d, b, a)), "StaleNodeError")
+}
+
+// ---- insertion behavior ----
+
+@test
+fn append_child_sets_all_links() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    let a = testkit::add(d, p, testkit::el(d, doc, "a"))
+    let b = testkit::add(d, p, testkit::el(d, doc, "b"))
+    let c = testkit::add(d, p, testkit::el(d, doc, "c"))
+    assert(d.first_child(p).same(a))
+    assert(d.last_child(p).same(c))
+    assert(d.next_sibling(a).same(b))
+    assert(d.previous_sibling(c).same(b))
+    assert(d.previous_sibling(a).is_none())
+    assert(d.next_sibling(c).is_none())
+    assert(d.parent(b).same(p))
+    assert(testkit::consistent(d, p))
+}
+
+@test
+fn insert_before_first_middle_and_null() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    let b = testkit::add(d, p, testkit::el(d, doc, "b"))
+    testkit::must(insert::insert_before(d, p, testkit::el(d, doc, "a"), b))
+    testkit::must(insert::insert_before(d, p, testkit::el(d, doc, "x"), b))
+    testkit::must(insert::insert_before(d, p, testkit::el(d, doc, "z"), NodeId::none()))
+    assert_eq(testkit::kids(d, p), "a,x,b,z")
+    assert(testkit::consistent(d, p))
+}
+
+@test
+fn inserting_an_attached_node_moves_it() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    let q = testkit::el(d, doc, "q")
+    let a = testkit::add(d, p, testkit::el(d, doc, "a"))
+    testkit::add(d, p, testkit::el(d, doc, "b"))
+    testkit::add(d, q, a)
+    assert_eq(testkit::kids(d, p), "b")
+    assert_eq(testkit::kids(d, q), "a")
+    assert(testkit::consistent(d, p))
+    assert(testkit::consistent(d, q))
+}
+
+@test
+fn insert_node_before_itself_keeps_position() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    let a = testkit::add(d, p, testkit::el(d, doc, "a"))
+    let b = testkit::add(d, p, testkit::el(d, doc, "b"))
+    testkit::must(insert::insert_before(d, p, a, a))
+    assert_eq(testkit::kids(d, p), "a,b")
+    testkit::must(insert::insert_before(d, p, b, b))
+    assert_eq(testkit::kids(d, p), "a,b")
+    assert(testkit::consistent(d, p))
+}
+
+@test
+fn reordering_within_parent() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    let a = testkit::add(d, p, testkit::el(d, doc, "a"))
+    testkit::add(d, p, testkit::el(d, doc, "b"))
+    testkit::add(d, p, a)
+    assert_eq(testkit::kids(d, p), "b,a")
+    assert(testkit::consistent(d, p))
+}
+
+@test
+fn fragment_children_move_and_fragment_empties() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    let z = testkit::add(d, p, testkit::el(d, doc, "z"))
+    let f = d.new_fragment(doc)
+    testkit::add(d, f, testkit::el(d, doc, "a"))
+    testkit::add(d, f, testkit::el(d, doc, "b"))
+    testkit::must(insert::insert_before(d, p, f, z))
+    assert_eq(testkit::kids(d, p), "a,b,z")
+    assert_eq(d.child_count(f), 0)
+    assert(testkit::consistent(d, f))
+    assert(testkit::consistent(d, p))
+}
+
+@test
+fn prepend_inserts_first() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    testkit::add(d, p, testkit::el(d, doc, "b"))
+    testkit::must(insert::prepend(d, p, testkit::el(d, doc, "a")))
+    assert_eq(testkit::kids(d, p), "a,b")
+}
+
+// ---- replaceChild ----
+
+@test
+fn replace_child_basic() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    testkit::add(d, p, testkit::el(d, doc, "a"))
+    let b = testkit::add(d, p, testkit::el(d, doc, "b"))
+    testkit::add(d, p, testkit::el(d, doc, "c"))
+    let r = testkit::must(insert::replace_child(d, p, testkit::el(d, doc, "x"), b))
+    assert(r.same(b))
+    assert_eq(testkit::kids(d, p), "a,x,c")
+    assert(d.parent(b).is_none())
+    assert(testkit::consistent(d, p))
+}
+
+@test
+fn replace_child_with_itself_is_ok() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    let a = testkit::add(d, p, testkit::el(d, doc, "a"))
+    testkit::add(d, p, testkit::el(d, doc, "b"))
+    testkit::must(insert::replace_child(d, p, a, a))
+    assert_eq(testkit::kids(d, p), "a,b")
+    assert(testkit::consistent(d, p))
+}
+
+@test
+fn replace_child_with_next_sibling() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    let a = testkit::add(d, p, testkit::el(d, doc, "a"))
+    let b = testkit::add(d, p, testkit::el(d, doc, "b"))
+    testkit::add(d, p, testkit::el(d, doc, "c"))
+    testkit::must(insert::replace_child(d, p, b, a))
+    assert_eq(testkit::kids(d, p), "b,c")
+    assert(testkit::consistent(d, p))
+}
+
+@test
+fn replace_child_with_fragment() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    let a = testkit::add(d, p, testkit::el(d, doc, "a"))
+    testkit::add(d, p, testkit::el(d, doc, "z"))
+    let f = d.new_fragment(doc)
+    testkit::add(d, f, testkit::el(d, doc, "x"))
+    testkit::add(d, f, testkit::el(d, doc, "y"))
+    testkit::must(insert::replace_child(d, p, f, a))
+    assert_eq(testkit::kids(d, p), "x,y,z")
+}
+
+@test
+fn replace_child_errors() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    let a = testkit::add(d, p, testkit::el(d, doc, "a"))
+    let stray = testkit::el(d, doc, "s")
+    let t = testkit::txt(d, doc, "t")
+    // child not a child of parent
+    assert_eq(testkit::err_of(insert::replace_child(d, p, testkit::el(d, doc, "x"), stray)), "NotFoundError")
+    // parent of a bad kind
+    assert_eq(testkit::err_of(insert::replace_child(d, t, testkit::el(d, doc, "x"), a)), "HierarchyRequestError")
+    // node is an ancestor of parent
+    let top = testkit::el(d, doc, "top")
+    testkit::add(d, top, p)
+    assert_eq(testkit::err_of(insert::replace_child(d, p, top, a)), "HierarchyRequestError")
+    // document node as node
+    assert_eq(testkit::err_of(insert::replace_child(d, p, testkit::html_doc(d), a)), "HierarchyRequestError")
+    // doctype under an element
+    assert_eq(testkit::err_of(insert::replace_child(d, p, d.new_doctype(doc, "h", "", ""), a)), "HierarchyRequestError")
+}
+
+@test
+fn replace_child_not_found_precedes_node_type_error() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    let stray = testkit::el(d, doc, "s")
+    assert_eq(testkit::err_of(insert::replace_child(d, p, testkit::html_doc(d), stray)), "NotFoundError")
+}
+
+@test
+fn replace_child_in_document() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let dt = testkit::add(d, doc, d.new_doctype(doc, "html", "", ""))
+    let e = testkit::add(d, doc, testkit::el(d, doc, "html"))
+    // element replaces the document element
+    testkit::must(insert::replace_child(d, doc, testkit::el(d, doc, "other"), e))
+    assert_eq(testkit::kids(d, doc), "doctype,other")
+    // text cannot replace anything under a document
+    assert_eq(testkit::err_of(insert::replace_child(d, doc, testkit::txt(d, doc, "t"), dt)), "HierarchyRequestError")
+    // a second element via replacing the doctype is rejected
+    assert_eq(testkit::err_of(insert::replace_child(d, doc, testkit::el(d, doc, "e2"), dt)), "HierarchyRequestError")
+    // doctype replaces the doctype
+    testkit::must(insert::replace_child(d, doc, d.new_doctype(doc, "x", "", ""), dt))
+    assert_eq(testkit::kids(d, doc), "doctype,other")
+}
+
+@test
+fn replace_doctype_with_doctype_after_element_rejected() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    testkit::add(d, doc, testkit::el(d, doc, "html"))
+    let c = testkit::add(d, doc, d.new_comment(doc, "c"))
+    assert_eq(testkit::err_of(insert::replace_child(d, doc, d.new_doctype(doc, "x", "", ""), c)), "HierarchyRequestError")
+}
+
+@test
+fn replace_child_element_before_doctype_rejected() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let c = testkit::add(d, doc, d.new_comment(doc, "c"))
+    testkit::add(d, doc, d.new_doctype(doc, "html", "", ""))
+    assert_eq(testkit::err_of(insert::replace_child(d, doc, testkit::el(d, doc, "e"), c)), "HierarchyRequestError")
+}
+
+@test
+fn replace_child_fragment_in_document() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let c = testkit::add(d, doc, d.new_comment(doc, "c"))
+    let f = d.new_fragment(doc)
+    testkit::add(d, f, testkit::el(d, doc, "a"))
+    testkit::add(d, f, testkit::el(d, doc, "b"))
+    assert_eq(testkit::err_of(insert::replace_child(d, doc, f, c)), "HierarchyRequestError")
+    let f2 = d.new_fragment(doc)
+    testkit::add(d, f2, testkit::txt(d, doc, "t"))
+    assert_eq(testkit::err_of(insert::replace_child(d, doc, f2, c)), "HierarchyRequestError")
+    let f3 = d.new_fragment(doc)
+    testkit::add(d, f3, testkit::el(d, doc, "ok"))
+    assert_eq(testkit::err_of(insert::replace_child(d, doc, f3, c)), "ok")
+    assert_eq(testkit::kids(d, doc), "ok")
+}
+
+// ---- removeChild / remove ----
+
+@test
+fn remove_child_unlinks() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    let a = testkit::add(d, p, testkit::el(d, doc, "a"))
+    let b = testkit::add(d, p, testkit::el(d, doc, "b"))
+    let c = testkit::add(d, p, testkit::el(d, doc, "c"))
+    let r = testkit::must(insert::remove_child(d, p, b))
+    assert(r.same(b))
+    assert_eq(testkit::kids(d, p), "a,c")
+    assert(d.next_sibling(a).same(c))
+    assert(d.previous_sibling(c).same(a))
+    assert(d.parent(b).is_none() && d.next_sibling(b).is_none() && d.previous_sibling(b).is_none())
+    testkit::must(insert::remove_child(d, p, a))
+    testkit::must(insert::remove_child(d, p, c))
+    assert(d.first_child(p).is_none() && d.last_child(p).is_none())
+}
+
+@test
+fn remove_child_not_found() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    let q = testkit::el(d, doc, "q")
+    let a = testkit::add(d, q, testkit::el(d, doc, "a"))
+    assert_eq(testkit::err_of(insert::remove_child(d, p, a)), "NotFoundError")
+    assert_eq(testkit::err_of(insert::remove_child(d, p, testkit::el(d, doc, "n"))), "NotFoundError")
+    assert(testkit::consistent(d, q))
+}
+
+@test
+fn remove_without_parent_is_noop() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let a = testkit::el(d, doc, "a")
+    assert_eq(testkit::err_of_unit(insert::remove(d, a)), "ok")
+    let p = testkit::el(d, doc, "p")
+    testkit::add(d, p, a)
+    assert_eq(testkit::err_of_unit(insert::remove(d, a)), "ok")
+    assertEq2(testkit::kids(d, p), "")
+}
+
+@test
+fn removed_subtree_keeps_its_children() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    let a = testkit::add(d, p, testkit::el(d, doc, "a"))
+    testkit::add(d, a, testkit::el(d, doc, "kid"))
+    testkit::must(insert::remove_child(d, p, a))
+    assert_eq(testkit::kids(d, a), "kid")
+    assert(testkit::consistent(d, a))
+}
+
+// ---- before / after / replaceWith ----
+
+@test
+fn before_after_replace_with() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    let b = testkit::add(d, p, testkit::el(d, doc, "b"))
+    testkit::must(insert::before(d, b, testkit::el(d, doc, "a")))
+    testkit::must(insert::after(d, b, testkit::el(d, doc, "c")))
+    assert_eq(testkit::kids(d, p), "a,b,c")
+    testkit::must(insert::replace_with(d, b, testkit::el(d, doc, "x")))
+    assert_eq(testkit::kids(d, p), "a,x,c")
+    // no parent: no-op
+    assert_eq(testkit::err_of_unit(insert::before(d, b, testkit::el(d, doc, "q"))), "ok")
+}
+
+@test
+fn before_with_previous_sibling_as_node() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    let a = testkit::add(d, p, testkit::el(d, doc, "a"))
+    let b = testkit::add(d, p, testkit::el(d, doc, "b"))
+    testkit::must(insert::before(d, b, a))
+    assert_eq(testkit::kids(d, p), "a,b")
+    testkit::must(insert::after(d, a, b))
+    assert_eq(testkit::kids(d, p), "a,b")
+}
+
+// ---- adopt ----
+
+@test
+fn adopt_moves_between_documents() {
+    let mut d = setup()
+    let d1 = testkit::html_doc(d)
+    let d2 = testkit::html_doc(d)
+    let p = testkit::el(d, d1, "p")
+    let a = testkit::add(d, p, testkit::el(d, d1, "a"))
+    let k = testkit::add(d, a, testkit::txt(d, d1, "t"))
+    testkit::must(insert::adopt(d, a, d2))
+    assert(d.owner_document(a).same(d2))
+    assert(d.owner_document(k).same(d2))
+    assert(d.parent(a).is_none())
+    assertEq2(testkit::kids(d, p), "")
+}
+
+@test
+fn adopt_errors() {
+    let mut d = setup()
+    let d1 = testkit::html_doc(d)
+    let d2 = testkit::html_doc(d)
+    assert_eq(testkit::err_of(insert::adopt(d, d2, d1)), "NotSupportedError")
+    let a = testkit::el(d, d1, "a")
+    assert_eq(testkit::err_of(insert::adopt(d, a, a)), "InvalidNodeTypeError")
+}
+
+@test
+fn insert_adopts_into_parents_document() {
+    let mut d = setup()
+    let d1 = testkit::html_doc(d)
+    let d2 = testkit::html_doc(d)
+    let host = testkit::el(d, d2, "host")
+    let a = testkit::el(d, d1, "a")
+    let b = testkit::add(d, a, testkit::el(d, d1, "b"))
+    testkit::add(d, host, a)
+    assert(d.owner_document(a).same(d2))
+    assert(d.owner_document(b).same(d2))
+}
+
+@test
+fn append_to_document_adopts_into_document() {
+    let mut d = setup()
+    let d1 = testkit::html_doc(d)
+    let d2 = testkit::html_doc(d)
+    let e = testkit::el(d, d1, "html")
+    testkit::add(d, d2, e)
+    assert(d.owner_document(e).same(d2))
+}
+
+// ---- tree order and queries ----
+
+@test
+fn tree_order_and_ancestry() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let r = testkit::add(d, doc, testkit::el(d, doc, "r"))
+    let a = testkit::add(d, r, testkit::el(d, doc, "a"))
+    let a1 = testkit::add(d, a, testkit::el(d, doc, "a1"))
+    let b = testkit::add(d, r, testkit::el(d, doc, "b"))
+    assert_eq(testkit::ids(d, traverse::descendants(d, r)), "a,a1,b")
+    assert_eq(testkit::ids(d, traverse::inclusive_descendants(d, r)), "r,a,a1,b")
+    assert(traverse::is_inclusive_ancestor(d, r, a1))
+    assert(traverse::is_inclusive_ancestor(d, a, a))
+    assert(!traverse::is_inclusive_ancestor(d, b, a1))
+    assert(traverse::root_of(d, a1).same(doc))
+    assert(traverse::is_connected(d, a1))
+    assert(!traverse::is_connected(d, testkit::el(d, doc, "loose")))
+    assertEq2(testkit::label(d, traverse::following(d, a1, doc)), "b")
+    assertEq2(testkit::label(d, traverse::preceding(d, b, doc)), "a1")
+    assertEq2(testkit::label(d, traverse::preceding(d, a1, doc)), "a")
+    assert_eq(traverse::compare_tree_order(d, a, b), -1)
+    assert_eq(traverse::compare_tree_order(d, b, a), 1)
+    assert_eq(traverse::compare_tree_order(d, r, a1), -1)
+    assert_eq(traverse::compare_tree_order(d, a1, r), 1)
+    assert_eq(traverse::compare_tree_order(d, a1, b), -1)
+    assert_eq(traverse::compare_tree_order(d, a, a), 0)
+    assert_eq(traverse::compare_tree_order(d, a, testkit::el(d, doc, "z")), 2)
+}
+
+@test
+fn element_navigation_helpers() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let p = testkit::add(d, doc, testkit::el(d, doc, "p"))
+    testkit::add(d, p, testkit::txt(d, doc, "t"))
+    let a = testkit::add(d, p, testkit::el(d, doc, "a"))
+    testkit::add(d, p, d.new_comment(doc, "c"))
+    let b = testkit::add(d, p, testkit::el(d, doc, "b"))
+    assert(traverse::first_element_child(d, p).same(a))
+    assert(traverse::last_element_child(d, p).same(b))
+    assert(traverse::next_element_sibling(d, a).same(b))
+    assert(traverse::previous_element_sibling(d, b).same(a))
+    assert(traverse::parent_element(d, a).same(p))
+    assert(traverse::parent_element(d, p).is_none())
+    assert(traverse::document_element(d, doc).same(p))
+    assert_eq(traverse::child_elements(d, p).len(), 2)
+}
+
+@test
+fn text_content_getter() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let p = testkit::add(d, doc, testkit::el(d, doc, "p"))
+    testkit::add(d, p, testkit::txt(d, doc, "a"))
+    let s = testkit::add(d, p, testkit::el(d, doc, "span"))
+    testkit::add(d, s, testkit::txt(d, doc, "b"))
+    testkit::add(d, p, d.new_comment(doc, "no"))
+    testkit::add(d, p, testkit::txt(d, doc, "c"))
+    assert_eq(testkit::some(traverse::text_content(d, p)), "abc")
+    assert(traverse::text_content(d, doc).is_none())
+    // wj gap: a struct argument is snapshotted before a later argument mutates it (see PR notes),
+    // so fresh nodes are bound to locals before use.
+    let dt = d.new_doctype(doc, "html", "", "")
+    assert(traverse::text_content(d, dt).is_none())
+    let cm = d.new_comment(doc, "cm")
+    assert_eq(testkit::some(traverse::text_content(d, cm)), "cm")
+}
+
+@test
+fn element_queries() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let r = testkit::add(d, doc, testkit::el(d, doc, "div"))
+    let a = testkit::add(d, r, testkit::el(d, doc, "p"))
+    let b = testkit::add(d, r, testkit::el(d, doc, "p"))
+    testkit::must(attrs::set_attribute(d, a, "id", "one"))
+    testkit::must(attrs::set_attribute(d, a, "class", "x y"))
+    testkit::must(attrs::set_attribute(d, b, "class", "y z"))
+    assert_eq(traverse::get_elements_by_tag_name(d, doc, "P").len(), 2)
+    assert_eq(traverse::get_elements_by_tag_name(d, doc, "*").len(), 3)
+    assert(traverse::get_element_by_id(d, doc, "one").same(a))
+    assert(traverse::get_element_by_id(d, doc, "nope").is_none())
+    assert_eq(traverse::get_elements_by_class_name(d, doc, "y").len(), 2)
+    assert_eq(traverse::get_elements_by_class_name(d, doc, "y z").len(), 1)
+    assert_eq(traverse::get_elements_by_class_name(d, doc, "").len(), 0)
+    assert_eq(traverse::get_elements_by_tag_name_ns(d, doc, HTML_NS, "p").len(), 2)
+    assert_eq(traverse::get_elements_by_tag_name_ns(d, doc, "*", "*").len(), 3)
+}

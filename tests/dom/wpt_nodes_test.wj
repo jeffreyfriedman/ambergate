@@ -1,0 +1,256 @@
+// Cases modeled on the assertions of the WPT dom/nodes suite, written independently as wj tests.
+// Each test names the area it mirrors (Node-appendChild, Node-insertBefore, Node-replaceChild,
+// Node-removeChild, Node-cloneNode, Node-normalize, Node-textContent, Node-contains,
+// Node-compareDocumentPosition, Element-classlist, Element-removeAttribute, Document-createElement).
+use crate::dom::testkit
+use crate::dom::document::Document
+use crate::dom::node::*
+use crate::dom::insert
+use crate::dom::attrs
+use crate::dom::tokens
+use crate::dom::chardata
+use crate::dom::clone
+use crate::dom::traverse
+use crate::dom::create
+
+fn fresh() -> Document { Document::new() }
+
+// Node-appendChild: appending a node to itself, its ancestor, or a non-parent.
+@test
+fn appendchild_hierarchy_cases() {
+    let mut d = fresh()
+    let doc = testkit::html_doc(d)
+    let a = testkit::el(d, doc, "a")
+    let b = testkit::add(d, a, testkit::el(d, doc, "b"))
+    assert_eq(testkit::err_of(insert::append_child(d, a, a)), "HierarchyRequestError")
+    assert_eq(testkit::err_of(insert::append_child(d, b, a)), "HierarchyRequestError")
+    let t = testkit::txt(d, doc, "t")
+    assert_eq(testkit::err_of(insert::append_child(d, t, b)), "HierarchyRequestError")
+}
+
+// Node-appendChild: appending an existing child moves it to the end.
+@test
+fn appendchild_existing_child_moves_to_end() {
+    let mut d = fresh()
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    let a = testkit::add(d, p, testkit::el(d, doc, "a"))
+    testkit::add(d, p, testkit::el(d, doc, "b"))
+    testkit::add(d, p, testkit::el(d, doc, "c"))
+    testkit::must(insert::append_child(d, p, a))
+    assert_eq(testkit::kids(d, p), "b,c,a")
+}
+
+// Node-appendChild: the return value is the appended node.
+@test
+fn appendchild_returns_the_node() {
+    let mut d = fresh()
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    let a = testkit::el(d, doc, "a")
+    assert(testkit::must(insert::append_child(d, p, a)).same(a))
+}
+
+// Node-insertBefore: null reference appends; foreign reference throws NotFoundError.
+@test
+fn insertbefore_reference_cases() {
+    let mut d = fresh()
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    let a = testkit::el(d, doc, "a")
+    testkit::must(insert::insert_before(d, p, a, NodeId::none()))
+    let stranger = testkit::el(d, doc, "s")
+    let x = testkit::el(d, doc, "x")
+    assert_eq(testkit::err_of(insert::insert_before(d, p, x, stranger)), "NotFoundError")
+    assert_eq(testkit::kids(d, p), "a")
+}
+
+// Node-insertBefore: inserting a node before its next sibling leaves the order unchanged.
+@test
+fn insertbefore_next_sibling_is_noop_order() {
+    let mut d = fresh()
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    let a = testkit::add(d, p, testkit::el(d, doc, "a"))
+    let b = testkit::add(d, p, testkit::el(d, doc, "b"))
+    testkit::must(insert::insert_before(d, p, a, b))
+    assert_eq(testkit::kids(d, p), "a,b")
+}
+
+// Node-insertBefore: a fragment's children are inserted in order and the fragment is emptied.
+@test
+fn insertbefore_fragment_moves_children_in_order() {
+    let mut d = fresh()
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    let end = testkit::add(d, p, testkit::el(d, doc, "end"))
+    let f = d.new_fragment(doc)
+    testkit::add(d, f, testkit::el(d, doc, "x"))
+    testkit::add(d, f, testkit::el(d, doc, "y"))
+    testkit::must(insert::insert_before(d, p, f, end))
+    assert_eq(testkit::kids(d, p), "x,y,end")
+    assert_eq(d.child_count(f), 0)
+}
+
+// Node-replaceChild: replacing a child with itself keeps it; with a sibling moves the sibling.
+@test
+fn replacechild_with_self_and_sibling() {
+    let mut d = fresh()
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    let a = testkit::add(d, p, testkit::el(d, doc, "a"))
+    let b = testkit::add(d, p, testkit::el(d, doc, "b"))
+    let c = testkit::add(d, p, testkit::el(d, doc, "c"))
+    testkit::must(insert::replace_child(d, p, a, a))
+    assert_eq(testkit::kids(d, p), "a,b,c")
+    testkit::must(insert::replace_child(d, p, c, b))
+    assert_eq(testkit::kids(d, p), "a,c")
+    assert(d.parent(b).is_none())
+}
+
+// Node-replaceChild: the replaced node is returned and detached; foreign child throws NotFoundError.
+@test
+fn replacechild_errors_and_return() {
+    let mut d = fresh()
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    let a = testkit::add(d, p, testkit::el(d, doc, "a"))
+    let n = testkit::el(d, doc, "n")
+    let removed = testkit::must(insert::replace_child(d, p, n, a))
+    assert(removed.same(a))
+    assert_eq(testkit::err_of(insert::replace_child(d, p, testkit::el(d, doc, "z"), a)), "NotFoundError")
+}
+
+// Node-removeChild: removing a non-child throws NotFoundError; the removed node has no parent.
+@test
+fn removechild_cases() {
+    let mut d = fresh()
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    let a = testkit::add(d, p, testkit::el(d, doc, "a"))
+    let other = testkit::el(d, doc, "o")
+    assert_eq(testkit::err_of(insert::remove_child(d, other, a)), "NotFoundError")
+    testkit::must(insert::remove_child(d, p, a))
+    assert(d.parent(a).is_none())
+    assert(d.previous_sibling(a).is_none() && d.next_sibling(a).is_none())
+}
+
+// Node-cloneNode: deep clone equals the original and shares nothing.
+@test
+fn clonenode_deep_is_equal_and_independent() {
+    let mut d = fresh()
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    testkit::must(attrs::set_attribute(d, p, "a", "1"))
+    testkit::add(d, p, testkit::txt(d, doc, "x"))
+    let c = testkit::must(clone::clone_node(d, p, true))
+    assert(clone::is_equal_node(d, p, c))
+    testkit::must(chardata::set_data(d, d.first_child(c), "y"))
+    assert_eq(d.data(d.first_child(p)), "x")
+}
+
+// Node-normalize: merges adjacent text, removes empties, recurses.
+@test
+fn normalize_nested() {
+    let mut d = fresh()
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    testkit::add(d, p, testkit::txt(d, doc, ""))
+    testkit::add(d, p, testkit::txt(d, doc, "a"))
+    let s = testkit::add(d, p, testkit::el(d, doc, "s"))
+    testkit::add(d, s, testkit::txt(d, doc, "b"))
+    testkit::add(d, s, testkit::txt(d, doc, "c"))
+    testkit::add(d, p, testkit::txt(d, doc, "d"))
+    testkit::must(chardata::normalize(d, p))
+    assert_eq(testkit::kids(d, p), "#a,s,#d")
+    assert_eq(testkit::kids(d, s), "#bc")
+}
+
+// Node-textContent: getter concatenates descendant text, skipping comments and PIs.
+@test
+fn textcontent_getter_skips_comments_and_pis() {
+    let mut d = fresh()
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    testkit::add(d, p, testkit::txt(d, doc, "a"))
+    testkit::add(d, p, d.new_comment(doc, "c"))
+    testkit::add(d, p, d.new_pi(doc, "t", "d"))
+    testkit::add(d, p, testkit::txt(d, doc, "b"))
+    assert_eq(testkit::some(traverse::text_content(d, p)), "ab")
+}
+
+// Node-textContent: setting to the empty string leaves no child.
+@test
+fn textcontent_setter_empty_removes_children() {
+    let mut d = fresh()
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    testkit::add(d, p, testkit::txt(d, doc, "a"))
+    testkit::must(chardata::set_text_content(d, p, ""))
+    assert_eq(d.child_count(p), 0)
+}
+
+// Node-contains: a node contains itself and its descendants but not its ancestors.
+@test
+fn contains_cases() {
+    let mut d = fresh()
+    let doc = testkit::html_doc(d)
+    let a = testkit::el(d, doc, "a")
+    let b = testkit::add(d, a, testkit::el(d, doc, "b"))
+    assert(traverse::contains(d, a, a))
+    assert(traverse::contains(d, a, b))
+    assert(!traverse::contains(d, b, a))
+}
+
+// Node-compareDocumentPosition: tree order, via preceding/following.
+@test
+fn tree_order_comparison() {
+    let mut d = fresh()
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    let a = testkit::add(d, p, testkit::el(d, doc, "a"))
+    let b = testkit::add(d, p, testkit::el(d, doc, "b"))
+    assert_eq(traverse::compare_tree_order(d, a, b), -1)
+    assert_eq(traverse::compare_tree_order(d, b, a), 1)
+    assert_eq(traverse::compare_tree_order(d, p, a), -1)
+    assert_eq(traverse::compare_tree_order(d, a, a), 0)
+    let lone = testkit::el(d, doc, "lone")
+    assert_eq(traverse::compare_tree_order(d, a, lone), 2)
+}
+
+// Element-classlist: add, remove, toggle, replace, and token errors.
+@test
+fn classlist_basics() {
+    let mut d = fresh()
+    let doc = testkit::html_doc(d)
+    let e = testkit::el(d, doc, "e")
+    testkit::must(tokens::add(d, e, "class", ["a", "b", "a"]))
+    assert_eq(testkit::some(attrs::get_attribute(d, e, "class")), "a b")
+    assert(testkit::must(tokens::toggle(d, e, "class", "c", None)))
+    assert(!testkit::must(tokens::toggle(d, e, "class", "a", None)))
+    assert_eq(testkit::some(attrs::get_attribute(d, e, "class")), "b c")
+    assert(testkit::must(tokens::replace(d, e, "class", "b", "z")))
+    assert_eq(testkit::some(attrs::get_attribute(d, e, "class")), "z c")
+    assert_eq(testkit::err_of_unit(tokens::add(d, e, "class", [""])), "SyntaxError")
+    assert_eq(testkit::err_of_unit(tokens::add(d, e, "class", ["a b"])), "InvalidCharacterError")
+}
+
+// Element-removeAttribute: removing a missing attribute is a no-op.
+@test
+fn removeattribute_missing_is_noop() {
+    let mut d = fresh()
+    let doc = testkit::html_doc(d)
+    let e = testkit::el(d, doc, "e")
+    attrs::remove_attribute(d, e, "nope")
+    assert_eq(d.attributes(e).len(), 0)
+}
+
+// Document-createElement: HTML documents lowercase, invalid names throw.
+@test
+fn createelement_cases() {
+    let mut d = fresh()
+    let doc = d.new_document(true)
+    let e = testkit::must(create::create_element(d, doc, "FOO"))
+    assert_eq(d.local_name(e), "foo")
+    assert_eq(testkit::err_of(create::create_element(d, doc, "<div>")), "InvalidCharacterError")
+}
