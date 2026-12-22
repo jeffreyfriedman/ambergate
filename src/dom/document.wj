@@ -1,0 +1,272 @@
+// The arena. One Document value owns every node of every tree built in it. Nodes are slots in
+// parallel vectors (structure of arrays); the links between nodes are slot indexes, and a NodeId
+// adds a generation so freed slots cannot be mistaken for the node that used to live there.
+//
+// Field use by kind:
+//   Element: ns, prefix, local (name), attrs, content (template contents fragment, or -1)
+//   Text/Comment: data
+//   ProcessingInstruction: local = target, data = data
+//   DocumentType: local = name, data = public id, extra = system id
+//   Document: html (HTML document flag), extra = mode ("no-quirks", "quirks", "limited-quirks")
+//   DocumentFragment: nothing; `host` set for template contents
+// `owner` is the slot of the node's document (-1 for a Document itself).
+//
+// Mutating operations live in the sibling modules (tree, insert, attrs, ...); this module holds the
+// storage, the constructors and the read accessors.
+use crate::dom::node::*
+
+pub struct Document {
+    pub kinds: Vec<int>,
+    pub gens: Vec<int>,
+    pub alive: Vec<bool>,
+    pub parents: Vec<int>,
+    pub firsts: Vec<int>,
+    pub lasts: Vec<int>,
+    pub prevs: Vec<int>,
+    pub nexts: Vec<int>,
+    pub owners: Vec<int>,
+    pub nss: Vec<string>,
+    pub prefixes: Vec<string>,
+    pub locals: Vec<string>,
+    pub datas: Vec<string>,
+    pub extras: Vec<string>,
+    pub attrs: Vec<Vec<Attr>>,
+    pub contents: Vec<int>,
+    pub htmls: Vec<bool>,
+    pub free: Vec<int>,
+    pub records: Vec<MutationRecord>,
+    pub recording: bool,
+    pub iters: Vec<IterState>,
+}
+
+impl Document {
+    pub fn new() -> Document {
+        Document {
+            kinds: [], gens: [], alive: [], parents: [], firsts: [], lasts: [], prevs: [], nexts: [],
+            owners: [], nss: [], prefixes: [], locals: [], datas: [], extras: [], attrs: [],
+            contents: [], htmls: [], free: [], records: [], recording: true, iters: [],
+        }
+    }
+
+    // ---- slots ----
+
+    // Takes a slot (reusing a freed one) and resets it to a detached node of `kind`.
+    pub fn alloc(self, kind: int, owner: int) -> int {
+        let mut i = -1
+        if self.free.len() > 0 {
+            i = self.free.pop().unwrap()
+            self.kinds[i] = kind
+            self.alive[i] = true
+            self.parents[i] = -1
+            self.firsts[i] = -1
+            self.lasts[i] = -1
+            self.prevs[i] = -1
+            self.nexts[i] = -1
+            self.owners[i] = owner
+            self.nss[i] = ""
+            self.prefixes[i] = ""
+            self.locals[i] = ""
+            self.datas[i] = ""
+            self.extras[i] = ""
+            self.attrs[i] = []
+            self.contents[i] = -1
+            self.htmls[i] = false
+        } else {
+            i = self.kinds.len() as int
+            self.kinds.push(kind)
+            self.gens.push(0)
+            self.alive.push(true)
+            self.parents.push(-1)
+            self.firsts.push(-1)
+            self.lasts.push(-1)
+            self.prevs.push(-1)
+            self.nexts.push(-1)
+            self.owners.push(owner)
+            self.nss.push("")
+            self.prefixes.push("")
+            self.locals.push("")
+            self.datas.push("")
+            self.extras.push("")
+            self.attrs.push([])
+            self.contents.push(-1)
+            self.htmls.push(false)
+        }
+        i
+    }
+
+    // Frees a slot: the generation moves on, so every id issued for it goes stale.
+    pub fn release_slot(self, i: int) {
+        self.alive[i] = false
+        self.gens[i] += 1
+        self.attrs[i] = []
+        self.datas[i] = ""
+        self.free.push(i)
+    }
+
+    pub fn id_at(self, i: int) -> NodeId {
+        if i < 0 { NodeId::none() } else { NodeId { index: i, gen: self.gens[i] } }
+    }
+
+    // True when `id` names a live node of this arena.
+    pub fn is_live(self, id: NodeId) -> bool {
+        id.index >= 0 && id.index < self.kinds.len() as int && self.alive[id.index] && self.gens[id.index] == id.gen
+    }
+
+    // ---- constructors (unchecked; the name-validating forms are in create.wj) ----
+
+    // A new Document node. `html` marks an HTML document (affects name case handling).
+    pub fn new_document(self, html: bool) -> NodeId {
+        let i = self.alloc(DOCUMENT_NODE, -1)
+        self.htmls[i] = html
+        self.extras[i] = "no-quirks"
+        self.id_at(i)
+    }
+
+    pub fn new_element(self, doc: NodeId, ns: string, prefix: string, local: string) -> NodeId {
+        let i = self.alloc(ELEMENT_NODE, doc.index)
+        self.nss[i] = ns
+        self.prefixes[i] = prefix
+        self.locals[i] = local
+        if ns == HTML_NS && local == "template" && prefix.len() == 0 {
+            let f = self.alloc(DOCUMENT_FRAGMENT_NODE, doc.index)
+            self.contents[i] = f
+        }
+        self.id_at(i)
+    }
+
+    pub fn new_text(self, doc: NodeId, data: string) -> NodeId {
+        let i = self.alloc(TEXT_NODE, doc.index)
+        self.datas[i] = data
+        self.id_at(i)
+    }
+
+    pub fn new_comment(self, doc: NodeId, data: string) -> NodeId {
+        let i = self.alloc(COMMENT_NODE, doc.index)
+        self.datas[i] = data
+        self.id_at(i)
+    }
+
+    pub fn new_pi(self, doc: NodeId, target: string, data: string) -> NodeId {
+        let i = self.alloc(PROCESSING_INSTRUCTION_NODE, doc.index)
+        self.locals[i] = target
+        self.datas[i] = data
+        self.id_at(i)
+    }
+
+    pub fn new_fragment(self, doc: NodeId) -> NodeId {
+        let i = self.alloc(DOCUMENT_FRAGMENT_NODE, doc.index)
+        self.id_at(i)
+    }
+
+    pub fn new_doctype(self, doc: NodeId, name: string, public_id: string, system_id: string) -> NodeId {
+        let i = self.alloc(DOCUMENT_TYPE_NODE, doc.index)
+        self.locals[i] = name
+        self.datas[i] = public_id
+        self.extras[i] = system_id
+        self.id_at(i)
+    }
+
+    // ---- read accessors; all return neutral values for a stale id ----
+
+    pub fn kind(self, id: NodeId) -> int { if self.is_live(id) { self.kinds[id.index] } else { 0 } }
+    pub fn parent(self, id: NodeId) -> NodeId { if self.is_live(id) { self.id_at(self.parents[id.index]) } else { NodeId::none() } }
+    pub fn first_child(self, id: NodeId) -> NodeId { if self.is_live(id) { self.id_at(self.firsts[id.index]) } else { NodeId::none() } }
+    pub fn last_child(self, id: NodeId) -> NodeId { if self.is_live(id) { self.id_at(self.lasts[id.index]) } else { NodeId::none() } }
+    pub fn previous_sibling(self, id: NodeId) -> NodeId { if self.is_live(id) { self.id_at(self.prevs[id.index]) } else { NodeId::none() } }
+    pub fn next_sibling(self, id: NodeId) -> NodeId { if self.is_live(id) { self.id_at(self.nexts[id.index]) } else { NodeId::none() } }
+
+    // The node's document (a Document's owner is none, as in the DOM).
+    pub fn owner_document(self, id: NodeId) -> NodeId { if self.is_live(id) { self.id_at(self.owners[id.index]) } else { NodeId::none() } }
+
+    pub fn is_element(self, id: NodeId) -> bool { self.kind(id) == ELEMENT_NODE }
+    pub fn is_text(self, id: NodeId) -> bool { self.kind(id) == TEXT_NODE }
+    pub fn is_document(self, id: NodeId) -> bool { self.kind(id) == DOCUMENT_NODE }
+    pub fn is_fragment(self, id: NodeId) -> bool { self.kind(id) == DOCUMENT_FRAGMENT_NODE }
+    pub fn is_doctype(self, id: NodeId) -> bool { self.kind(id) == DOCUMENT_TYPE_NODE }
+
+    pub fn has_children(self, id: NodeId) -> bool { self.first_child(id).is_some() }
+
+    pub fn children(self, id: NodeId) -> Vec<NodeId> {
+        let mut out: Vec<NodeId> = []
+        if !self.is_live(id) { return out }
+        let mut c = self.firsts[id.index]
+        while c >= 0 {
+            out.push(self.id_at(c))
+            c = self.nexts[c]
+        }
+        out
+    }
+
+    pub fn child_count(self, id: NodeId) -> int {
+        let mut n = 0
+        if !self.is_live(id) { return 0 }
+        let mut c = self.firsts[id.index]
+        while c >= 0 {
+            n += 1
+            c = self.nexts[c]
+        }
+        n
+    }
+
+    // Position among the parent's children, or -1 for a node without a parent.
+    pub fn index_in_parent(self, id: NodeId) -> int {
+        if !self.is_live(id) { return -1 }
+        if self.parents[id.index] < 0 { return -1 }
+        let mut n = 0
+        let mut c = self.prevs[id.index]
+        while c >= 0 {
+            n += 1
+            c = self.prevs[c]
+        }
+        n
+    }
+
+    pub fn child_at(self, id: NodeId, n: int) -> NodeId {
+        if !self.is_live(id) { return NodeId::none() }
+        let mut c = self.firsts[id.index]
+        let mut k = 0
+        while c >= 0 {
+            if k == n { return self.id_at(c) }
+            k += 1
+            c = self.nexts[c]
+        }
+        NodeId::none()
+    }
+
+    // Element name data. `local_name` is the target for a processing instruction and the name for a doctype.
+    pub fn namespace(self, id: NodeId) -> string { if self.is_live(id) { self.nss[id.index] } else { "" } }
+    pub fn prefix(self, id: NodeId) -> string { if self.is_live(id) { self.prefixes[id.index] } else { "" } }
+    pub fn local_name(self, id: NodeId) -> string { if self.is_live(id) { self.locals[id.index] } else { "" } }
+
+    // Element qualified name: prefix:local.
+    pub fn qualified_name(self, id: NodeId) -> string {
+        if !self.is_live(id) { return "" }
+        let p = self.prefixes[id.index]
+        if p.len() == 0 { self.locals[id.index] } else { "${p}:${self.locals[id.index]}" }
+    }
+
+    // True for an element in the HTML namespace with this local name.
+    pub fn is_html_element(self, id: NodeId, local: string) -> bool {
+        self.is_element(id) && self.nss[id.index] == HTML_NS && self.locals[id.index] == local
+    }
+
+    // CharacterData data (Text, Comment, ProcessingInstruction).
+    pub fn data(self, id: NodeId) -> string { if self.is_live(id) { self.datas[id.index] } else { "" } }
+
+    pub fn is_html_document(self, doc: NodeId) -> bool { self.is_live(doc) && self.htmls[doc.index] }
+
+    pub fn doc_mode(self, doc: NodeId) -> string { if self.is_document(doc) { self.extras[doc.index] } else { "" } }
+
+    // The template contents fragment of a template element, or none.
+    pub fn template_contents(self, id: NodeId) -> NodeId {
+        if self.is_element(id) { self.id_at(self.contents[id.index]) } else { NodeId::none() }
+    }
+
+    // The attribute list of an element (empty for other kinds).
+    pub fn attributes(self, id: NodeId) -> Vec<Attr> {
+        if self.is_element(id) { self.attrs[id.index] } else { [] }
+    }
+
+    // Number of nodes alive in the arena.
+    pub fn live_count(self) -> int { self.kinds.len() as int - self.free.len() as int }
+}

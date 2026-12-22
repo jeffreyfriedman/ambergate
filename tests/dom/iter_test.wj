@@ -1,0 +1,238 @@
+// NodeIterator and TreeWalker.
+use helpers
+use dom::document::Document
+use dom::node::*
+use dom::insert
+use dom::iter::*
+
+// doc > a > (b > (c, d), e), f
+fn build(d: Document) -> NodeId {
+    let hdoc = helpers::html_doc(d)
+    let doc = d.new_fragment(hdoc)
+    let doc_ = hdoc
+    let a = helpers::add(d, doc, helpers::el(d, doc_, "a"))
+    let b = helpers::add(d, a, helpers::el(d, doc_, "b"))
+    helpers::add(d, b, helpers::el(d, doc_, "c"))
+    helpers::add(d, b, helpers::txt(d, doc_, "t"))
+    helpers::add(d, b, helpers::el(d, doc_, "d"))
+    helpers::add(d, a, helpers::el(d, doc_, "e"))
+    helpers::add(d, doc, helpers::el(d, doc_, "f"))
+    doc
+}
+
+fn only_c_skipped(d: Document, n: NodeId) -> int {
+    if d.local_name(n) == "c" { FILTER_SKIP } else { FILTER_ACCEPT }
+}
+
+fn reject_b(d: Document, n: NodeId) -> int {
+    if d.local_name(n) == "b" { FILTER_REJECT } else { FILTER_ACCEPT }
+}
+
+fn walk_all(d: Document, it: NodeIterator) -> string {
+    let mut out: Vec<string> = []
+    let mut n = it.next_node(d)
+    while n.is_some() {
+        out.push(helpers::label(d, n))
+        n = it.next_node(d)
+    }
+    out.join(",")
+}
+
+@test
+fn iterator_visits_in_tree_order() {
+    let mut d = Document::new()
+    let doc = build(d)
+    let it = NodeIterator::new(d, doc, SHOW_ALL, None)
+    assert_eq(walk_all(d, it), "frag,a,b,c,#t,d,e,f")
+}
+
+@test
+fn iterator_what_to_show_filters_kinds() {
+    let mut d = Document::new()
+    let doc = build(d)
+    let it = NodeIterator::new(d, doc, SHOW_ELEMENT, None)
+    assert_eq(walk_all(d, it), "a,b,c,d,e,f")
+    let it2 = NodeIterator::new(d, doc, SHOW_TEXT, None)
+    assert_eq(walk_all(d, it2), "#t")
+}
+
+@test
+fn iterator_skip_and_reject_are_equivalent_for_iterators() {
+    let mut d = Document::new()
+    let doc = build(d)
+    let it = NodeIterator::new(d, doc, SHOW_ELEMENT, Some(only_c_skipped))
+    assert_eq(walk_all(d, it), "a,b,d,e,f")
+    let it2 = NodeIterator::new(d, doc, SHOW_ELEMENT, Some(reject_b))
+    assert_eq(walk_all(d, it2), "a,c,d,e,f")
+}
+
+@test
+fn iterator_previous_node_walks_back() {
+    let mut d = Document::new()
+    let doc = build(d)
+    let it = NodeIterator::new(d, doc, SHOW_ELEMENT, None)
+    walk_all(d, it)
+    let mut out: Vec<string> = []
+    let mut n = it.previous_node(d)
+    while n.is_some() {
+        out.push(helpers::label(d, n))
+        n = it.previous_node(d)
+    }
+    assert_eq(out.join(","), "f,e,d,c,b,a")
+}
+
+@test
+fn iterator_is_bounded_by_its_root() {
+    let mut d = Document::new()
+    let doc = build(d)
+    let a = d.first_child(doc)
+    let it = NodeIterator::new(d, a, SHOW_ELEMENT, None)
+    assert_eq(walk_all(d, it), "a,b,c,d,e")
+}
+
+@test
+fn iterator_reference_node_after_traversal() {
+    let mut d = Document::new()
+    let doc = build(d)
+    let it = NodeIterator::new(d, doc, SHOW_ALL, None)
+    assert(it.root(d).same(doc))
+    assert(it.reference_node(d).same(doc))
+    assert(it.pointer_before_reference(d))
+    let first = it.next_node(d)
+    assert(first.same(doc))
+    assert(!it.pointer_before_reference(d))
+}
+
+@test
+fn removing_the_reference_node_moves_the_iterator_back() {
+    let mut d = Document::new()
+    let doc = build(d)
+    let it = NodeIterator::new(d, doc, SHOW_ELEMENT, None)
+    // advance to d (a, b, c, d)
+    it.next_node(d)
+    it.next_node(d)
+    it.next_node(d)
+    let dd = it.next_node(d)
+    assert_eq(d.local_name(dd), "d")
+    let b = d.parent(dd)
+    insert::remove_child(d, d.parent(b), b).unwrap()
+    // the reference moves to the node before the removed subtree: a
+    assert_eq(d.local_name(it.reference_node(d)), "a")
+    let nxt = it.next_node(d)
+    assert_eq(d.local_name(nxt), "e")
+}
+
+@test
+fn removing_when_pointer_before_reference_moves_forward() {
+    let mut d = Document::new()
+    let doc = build(d)
+    let it = NodeIterator::new(d, doc, SHOW_ELEMENT, None)
+    it.next_node(d)
+    it.next_node(d)
+    // reference b, pointer after; step back so pointer is before b
+    let back = it.previous_node(d)
+    assert_eq(d.local_name(back), "b")
+    assert(it.pointer_before_reference(d))
+    let a = d.first_child(doc)
+    let b = d.first_child(a)
+    insert::remove_child(d, a, b).unwrap()
+    assert_eq(d.local_name(it.reference_node(d)), "e")
+}
+
+@test
+fn released_iterator_ignores_removals() {
+    let mut d = Document::new()
+    let doc = build(d)
+    let it = NodeIterator::new(d, doc, SHOW_ELEMENT, None)
+    it.next_node(d)
+    it.next_node(d)
+    let b = it.reference_node(d)
+    it.release(d)
+    insert::remove_child(d, d.parent(b), b).unwrap()
+    assert(it.reference_node(d).same(b))
+}
+
+@test
+fn walker_moves_through_children_and_siblings() {
+    let mut d = Document::new()
+    let doc = build(d)
+    let mut w = TreeWalker::new(doc, SHOW_ELEMENT, None)
+    let a = w.first_child(d)
+    assert_eq(d.local_name(a), "a")
+    let mut w2 = w
+    w2.current = a
+    let b = w2.first_child(d)
+    assert_eq(d.local_name(b), "b")
+    let e = w2.next_sibling(d)
+    assert_eq(d.local_name(e), "e")
+    let b2 = w2.previous_sibling(d)
+    assert_eq(d.local_name(b2), "b")
+    let last = w2.last_child(d)
+    assert_eq(d.local_name(last), "d")
+}
+
+@test
+fn walker_parent_node_stops_at_root() {
+    let mut d = Document::new()
+    let doc = build(d)
+    let a = d.first_child(doc)
+    let mut w = TreeWalker::new(a, SHOW_ELEMENT, None)
+    w.current = d.first_child(a)
+    assert_eq(d.local_name(w.parent_node(d)), "a")
+    assert(w.parent_node(d).is_none())
+}
+
+@test
+fn walker_next_node_and_previous_node_are_inverse_orders() {
+    let mut d = Document::new()
+    let doc = build(d)
+    let mut w = TreeWalker::new(doc, SHOW_ELEMENT, None)
+    let mut fwd: Vec<string> = []
+    let mut n = w.next_node(d)
+    while n.is_some() {
+        fwd.push(d.local_name(n))
+        n = w.next_node(d)
+    }
+    assert_eq(fwd.join(","), "a,b,c,d,e,f")
+    let mut back: Vec<string> = []
+    let mut m = w.previous_node(d)
+    while m.is_some() {
+        back.push(d.local_name(m))
+        m = w.previous_node(d)
+    }
+    assert_eq(back.join(","), "e,d,c,b,a")
+}
+
+@test
+fn walker_reject_prunes_subtree_but_skip_does_not() {
+    let mut d = Document::new()
+    let doc = build(d)
+    let mut w = TreeWalker::new(doc, SHOW_ELEMENT, Some(reject_b))
+    let mut seen: Vec<string> = []
+    let mut ww = w
+    let mut n = ww.next_node(d)
+    while n.is_some() {
+        seen.push(d.local_name(n))
+        n = ww.next_node(d)
+    }
+    assert_eq(seen.join(","), "a,e,f")
+    let mut w3 = TreeWalker::new(doc, SHOW_ELEMENT, Some(only_c_skipped))
+    let mut seen2: Vec<string> = []
+    let mut m = w3.next_node(d)
+    while m.is_some() {
+        seen2.push(d.local_name(m))
+        m = w3.next_node(d)
+    }
+    assert_eq(seen2.join(","), "a,b,d,e,f")
+}
+
+@test
+fn walker_first_child_descends_through_skipped_nodes() {
+    let mut d = Document::new()
+    let doc = build(d)
+    let a = d.first_child(doc)
+    let b = d.first_child(a)
+    let mut w = TreeWalker::new(b, SHOW_ELEMENT, Some(only_c_skipped))
+    let fc = w.first_child(d)
+    assert_eq(d.local_name(fc), "d")
+}

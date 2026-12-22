@@ -1,0 +1,167 @@
+// Mutation records emitted by the Document API.
+use helpers
+use dom::document::Document
+use dom::node::*
+use dom::insert
+use dom::attrs
+use dom::clone
+
+fn setup() -> Document {
+    let mut d = Document::new()
+    d.set_recording(true)
+    d
+}
+
+@test
+fn append_emits_one_child_list_record() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    let p = helpers::el(d, doc, "p")
+    let a = helpers::el(d, doc, "a")
+    let b = helpers::el(d, doc, "b")
+    insert::append_child(d, p, a).unwrap()
+    insert::append_child(d, p, b).unwrap()
+    let r = d.take_records()
+    assert_eq(r.len(), 2)
+    assert_eq(r[0].kind, "childList")
+    assert(r[0].target.same(p))
+    assert(r[0].added[0].same(a))
+    assert(r[0].previous_sibling.is_none())
+    assert(r[1].previous_sibling.same(a))
+    assert(r[1].next_sibling.is_none())
+}
+
+@test
+fn insert_before_records_siblings() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    let p = helpers::el(d, doc, "p")
+    let a = helpers::add(d, p, helpers::el(d, doc, "a"))
+    let c = helpers::add(d, p, helpers::el(d, doc, "c"))
+    d.take_records()
+    let b = helpers::el(d, doc, "b")
+    insert::insert_before(d, p, b, c).unwrap()
+    let r = d.take_records()
+    assert_eq(r.len(), 1)
+    assert(r[0].previous_sibling.same(a))
+    assert(r[0].next_sibling.same(c))
+}
+
+@test
+fn remove_records_removed_node_and_neighbors() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    let p = helpers::el(d, doc, "p")
+    let a = helpers::add(d, p, helpers::el(d, doc, "a"))
+    let b = helpers::add(d, p, helpers::el(d, doc, "b"))
+    let c = helpers::add(d, p, helpers::el(d, doc, "c"))
+    d.take_records()
+    insert::remove_child(d, p, b).unwrap()
+    let r = d.take_records()
+    assert_eq(r.len(), 1)
+    assert(r[0].removed[0].same(b))
+    assert(r[0].previous_sibling.same(a))
+    assert(r[0].next_sibling.same(c))
+}
+
+@test
+fn fragment_insert_records_removal_from_fragment_then_one_insert() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    let p = helpers::el(d, doc, "p")
+    let f = d.new_fragment(doc)
+    helpers::add(d, f, helpers::el(d, doc, "a"))
+    helpers::add(d, f, helpers::el(d, doc, "b"))
+    d.take_records()
+    insert::append_child(d, p, f).unwrap()
+    let r = d.take_records()
+    assert_eq(r.len(), 2)
+    assert(r[0].target.same(f))
+    assert_eq(r[0].removed.len(), 2)
+    assert(r[1].target.same(p))
+    assert_eq(r[1].added.len(), 2)
+}
+
+@test
+fn moving_a_node_records_removal_then_insertion() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    let p = helpers::el(d, doc, "p")
+    let q = helpers::el(d, doc, "q")
+    let a = helpers::add(d, p, helpers::el(d, doc, "a"))
+    d.take_records()
+    insert::append_child(d, q, a).unwrap()
+    let r = d.take_records()
+    assert_eq(r.len(), 2)
+    assert(r[0].target.same(p))
+    assert_eq(r[0].removed.len(), 1)
+    assert(r[1].target.same(q))
+    assert_eq(r[1].added.len(), 1)
+}
+
+@test
+fn replace_child_emits_a_single_combined_record() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    let p = helpers::el(d, doc, "p")
+    let a = helpers::add(d, p, helpers::el(d, doc, "a"))
+    let b = helpers::el(d, doc, "b")
+    d.take_records()
+    insert::replace_child(d, p, b, a).unwrap()
+    let r = d.take_records()
+    assert_eq(r.len(), 1)
+    assert(r[0].removed[0].same(a))
+    assert(r[0].added[0].same(b))
+}
+
+@test
+fn attribute_records_carry_old_values() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    let p = helpers::el(d, doc, "p")
+    attrs::set_attribute(d, p, "id", "1").unwrap()
+    attrs::set_attribute(d, p, "id", "2").unwrap()
+    attrs::remove_attribute(d, p, "id")
+    let r = d.take_records()
+    assert_eq(r.len(), 3)
+    assert_eq(r[0].kind, "attributes")
+    assert_eq(r[0].attribute_name, "id")
+    assert(!r[0].has_old_value || r[0].old_value == "")
+    assert_eq(r[1].old_value, "1")
+    assert_eq(r[2].old_value, "2")
+}
+
+@test
+fn recording_off_emits_nothing() {
+    let mut d = Document::new()
+    d.set_recording(false)
+    let doc = helpers::html_doc(d)
+    let p = helpers::el(d, doc, "p")
+    let a = helpers::el(d, doc, "a")
+    insert::append_child(d, p, a).unwrap()
+    assert_eq(d.take_records().len(), 0)
+    d.set_recording(true)
+    insert::remove_child(d, p, a).unwrap()
+    assert_eq(d.take_records().len(), 1)
+}
+
+@test
+fn take_records_drains() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    let p = helpers::el(d, doc, "p")
+    let a = helpers::el(d, doc, "a")
+    insert::append_child(d, p, a).unwrap()
+    assert_eq(d.take_records().len(), 1)
+    assert_eq(d.take_records().len(), 0)
+}
+
+@test
+fn failed_operations_emit_nothing() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    let p = helpers::el(d, doc, "p")
+    let r1 = insert::append_child(d, p, p)
+    assert(r1.is_err())
+    assert_eq(d.take_records().len(), 0)
+}

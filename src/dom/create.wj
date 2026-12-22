@@ -1,0 +1,46 @@
+// Node factories with the spec's name validation (Document.createElement and friends).
+use crate::dom::document::Document
+use crate::dom::names
+use crate::dom::node::*
+
+// A new Document node. `html` selects an HTML document (HTML-namespace elements, lowercased names).
+pub fn create_document(doc: Document, html: bool) -> NodeId { doc.new_document(html) }
+
+// Document.createElement: InvalidCharacterError unless `local` matches Name. In an HTML document the
+// name is ASCII lowercased and the element is in the HTML namespace; otherwise the namespace is null.
+pub fn create_element(doc: Document, document: NodeId, local: string) -> Result<NodeId, DomError> {
+    if !doc.is_document(document) { return Err(DomError::InvalidNodeType) }
+    if !names::is_name(local) { return Err(DomError::InvalidCharacter) }
+    if doc.is_html_document(document) {
+        Ok(doc.new_element(document, HTML_NS, "", names::ascii_lower(local)))
+    } else {
+        Ok(doc.new_element(document, "", "", local))
+    }
+}
+
+// Document.createElementNS: validate and extract, then build the element.
+pub fn create_element_ns(doc: Document, document: NodeId, ns: string, qname: string) -> Result<NodeId, DomError> {
+    if !doc.is_document(document) { return Err(DomError::InvalidNodeType) }
+    let q = names::validate_and_extract(ns, qname)?
+    Ok(doc.new_element(document, q.ns, q.prefix, q.local))
+}
+
+pub fn create_text(doc: Document, document: NodeId, data: string) -> NodeId { doc.new_text(document, data) }
+
+pub fn create_comment(doc: Document, document: NodeId, data: string) -> NodeId { doc.new_comment(document, data) }
+
+pub fn create_fragment(doc: Document, document: NodeId) -> NodeId { doc.new_fragment(document) }
+
+// Document.createProcessingInstruction: target must match Name; data must not contain "?>".
+pub fn create_processing_instruction(doc: Document, document: NodeId, target: string, data: string) -> Result<NodeId, DomError> {
+    if !names::is_name(target) { return Err(DomError::InvalidCharacter) }
+    if data.contains("?>") { return Err(DomError::InvalidCharacter) }
+    Ok(doc.new_pi(document, target, data))
+}
+
+// DOMImplementation.createDocumentType: Name check, then QName check.
+pub fn create_document_type(doc: Document, document: NodeId, name: string, public_id: string, system_id: string) -> Result<NodeId, DomError> {
+    if !names::is_name(name) { return Err(DomError::InvalidCharacter) }
+    if !names::is_qname(name) { return Err(DomError::Namespace) }
+    Ok(doc.new_doctype(document, name, public_id, system_id))
+}

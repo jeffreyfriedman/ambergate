@@ -1,0 +1,140 @@
+// Validating factories and name productions.
+use helpers
+use dom::document::Document
+use dom::node::*
+use dom::create
+use dom::names
+
+@test
+fn create_element_lowercases_in_html_documents() {
+    let mut d = Document::new()
+    let doc = d.new_document(true)
+    let e = create::create_element(d, doc, "DiV").unwrap()
+    assert_eq(d.local_name(e), "div")
+    assert_eq(d.namespace(e), HTML_NS)
+    assert(d.owner_document(e).same(doc))
+}
+
+@test
+fn create_element_in_xml_document_keeps_case_and_null_namespace() {
+    let mut d = Document::new()
+    let doc = d.new_document(false)
+    let e = create::create_element(d, doc, "DiV").unwrap()
+    assert_eq(d.local_name(e), "DiV")
+    assert_eq(d.namespace(e), "")
+}
+
+@test
+fn create_element_name_validation() {
+    let mut d = Document::new()
+    let doc = d.new_document(true)
+    assert_eq(helpers::err_of(create::create_element(d, doc, "")), "InvalidCharacterError")
+    assert_eq(helpers::err_of(create::create_element(d, doc, "a b")), "InvalidCharacterError")
+    assert_eq(helpers::err_of(create::create_element(d, doc, "1a")), "InvalidCharacterError")
+    assert_eq(helpers::err_of(create::create_element(d, doc, "a>")), "InvalidCharacterError")
+    assert_eq(helpers::err_of(create::create_element(d, doc, "a:b")), "ok")
+    assert_eq(helpers::err_of(create::create_element(d, doc, ":a")), "ok")
+    assert_eq(helpers::err_of(create::create_element(d, doc, "\u{e9}l\u{e9}ment")), "ok")
+    assert_eq(helpers::err_of(create::create_element(d, doc, "a-b.c_d1")), "ok")
+}
+
+@test
+fn create_element_ns_splits_name() {
+    let mut d = Document::new()
+    let doc = d.new_document(true)
+    let e = create::create_element_ns(d, doc, SVG_NS, "svg:rect").unwrap()
+    assert_eq(d.prefix(e), "svg")
+    assert_eq(d.local_name(e), "rect")
+    assert_eq(d.namespace(e), SVG_NS)
+    assert_eq(d.qualified_name(e), "svg:rect")
+    let plain = create::create_element_ns(d, doc, "", "x").unwrap()
+    assert_eq(d.namespace(plain), "")
+}
+
+@test
+fn create_element_ns_errors() {
+    let mut d = Document::new()
+    let doc = d.new_document(true)
+    assert_eq(helpers::err_of(create::create_element_ns(d, doc, "", "a:b")), "NamespaceError")
+    assert_eq(helpers::err_of(create::create_element_ns(d, doc, "u", "xml:a")), "NamespaceError")
+    assert_eq(helpers::err_of(create::create_element_ns(d, doc, "u", "xmlns:a")), "NamespaceError")
+    assert_eq(helpers::err_of(create::create_element_ns(d, doc, XMLNS_NS, "a")), "NamespaceError")
+    assert_eq(helpers::err_of(create::create_element_ns(d, doc, "u", "a b")), "InvalidCharacterError")
+    assert_eq(helpers::err_of(create::create_element_ns(d, doc, XMLNS_NS, "xmlns")), "ok")
+}
+
+@test
+fn create_on_non_document_fails() {
+    let mut d = Document::new()
+    let doc = d.new_document(true)
+    let e = d.new_element(doc, HTML_NS, "", "a")
+    assert_eq(helpers::err_of(create::create_element(d, e, "x")), "InvalidNodeTypeError")
+}
+
+@test
+fn processing_instruction_validation() {
+    let mut d = Document::new()
+    let doc = d.new_document(false)
+    assert_eq(helpers::err_of(create::create_processing_instruction(d, doc, "t", "data")), "ok")
+    assert_eq(helpers::err_of(create::create_processing_instruction(d, doc, "1t", "data")), "InvalidCharacterError")
+    assert_eq(helpers::err_of(create::create_processing_instruction(d, doc, "t", "a?>b")), "InvalidCharacterError")
+    assert_eq(helpers::err_of(create::create_processing_instruction(d, doc, "t", "a?b>")), "ok")
+}
+
+@test
+fn document_type_validation() {
+    let mut d = Document::new()
+    let doc = d.new_document(true)
+    assert_eq(helpers::err_of(create::create_document_type(d, doc, "html", "", "")), "ok")
+    assert_eq(helpers::err_of(create::create_document_type(d, doc, "a b", "", "")), "InvalidCharacterError")
+    assert_eq(helpers::err_of(create::create_document_type(d, doc, "a:b:c", "", "")), "NamespaceError")
+}
+
+@test
+fn name_productions() {
+    assert(names::is_name("a"))
+    assert(names::is_name("_a:b"))
+    assert(!names::is_name(""))
+    assert(!names::is_name("-a"))
+    assert(!names::is_name(".a"))
+    assert(names::is_name("a-.1"))
+    assert(names::is_ncname("a"))
+    assert(!names::is_ncname("a:b"))
+    assert(names::is_qname("a:b"))
+    assert(!names::is_qname("a:b:c"))
+    assert(!names::is_qname("a:"))
+    assert(!names::is_qname(":b"))
+    assert(names::is_name("\u{4e2d}\u{6587}"))
+    assert(names::is_name("a\u{b7}"))
+    assert(!names::is_name("\u{b7}a"))
+}
+
+@test
+fn ascii_lower_leaves_non_ascii() {
+    assert_eq(names::ascii_lower("AbC\u{c9}"), "abc\u{c9}")
+}
+
+@test
+fn fresh_nodes_are_detached_and_empty() {
+    let mut d = Document::new()
+    let doc = d.new_document(true)
+    let t = create::create_text(d, doc, "x")
+    let c = create::create_comment(d, doc, "y")
+    let f = create::create_fragment(d, doc)
+    assert(d.parent(t).is_none() && d.parent(c).is_none() && d.parent(f).is_none())
+    assert_eq(d.kind(t), TEXT_NODE)
+    assert_eq(d.kind(c), COMMENT_NODE)
+    assert_eq(d.kind(f), DOCUMENT_FRAGMENT_NODE)
+    assert_eq(d.kind(doc), DOCUMENT_NODE)
+    assert_eq(d.kind(NodeId::none()), 0)
+}
+
+@test
+fn template_element_gets_contents_fragment() {
+    let mut d = Document::new()
+    let doc = d.new_document(true)
+    let t = create::create_element(d, doc, "template").unwrap()
+    assert(d.is_fragment(d.template_contents(t)))
+    let div = create::create_element(d, doc, "div").unwrap()
+    assert(d.template_contents(div).is_none())
+}

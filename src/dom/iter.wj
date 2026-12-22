@@ -1,0 +1,235 @@
+// NodeIterator and TreeWalker (DOM section 6). A NodeIterator's position lives in the arena so
+// removals can adjust it; a TreeWalker is a plain value.
+use crate::dom::document::Document
+use crate::dom::node::*
+use crate::dom::traverse
+
+pub const SHOW_ALL: int = 4294967295
+pub const SHOW_ELEMENT: int = 1
+pub const SHOW_TEXT: int = 4
+pub const SHOW_PROCESSING_INSTRUCTION: int = 64
+pub const SHOW_COMMENT: int = 128
+pub const SHOW_DOCUMENT: int = 256
+pub const SHOW_DOCUMENT_TYPE: int = 512
+pub const SHOW_DOCUMENT_FRAGMENT: int = 1024
+
+pub const FILTER_ACCEPT: int = 1
+pub const FILTER_REJECT: int = 2
+pub const FILTER_SKIP: int = 3
+
+// Runs the whatToShow mask, then the optional callback.
+fn filter_node(doc: Document, what: int, filter: Option<fn(Document, NodeId) -> int>, node: NodeId) -> int {
+    let bit = 1 << (doc.kind(node) - 1)
+    if (what & bit) == 0 { return FILTER_SKIP }
+    match filter {
+        Some(f) => f(doc, node),
+        None => FILTER_ACCEPT,
+    }
+}
+
+pub struct NodeIterator {
+    pub slot: int,
+    pub what_to_show: int,
+    pub filter: Option<fn(Document, NodeId) -> int>,
+}
+
+impl NodeIterator {
+    pub fn new(doc: Document, root: NodeId, what_to_show: int, filter: Option<fn(Document, NodeId) -> int>) -> NodeIterator {
+        doc.iters.push(IterState { root: root, reference: root, pointer_before: true, what_to_show: what_to_show, active: true })
+        NodeIterator { slot: doc.iters.len() as int - 1, what_to_show: what_to_show, filter: filter }
+    }
+
+    pub fn root(self, doc: Document) -> NodeId { doc.iters[self.slot].root }
+    pub fn reference_node(self, doc: Document) -> NodeId { doc.iters[self.slot].reference }
+    pub fn pointer_before_reference(self, doc: Document) -> bool { doc.iters[self.slot].pointer_before }
+
+    // Stops the arena from adjusting this iterator on removals.
+    pub fn release(self, doc: Document) { doc.iters[self.slot].active = false }
+
+    fn traverse(self, doc: Document, forward: bool) -> NodeId {
+        let root = doc.iters[self.slot].root
+        let mut node = doc.iters[self.slot].reference
+        let mut before = doc.iters[self.slot].pointer_before
+        loop {
+            if forward {
+                if !before {
+                    node = traverse::following(doc, node, root)
+                    if node.is_none() { return NodeId::none() }
+                } else {
+                    before = false
+                }
+            } else {
+                if before {
+                    node = traverse::preceding(doc, node, root)
+                    if node.is_none() { return NodeId::none() }
+                } else {
+                    before = true
+                }
+            }
+            if filter_node(doc, self.what_to_show, self.filter, node) == FILTER_ACCEPT {
+                doc.iters[self.slot].reference = node
+                doc.iters[self.slot].pointer_before = before
+                return node
+            }
+        }
+        NodeId::none()
+    }
+
+    pub fn next_node(self, doc: Document) -> NodeId { self.traverse(doc, true) }
+    pub fn previous_node(self, doc: Document) -> NodeId { self.traverse(doc, false) }
+}
+
+pub struct TreeWalker {
+    pub root: NodeId,
+    pub current: NodeId,
+    pub what_to_show: int,
+    pub filter: Option<fn(Document, NodeId) -> int>,
+}
+
+impl TreeWalker {
+    pub fn new(root: NodeId, what_to_show: int, filter: Option<fn(Document, NodeId) -> int>) -> TreeWalker {
+        TreeWalker { root: root, current: root, what_to_show: what_to_show, filter: filter }
+    }
+
+    fn check(self, doc: Document, node: NodeId) -> int { filter_node(doc, self.what_to_show, self.filter, node) }
+
+    pub fn parent_node(self, doc: Document) -> NodeId {
+        let mut node = self.current
+        while node.is_some() && !node.same(self.root) {
+            node = doc.parent(node)
+            if node.is_some() && self.check(doc, node) == FILTER_ACCEPT {
+                self.current = node
+                return node
+            }
+        }
+        NodeId::none()
+    }
+
+    fn traverse_children(self, doc: Document, first: bool) -> NodeId {
+        let mut node = if first { doc.first_child(self.current) } else { doc.last_child(self.current) }
+        while node.is_some() {
+            let result = self.check(doc, node)
+            if result == FILTER_ACCEPT {
+                self.current = node
+                return node
+            }
+            if result == FILTER_SKIP {
+                let child = if first { doc.first_child(node) } else { doc.last_child(node) }
+                if child.is_some() {
+                    node = child
+                    continue
+                }
+            }
+            loop {
+                let sibling = if first { doc.next_sibling(node) } else { doc.previous_sibling(node) }
+                if sibling.is_some() {
+                    node = sibling
+                    break
+                }
+                let parent = doc.parent(node)
+                if parent.is_none() || parent.same(self.root) || parent.same(self.current) { return NodeId::none() }
+                node = parent
+            }
+        }
+        NodeId::none()
+    }
+
+    pub fn first_child(self, doc: Document) -> NodeId { self.traverse_children(doc, true) }
+    pub fn last_child(self, doc: Document) -> NodeId { self.traverse_children(doc, false) }
+
+    fn traverse_siblings(self, doc: Document, next: bool) -> NodeId {
+        let mut node = NodeId { index: self.current.index, gen: self.current.gen }
+        if node.same(self.root) { return NodeId::none() }
+        loop {
+            let mut sibling = if next { doc.next_sibling(node) } else { doc.previous_sibling(node) }
+            while sibling.is_some() {
+                node = sibling
+                let result = self.check(doc, node)
+                if result == FILTER_ACCEPT {
+                    self.current = node
+                    return node
+                }
+                sibling = if next { doc.first_child(node) } else { doc.last_child(node) }
+                if result == FILTER_REJECT || sibling.is_none() {
+                    sibling = if next { doc.next_sibling(node) } else { doc.previous_sibling(node) }
+                }
+            }
+            node = doc.parent(node)
+            if node.is_none() || node.same(self.root) { return NodeId::none() }
+            if self.check(doc, node) == FILTER_ACCEPT { return NodeId::none() }
+        }
+        NodeId::none()
+    }
+
+    pub fn next_sibling(self, doc: Document) -> NodeId {
+        let found = self.traverse_siblings(doc, true)
+        if found.is_some() { self.current = found }
+        found
+    }
+
+    pub fn previous_sibling(self, doc: Document) -> NodeId {
+        let found = self.traverse_siblings(doc, false)
+        if found.is_some() { self.current = found }
+        found
+    }
+
+    pub fn previous_node(self, doc: Document) -> NodeId {
+        let mut node = self.current
+        while !node.same(self.root) {
+            let mut sibling = doc.previous_sibling(node)
+            while sibling.is_some() {
+                node = sibling
+                let mut result = self.check(doc, node)
+                while result != FILTER_REJECT && doc.last_child(node).is_some() {
+                    node = doc.last_child(node)
+                    result = self.check(doc, node)
+                }
+                if result == FILTER_ACCEPT {
+                    self.current = node
+                    return node
+                }
+                sibling = doc.previous_sibling(node)
+            }
+            if node.same(self.root) || doc.parent(node).is_none() { return NodeId::none() }
+            node = doc.parent(node)
+            if self.check(doc, node) == FILTER_ACCEPT {
+                self.current = node
+                return node
+            }
+        }
+        NodeId::none()
+    }
+
+    pub fn next_node(self, doc: Document) -> NodeId {
+        let mut node = self.current
+        let mut result = FILTER_ACCEPT
+        loop {
+            while result != FILTER_REJECT && doc.first_child(node).is_some() {
+                node = doc.first_child(node)
+                result = self.check(doc, node)
+                if result == FILTER_ACCEPT {
+                    self.current = node
+                    return node
+                }
+            }
+            let mut sibling = NodeId::none()
+            let mut temp = node
+            while temp.is_some() {
+                if temp.same(self.root) { return NodeId::none() }
+                sibling = doc.next_sibling(temp)
+                if sibling.is_some() {
+                    node = sibling
+                    break
+                }
+                temp = doc.parent(temp)
+            }
+            if sibling.is_none() { return NodeId::none() }
+            result = self.check(doc, node)
+            if result == FILTER_ACCEPT {
+                self.current = node
+                return node
+            }
+        }
+        NodeId::none()
+    }
+}

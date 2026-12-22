@@ -1,0 +1,65 @@
+// Shared test helpers for the dom tests.
+use dom::document::Document
+use dom::node::*
+use dom::insert
+
+pub fn html_doc(d: Document) -> NodeId { d.new_document(true) }
+
+pub fn el(d: Document, doc: NodeId, name: string) -> NodeId { d.new_element(doc, HTML_NS, "", name) }
+
+pub fn txt(d: Document, doc: NodeId, s: string) -> NodeId { d.new_text(doc, s) }
+
+// Appends and unwraps; for building fixtures.
+pub fn add(d: Document, parent: NodeId, child: NodeId) -> NodeId {
+    insert::append_child(d, parent, child).unwrap()
+}
+
+pub fn label(d: Document, n: NodeId) -> string {
+    let k = d.kind(n)
+    if k == ELEMENT_NODE { d.local_name(n) }
+    else if k == TEXT_NODE { "#${d.data(n)}" }
+    else if k == COMMENT_NODE { "!${d.data(n)}" }
+    else if k == DOCUMENT_TYPE_NODE { "doctype" }
+    else if k == DOCUMENT_FRAGMENT_NODE { "frag" }
+    else if k == DOCUMENT_NODE { "document" }
+    else { "pi" }
+}
+
+// Child labels joined by comma, e.g. "a,b,#x".
+pub fn kids(d: Document, p: NodeId) -> string {
+    let mut parts: Vec<string> = []
+    for c in d.children(p) { parts.push(label(d, c)) }
+    parts.join(",")
+}
+
+pub fn ids(d: Document, v: Vec<NodeId>) -> string {
+    let mut parts: Vec<string> = []
+    for c in v { parts.push(label(d, c)) }
+    parts.join(",")
+}
+
+pub fn err_of(r: Result<NodeId, DomError>) -> string {
+    match r { Ok(_) => "ok", Err(e) => e.name() }
+}
+
+pub fn err_of_unit(r: Result<(), DomError>) -> string {
+    match r { Ok(_) => "ok", Err(e) => e.name() }
+}
+
+// Checks the link invariants of the whole subtree: parent pointers, prev/next symmetry, first/last.
+pub fn consistent(d: Document, root: NodeId) -> bool {
+    let kids_v = d.children(root)
+    let mut prev = NodeId::none()
+    let mut k = 0
+    while k < kids_v.len() as int {
+        let c = kids_v[k]
+        if !d.parent(c).same(root) { return false }
+        if !d.previous_sibling(c).same(prev) { return false }
+        if !prev.is_none() && !d.next_sibling(prev).same(c) { return false }
+        if !consistent(d, c) { return false }
+        prev = c
+        k += 1
+    }
+    if kids_v.len() == 0 { return d.first_child(root).is_none() && d.last_child(root).is_none() }
+    d.first_child(root).same(kids_v[0]) && d.last_child(root).same(prev) && d.next_sibling(prev).is_none()
+}

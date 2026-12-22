@@ -1,0 +1,256 @@
+// Cases modeled on the assertions of the WPT dom/nodes suite, written independently as wj tests.
+// Each test names the area it mirrors (Node-appendChild, Node-insertBefore, Node-replaceChild,
+// Node-removeChild, Node-cloneNode, Node-normalize, Node-textContent, Node-contains,
+// Node-compareDocumentPosition, Element-classlist, Element-removeAttribute, Document-createElement).
+use helpers
+use dom::document::Document
+use dom::node::*
+use dom::insert
+use dom::attrs
+use dom::tokens
+use dom::chardata
+use dom::clone
+use dom::traverse
+use dom::create
+
+fn fresh() -> Document { Document::new() }
+
+// Node-appendChild: appending a node to itself, its ancestor, or a non-parent.
+@test
+fn appendchild_hierarchy_cases() {
+    let mut d = fresh()
+    let doc = helpers::html_doc(d)
+    let a = helpers::el(d, doc, "a")
+    let b = helpers::add(d, a, helpers::el(d, doc, "b"))
+    assert_eq(helpers::err_of(insert::append_child(d, a, a)), "HierarchyRequestError")
+    assert_eq(helpers::err_of(insert::append_child(d, b, a)), "HierarchyRequestError")
+    let t = helpers::txt(d, doc, "t")
+    assert_eq(helpers::err_of(insert::append_child(d, t, b)), "HierarchyRequestError")
+}
+
+// Node-appendChild: appending an existing child moves it to the end.
+@test
+fn appendchild_existing_child_moves_to_end() {
+    let mut d = fresh()
+    let doc = helpers::html_doc(d)
+    let p = helpers::el(d, doc, "p")
+    let a = helpers::add(d, p, helpers::el(d, doc, "a"))
+    helpers::add(d, p, helpers::el(d, doc, "b"))
+    helpers::add(d, p, helpers::el(d, doc, "c"))
+    insert::append_child(d, p, a).unwrap()
+    assert_eq(helpers::kids(d, p), "b,c,a")
+}
+
+// Node-appendChild: the return value is the appended node.
+@test
+fn appendchild_returns_the_node() {
+    let mut d = fresh()
+    let doc = helpers::html_doc(d)
+    let p = helpers::el(d, doc, "p")
+    let a = helpers::el(d, doc, "a")
+    assert(insert::append_child(d, p, a).unwrap().same(a))
+}
+
+// Node-insertBefore: null reference appends; foreign reference throws NotFoundError.
+@test
+fn insertbefore_reference_cases() {
+    let mut d = fresh()
+    let doc = helpers::html_doc(d)
+    let p = helpers::el(d, doc, "p")
+    let a = helpers::el(d, doc, "a")
+    insert::insert_before(d, p, a, NodeId::none()).unwrap()
+    let stranger = helpers::el(d, doc, "s")
+    let x = helpers::el(d, doc, "x")
+    assert_eq(helpers::err_of(insert::insert_before(d, p, x, stranger)), "NotFoundError")
+    assert_eq(helpers::kids(d, p), "a")
+}
+
+// Node-insertBefore: inserting a node before its next sibling leaves the order unchanged.
+@test
+fn insertbefore_next_sibling_is_noop_order() {
+    let mut d = fresh()
+    let doc = helpers::html_doc(d)
+    let p = helpers::el(d, doc, "p")
+    let a = helpers::add(d, p, helpers::el(d, doc, "a"))
+    let b = helpers::add(d, p, helpers::el(d, doc, "b"))
+    insert::insert_before(d, p, a, b).unwrap()
+    assert_eq(helpers::kids(d, p), "a,b")
+}
+
+// Node-insertBefore: a fragment's children are inserted in order and the fragment is emptied.
+@test
+fn insertbefore_fragment_moves_children_in_order() {
+    let mut d = fresh()
+    let doc = helpers::html_doc(d)
+    let p = helpers::el(d, doc, "p")
+    let end = helpers::add(d, p, helpers::el(d, doc, "end"))
+    let f = d.new_fragment(doc)
+    helpers::add(d, f, helpers::el(d, doc, "x"))
+    helpers::add(d, f, helpers::el(d, doc, "y"))
+    insert::insert_before(d, p, f, end).unwrap()
+    assert_eq(helpers::kids(d, p), "x,y,end")
+    assert_eq(d.child_count(f), 0)
+}
+
+// Node-replaceChild: replacing a child with itself keeps it; with a sibling moves the sibling.
+@test
+fn replacechild_with_self_and_sibling() {
+    let mut d = fresh()
+    let doc = helpers::html_doc(d)
+    let p = helpers::el(d, doc, "p")
+    let a = helpers::add(d, p, helpers::el(d, doc, "a"))
+    let b = helpers::add(d, p, helpers::el(d, doc, "b"))
+    let c = helpers::add(d, p, helpers::el(d, doc, "c"))
+    insert::replace_child(d, p, a, a).unwrap()
+    assert_eq(helpers::kids(d, p), "a,b,c")
+    insert::replace_child(d, p, c, b).unwrap()
+    assert_eq(helpers::kids(d, p), "a,c")
+    assert(d.parent(b).is_none())
+}
+
+// Node-replaceChild: the replaced node is returned and detached; foreign child throws NotFoundError.
+@test
+fn replacechild_errors_and_return() {
+    let mut d = fresh()
+    let doc = helpers::html_doc(d)
+    let p = helpers::el(d, doc, "p")
+    let a = helpers::add(d, p, helpers::el(d, doc, "a"))
+    let n = helpers::el(d, doc, "n")
+    let removed = insert::replace_child(d, p, n, a).unwrap()
+    assert(removed.same(a))
+    assert_eq(helpers::err_of(insert::replace_child(d, p, helpers::el(d, doc, "z"), a)), "NotFoundError")
+}
+
+// Node-removeChild: removing a non-child throws NotFoundError; the removed node has no parent.
+@test
+fn removechild_cases() {
+    let mut d = fresh()
+    let doc = helpers::html_doc(d)
+    let p = helpers::el(d, doc, "p")
+    let a = helpers::add(d, p, helpers::el(d, doc, "a"))
+    let other = helpers::el(d, doc, "o")
+    assert_eq(helpers::err_of(insert::remove_child(d, other, a)), "NotFoundError")
+    insert::remove_child(d, p, a).unwrap()
+    assert(d.parent(a).is_none())
+    assert(d.previous_sibling(a).is_none() && d.next_sibling(a).is_none())
+}
+
+// Node-cloneNode: deep clone equals the original and shares nothing.
+@test
+fn clonenode_deep_is_equal_and_independent() {
+    let mut d = fresh()
+    let doc = helpers::html_doc(d)
+    let p = helpers::el(d, doc, "p")
+    attrs::set_attribute(d, p, "a", "1").unwrap()
+    helpers::add(d, p, helpers::txt(d, doc, "x"))
+    let c = clone::clone_node(d, p, true).unwrap()
+    assert(clone::is_equal_node(d, p, c))
+    chardata::set_data(d, d.first_child(c), "y").unwrap()
+    assert_eq(d.data(d.first_child(p)), "x")
+}
+
+// Node-normalize: merges adjacent text, removes empties, recurses.
+@test
+fn normalize_nested() {
+    let mut d = fresh()
+    let doc = helpers::html_doc(d)
+    let p = helpers::el(d, doc, "p")
+    helpers::add(d, p, helpers::txt(d, doc, ""))
+    helpers::add(d, p, helpers::txt(d, doc, "a"))
+    let s = helpers::add(d, p, helpers::el(d, doc, "s"))
+    helpers::add(d, s, helpers::txt(d, doc, "b"))
+    helpers::add(d, s, helpers::txt(d, doc, "c"))
+    helpers::add(d, p, helpers::txt(d, doc, "d"))
+    chardata::normalize(d, p).unwrap()
+    assert_eq(helpers::kids(d, p), "#a,s,#d")
+    assert_eq(helpers::kids(d, s), "#bc")
+}
+
+// Node-textContent: getter concatenates descendant text, skipping comments and PIs.
+@test
+fn textcontent_getter_skips_comments_and_pis() {
+    let mut d = fresh()
+    let doc = helpers::html_doc(d)
+    let p = helpers::el(d, doc, "p")
+    helpers::add(d, p, helpers::txt(d, doc, "a"))
+    helpers::add(d, p, d.new_comment(doc, "c"))
+    helpers::add(d, p, d.new_pi(doc, "t", "d"))
+    helpers::add(d, p, helpers::txt(d, doc, "b"))
+    assert_eq(traverse::text_content(d, p).unwrap(), "ab")
+}
+
+// Node-textContent: setting to the empty string leaves no child.
+@test
+fn textcontent_setter_empty_removes_children() {
+    let mut d = fresh()
+    let doc = helpers::html_doc(d)
+    let p = helpers::el(d, doc, "p")
+    helpers::add(d, p, helpers::txt(d, doc, "a"))
+    chardata::set_text_content(d, p, "").unwrap()
+    assert_eq(d.child_count(p), 0)
+}
+
+// Node-contains: a node contains itself and its descendants but not its ancestors.
+@test
+fn contains_cases() {
+    let mut d = fresh()
+    let doc = helpers::html_doc(d)
+    let a = helpers::el(d, doc, "a")
+    let b = helpers::add(d, a, helpers::el(d, doc, "b"))
+    assert(traverse::contains(d, a, a))
+    assert(traverse::contains(d, a, b))
+    assert(!traverse::contains(d, b, a))
+}
+
+// Node-compareDocumentPosition: tree order, via preceding/following.
+@test
+fn tree_order_comparison() {
+    let mut d = fresh()
+    let doc = helpers::html_doc(d)
+    let p = helpers::el(d, doc, "p")
+    let a = helpers::add(d, p, helpers::el(d, doc, "a"))
+    let b = helpers::add(d, p, helpers::el(d, doc, "b"))
+    assert_eq(traverse::compare_tree_order(d, a, b), -1)
+    assert_eq(traverse::compare_tree_order(d, b, a), 1)
+    assert_eq(traverse::compare_tree_order(d, p, a), -1)
+    assert_eq(traverse::compare_tree_order(d, a, a), 0)
+    let lone = helpers::el(d, doc, "lone")
+    assert_eq(traverse::compare_tree_order(d, a, lone), 2)
+}
+
+// Element-classlist: add, remove, toggle, replace, and token errors.
+@test
+fn classlist_basics() {
+    let mut d = fresh()
+    let doc = helpers::html_doc(d)
+    let e = helpers::el(d, doc, "e")
+    tokens::add(d, e, "class", ["a", "b", "a"]).unwrap()
+    assert_eq(attrs::get_attribute(d, e, "class").unwrap(), "a b")
+    assert(tokens::toggle(d, e, "class", "c", None).unwrap())
+    assert(!tokens::toggle(d, e, "class", "a", None).unwrap())
+    assert_eq(attrs::get_attribute(d, e, "class").unwrap(), "b c")
+    assert(tokens::replace(d, e, "class", "b", "z").unwrap())
+    assert_eq(attrs::get_attribute(d, e, "class").unwrap(), "z c")
+    assert_eq(helpers::err_of_unit(tokens::add(d, e, "class", [""])), "SyntaxError")
+    assert_eq(helpers::err_of_unit(tokens::add(d, e, "class", ["a b"])), "InvalidCharacterError")
+}
+
+// Element-removeAttribute: removing a missing attribute is a no-op.
+@test
+fn removeattribute_missing_is_noop() {
+    let mut d = fresh()
+    let doc = helpers::html_doc(d)
+    let e = helpers::el(d, doc, "e")
+    attrs::remove_attribute(d, e, "nope")
+    assert_eq(d.attributes(e).len(), 0)
+}
+
+// Document-createElement: HTML documents lowercase, invalid names throw.
+@test
+fn createelement_cases() {
+    let mut d = fresh()
+    let doc = d.new_document(true)
+    let e = create::create_element(d, doc, "FOO").unwrap()
+    assert_eq(d.local_name(e), "foo")
+    assert_eq(helpers::err_of(create::create_element(d, doc, "<div>")), "InvalidCharacterError")
+}

@@ -1,0 +1,229 @@
+// Read-only tree-order traversal and queries (DOM section 4.2.2 and the Node/Element getters).
+use crate::dom::document::Document
+use crate::dom::node::*
+use crate::dom::tree
+
+// The root: the topmost inclusive ancestor.
+pub fn root_of(doc: Document, id: NodeId) -> NodeId {
+    if !doc.is_live(id) { return NodeId::none() }
+    let mut n = id.index
+    while doc.parents[n] >= 0 { n = doc.parents[n] }
+    doc.id_at(n)
+}
+
+pub fn is_inclusive_ancestor(doc: Document, ancestor: NodeId, node: NodeId) -> bool {
+    if !doc.is_live(ancestor) || !doc.is_live(node) { return false }
+    let mut n = node.index
+    while n >= 0 {
+        if n == ancestor.index { return true }
+        n = doc.parents[n]
+    }
+    false
+}
+
+// Node.contains: inclusive descendant test.
+pub fn contains(doc: Document, node: NodeId, other: NodeId) -> bool { is_inclusive_ancestor(doc, node, other) }
+
+pub fn is_connected(doc: Document, id: NodeId) -> bool { doc.is_document(root_of(doc, id)) }
+
+// Inclusive descendants in tree order (preorder), starting with `id`.
+pub fn inclusive_descendants(doc: Document, id: NodeId) -> Vec<NodeId> {
+    let mut out: Vec<NodeId> = []
+    if !doc.is_live(id) { return out }
+    for i in tree::subtree_indexes(doc, id.index) { out.push(doc.id_at(i)) }
+    out
+}
+
+// Descendants in tree order, not including `id`.
+pub fn descendants(doc: Document, id: NodeId) -> Vec<NodeId> {
+    let mut out: Vec<NodeId> = []
+    if !doc.is_live(id) { return out }
+    let mut n = tree::next_index(doc, id.index, id.index)
+    while n >= 0 {
+        out.push(doc.id_at(n))
+        n = tree::next_index(doc, n, id.index)
+    }
+    out
+}
+
+// The node after `id` in tree order, not leaving the tree rooted at `root`; none at the end.
+pub fn following(doc: Document, id: NodeId, root: NodeId) -> NodeId {
+    if !doc.is_live(id) || !doc.is_live(root) { return NodeId::none() }
+    doc.id_at(tree::next_index(doc, id.index, root.index))
+}
+
+// The node before `id` in tree order inside `root` (an ancestor counts as preceding); none at the start.
+pub fn preceding(doc: Document, id: NodeId, root: NodeId) -> NodeId {
+    if !doc.is_live(id) || !doc.is_live(root) || id.index == root.index { return NodeId::none() }
+    let p = doc.prevs[id.index]
+    if p < 0 { return doc.id_at(doc.parents[id.index]) }
+    let mut n = p
+    while doc.lasts[n] >= 0 { n = doc.lasts[n] }
+    doc.id_at(n)
+}
+
+// The last inclusive descendant of `id` in tree order.
+pub fn last_inclusive_descendant(doc: Document, id: NodeId) -> NodeId {
+    if !doc.is_live(id) { return NodeId::none() }
+    let mut n = id.index
+    while doc.lasts[n] >= 0 { n = doc.lasts[n] }
+    doc.id_at(n)
+}
+
+// Tree-order comparison of two nodes in the same tree: -1 if a is before b, 1 if after, 0 if equal.
+// Returns 2 when they are not in the same tree.
+pub fn compare_tree_order(doc: Document, a: NodeId, b: NodeId) -> int {
+    if !doc.is_live(a) || !doc.is_live(b) { return 2 }
+    if a.index == b.index { return 0 }
+    if !root_of(doc, a).same(root_of(doc, b)) { return 2 }
+    let mut chain_a: Vec<int> = []
+    let mut n = a.index
+    while n >= 0 {
+        chain_a.push(n)
+        n = doc.parents[n]
+    }
+    let mut chain_b: Vec<int> = []
+    n = b.index
+    while n >= 0 {
+        chain_b.push(n)
+        n = doc.parents[n]
+    }
+    // Walk from the root down while the chains agree.
+    let mut ia = chain_a.len() as int - 1
+    let mut ib = chain_b.len() as int - 1
+    while ia >= 0 && ib >= 0 && chain_a[ia] == chain_b[ib] {
+        ia -= 1
+        ib -= 1
+    }
+    if ia < 0 { return -1 }
+    if ib < 0 { return 1 }
+    // chain_a[ia] and chain_b[ib] are distinct siblings: find which comes first.
+    let mut s = doc.prevs[chain_a[ia]]
+    while s >= 0 {
+        if s == chain_b[ib] { return 1 }
+        s = doc.prevs[s]
+    }
+    -1
+}
+
+// ---- Node getters ----
+
+pub fn parent_element(doc: Document, id: NodeId) -> NodeId {
+    let p = doc.parent(id)
+    if doc.is_element(p) { p } else { NodeId::none() }
+}
+
+pub fn child_elements(doc: Document, id: NodeId) -> Vec<NodeId> {
+    let mut out: Vec<NodeId> = []
+    for c in doc.children(id) { if doc.is_element(c) { out.push(c) } }
+    out
+}
+
+pub fn first_element_child(doc: Document, id: NodeId) -> NodeId {
+    for c in doc.children(id) { if doc.is_element(c) { return c } }
+    NodeId::none()
+}
+
+pub fn last_element_child(doc: Document, id: NodeId) -> NodeId {
+    let mut found = NodeId::none()
+    for c in doc.children(id) { if doc.is_element(c) { found = c } }
+    found
+}
+
+pub fn next_element_sibling(doc: Document, id: NodeId) -> NodeId {
+    let mut s = doc.next_sibling(id)
+    while s.is_some() {
+        if doc.is_element(s) { return s }
+        s = doc.next_sibling(s)
+    }
+    NodeId::none()
+}
+
+pub fn previous_element_sibling(doc: Document, id: NodeId) -> NodeId {
+    let mut s = doc.previous_sibling(id)
+    while s.is_some() {
+        if doc.is_element(s) { return s }
+        s = doc.previous_sibling(s)
+    }
+    NodeId::none()
+}
+
+// The document element: the root's first element child (none for a non-document).
+pub fn document_element(doc: Document, document: NodeId) -> NodeId {
+    if !doc.is_document(document) { return NodeId::none() }
+    first_element_child(doc, document)
+}
+
+// ---- text ----
+
+// Concatenation of descendant Text data in tree order (the descendant text content).
+pub fn descendant_text(doc: Document, id: NodeId) -> string {
+    let mut out = ""
+    for d in descendants(doc, id) { if doc.is_text(d) { out = "${out}${doc.data(d)}" } }
+    out
+}
+
+// Node.textContent getter: None for Document and DocumentType.
+pub fn text_content(doc: Document, id: NodeId) -> Option<string> {
+    let k = doc.kind(id)
+    if k == ELEMENT_NODE || k == DOCUMENT_FRAGMENT_NODE { return Some(descendant_text(doc, id)) }
+    if k == TEXT_NODE || k == COMMENT_NODE || k == PROCESSING_INSTRUCTION_NODE { return Some(doc.data(id)) }
+    None
+}
+
+// ---- element queries ----
+
+// Descendant elements by qualified name; "*" matches all. In an HTML document, an HTML-namespace
+// element matches the lowercased query and any other element matches the query as given.
+pub fn get_elements_by_tag_name(doc: Document, root: NodeId, qname: string) -> Vec<NodeId> {
+    let mut out: Vec<NodeId> = []
+    let html_doc = doc.is_html_document(doc.owner_document(root)) || doc.is_html_document(root)
+    let lowered = crate::dom::names::ascii_lower(qname)
+    for d in descendants(doc, root) {
+        if !doc.is_element(d) { continue }
+        if qname == "*" { out.push(d); continue }
+        let name = doc.qualified_name(d)
+        if html_doc && doc.namespace(d) == HTML_NS {
+            if name == lowered { out.push(d) }
+        } else if name == qname {
+            out.push(d)
+        }
+    }
+    out
+}
+
+// Descendant elements by namespace and local name; "*" is a wildcard for either.
+pub fn get_elements_by_tag_name_ns(doc: Document, root: NodeId, ns: string, local: string) -> Vec<NodeId> {
+    let mut out: Vec<NodeId> = []
+    for d in descendants(doc, root) {
+        if !doc.is_element(d) { continue }
+        let ns_ok = ns == "*" || doc.namespace(d) == ns
+        let local_ok = local == "*" || doc.local_name(d) == local
+        if ns_ok && local_ok { out.push(d) }
+    }
+    out
+}
+
+// Descendant elements whose "class" attribute holds every class in `classes` (space separated).
+pub fn get_elements_by_class_name(doc: Document, root: NodeId, classes: string) -> Vec<NodeId> {
+    let mut out: Vec<NodeId> = []
+    let wanted = crate::dom::tokens::parse_tokens(classes)
+    if wanted.len() == 0 { return out }
+    for d in descendants(doc, root) {
+        if !doc.is_element(d) { continue }
+        let have = crate::dom::tokens::parse_tokens(crate::dom::attrs::attribute_value_or(doc, d, "class", ""))
+        let mut all = true
+        for w in wanted { if !have.contains(w) { all = false } }
+        if all { out.push(d) }
+    }
+    out
+}
+
+// First descendant element with this id attribute value (tree order), or none.
+pub fn get_element_by_id(doc: Document, root: NodeId, id_value: string) -> NodeId {
+    if id_value.len() == 0 { return NodeId::none() }
+    for d in descendants(doc, root) {
+        if doc.is_element(d) && crate::dom::attrs::attribute_value_or(doc, d, "id", "\u{0}") == id_value { return d }
+    }
+    NodeId::none()
+}

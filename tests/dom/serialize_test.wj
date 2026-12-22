@@ -1,0 +1,113 @@
+// The html5lib tree-construction serializer format.
+use helpers
+use dom::document::Document
+use dom::node::*
+use dom::attrs
+use dom::serialize
+
+@test
+fn simple_tree() {
+    let mut d = Document::new()
+    let doc = helpers::html_doc(d)
+    let h = helpers::add(d, doc, helpers::el(d, doc, "html"))
+    let head = helpers::add(d, h, helpers::el(d, doc, "head"))
+    let body = helpers::add(d, h, helpers::el(d, doc, "body"))
+    helpers::add(d, body, helpers::txt(d, doc, "hi"))
+    assert_eq(serialize::serialize_children(d, doc), "| <html>\n|   <head>\n|   <body>\n|     \"hi\"")
+    assert_eq(helpers::kids(d, h), "head,body")
+    assert(head.is_some())
+}
+
+@test
+fn empty_document_is_empty_string() {
+    let mut d = Document::new()
+    let doc = helpers::html_doc(d)
+    assert_eq(serialize::serialize_children(d, doc), "")
+}
+
+@test
+fn doctype_forms() {
+    let mut d = Document::new()
+    let doc = helpers::html_doc(d)
+    let a = d.new_doctype(doc, "html", "", "")
+    assert_eq(serialize::serialize_node(d, a), "| <!DOCTYPE html>")
+    let b = d.new_doctype(doc, "html", "-//W3C//DTD", "")
+    assert_eq(serialize::serialize_node(d, b), "| <!DOCTYPE html \"-//W3C//DTD\" \"\">")
+    let c = d.new_doctype(doc, "html", "pub", "sys")
+    assert_eq(serialize::serialize_node(d, c), "| <!DOCTYPE html \"pub\" \"sys\">")
+    let e = d.new_doctype(doc, "", "", "")
+    assert_eq(serialize::serialize_node(d, e), "| <!DOCTYPE >")
+}
+
+@test
+fn comments_and_processing_instructions() {
+    let mut d = Document::new()
+    let doc = helpers::html_doc(d)
+    let c = d.new_comment(doc, " hi ")
+    assert_eq(serialize::serialize_node(d, c), "| <!--  hi  -->")
+    let pi = d.new_pi(doc, "xml-stylesheet", "href=a")
+    assert_eq(serialize::serialize_node(d, pi), "| <?xml-stylesheet href=a>")
+}
+
+@test
+fn attributes_are_sorted_and_one_level_deeper() {
+    let mut d = Document::new()
+    let doc = helpers::html_doc(d)
+    let p = helpers::el(d, doc, "p")
+    attrs::set_attribute(d, p, "z", "3").unwrap()
+    attrs::set_attribute(d, p, "a", "1").unwrap()
+    attrs::set_attribute(d, p, "m", "").unwrap()
+    assert_eq(serialize::serialize_node(d, p), "| <p>\n|   a=\"1\"\n|   m=\"\"\n|   z=\"3\"")
+}
+
+@test
+fn foreign_elements_get_a_namespace_word() {
+    let mut d = Document::new()
+    let doc = helpers::html_doc(d)
+    let s = d.new_element(doc, SVG_NS, "", "svg")
+    let path = helpers::add(d, s, d.new_element(doc, SVG_NS, "", "path"))
+    let m = d.new_element(doc, MATHML_NS, "", "mi")
+    assert_eq(serialize::serialize_node(d, s), "| <svg svg>\n|   <svg path>")
+    assert_eq(serialize::serialize_node(d, m), "| <math mi>")
+    assert(path.is_some())
+}
+
+@test
+fn namespaced_attributes_show_prefix_and_local() {
+    let mut d = Document::new()
+    let doc = helpers::html_doc(d)
+    let s = d.new_element(doc, SVG_NS, "", "svg")
+    attrs::set_attribute_ns(d, s, XLINK_NS, "xlink:href", "x").unwrap()
+    attrs::set_attribute(d, s, "id", "i").unwrap()
+    assert_eq(serialize::serialize_node(d, s), "| <svg svg>\n|   id=\"i\"\n|   xlink href=\"x\"")
+}
+
+@test
+fn template_contents_are_shown_under_a_content_line() {
+    let mut d = Document::new()
+    let doc = helpers::html_doc(d)
+    let t = helpers::el(d, doc, "template")
+    let contents = d.template_contents(t)
+    helpers::add(d, contents, helpers::el(d, doc, "x"))
+    helpers::add(d, t, helpers::el(d, doc, "y"))
+    assert_eq(serialize::serialize_node(d, t), "| <template>\n|   content\n|     <x>\n|   <y>")
+}
+
+@test
+fn text_with_newlines_and_quotes_is_verbatim() {
+    let mut d = Document::new()
+    let doc = helpers::html_doc(d)
+    let t = helpers::txt(d, doc, "a\n\"b\"")
+    assert_eq(serialize::serialize_node(d, t), "| \"a\n\"b\"\"")
+}
+
+@test
+fn fragment_children_serialize_at_depth_zero() {
+    let mut d = Document::new()
+    let doc = helpers::html_doc(d)
+    let f = d.new_fragment(doc)
+    let a = helpers::add(d, f, helpers::el(d, doc, "a"))
+    helpers::add(d, a, helpers::txt(d, doc, "x"))
+    helpers::add(d, f, helpers::el(d, doc, "b"))
+    assert_eq(serialize::serialize_children(d, f), "| <a>\n|   \"x\"\n| <b>")
+}

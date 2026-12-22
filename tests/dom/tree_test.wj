@@ -1,0 +1,697 @@
+// Pre-insert validity (every error case), insert, replace, remove, adopt. Spec: DOM 4.2.3.
+use helpers
+use dom::document::Document
+use dom::node::*
+use dom::insert
+use dom::traverse
+
+fn setup() -> Document { Document::new() }
+
+// ---- ensure pre-insertion validity, one test per rule ----
+
+@test
+fn parent_must_be_document_fragment_or_element() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    let t = helpers::txt(d, doc, "a")
+    let c = d.new_comment(doc, "c")
+    assert_eq(helpers::err_of(insert::append_child(d, t, c)), "HierarchyRequestError")
+    let cm = d.new_comment(doc, "x")
+    assert_eq(helpers::err_of(insert::append_child(d, cm, c)), "HierarchyRequestError")
+    let dt = d.new_doctype(doc, "html", "", "")
+    assert_eq(helpers::err_of(insert::append_child(d, dt, c)), "HierarchyRequestError")
+    let pi = d.new_pi(doc, "t", "d")
+    assert_eq(helpers::err_of(insert::append_child(d, pi, c)), "HierarchyRequestError")
+}
+
+@test
+fn node_cannot_be_inserted_into_itself() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    let a = helpers::el(d, doc, "a")
+    assert_eq(helpers::err_of(insert::append_child(d, a, a)), "HierarchyRequestError")
+}
+
+@test
+fn node_cannot_be_inserted_into_its_descendant() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    let a = helpers::el(d, doc, "a")
+    let b = helpers::el(d, doc, "b")
+    let c = helpers::el(d, doc, "c")
+    helpers::add(d, a, b)
+    helpers::add(d, b, c)
+    assert_eq(helpers::err_of(insert::append_child(d, c, a)), "HierarchyRequestError")
+    assert_eq(helpers::err_of(insert::insert_before(d, c, a, NodeId::none())), "HierarchyRequestError")
+    assert(helpers::consistent(d, a))
+}
+
+@test
+fn reference_child_must_be_a_child_of_parent() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    let a = helpers::el(d, doc, "a")
+    let b = helpers::el(d, doc, "b")
+    let stray = helpers::el(d, doc, "s")
+    assert_eq(helpers::err_of(insert::insert_before(d, a, b, stray)), "NotFoundError")
+}
+
+@test
+fn document_node_cannot_be_inserted() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    let other = helpers::html_doc(d)
+    let a = helpers::el(d, doc, "a")
+    assert_eq(helpers::err_of(insert::append_child(d, a, other)), "HierarchyRequestError")
+}
+
+@test
+fn text_cannot_be_child_of_document() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    let t = helpers::txt(d, doc, "x")
+    assert_eq(helpers::err_of(insert::append_child(d, doc, t)), "HierarchyRequestError")
+}
+
+@test
+fn doctype_only_under_document() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    let a = helpers::el(d, doc, "a")
+    let dt = d.new_doctype(doc, "html", "", "")
+    assert_eq(helpers::err_of(insert::append_child(d, a, dt)), "HierarchyRequestError")
+    let f = d.new_fragment(doc)
+    assert_eq(helpers::err_of(insert::append_child(d, f, dt)), "HierarchyRequestError")
+}
+
+@test
+fn document_allows_one_element_child() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    helpers::add(d, doc, helpers::el(d, doc, "html"))
+    assert_eq(helpers::err_of(insert::append_child(d, doc, helpers::el(d, doc, "html"))), "HierarchyRequestError")
+}
+
+@test
+fn element_cannot_be_inserted_before_a_doctype() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    let dt = helpers::add(d, doc, d.new_doctype(doc, "html", "", ""))
+    let e = helpers::el(d, doc, "html")
+    assert_eq(helpers::err_of(insert::insert_before(d, doc, e, dt)), "HierarchyRequestError")
+}
+
+@test
+fn element_cannot_be_inserted_before_node_followed_by_doctype() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    let c = helpers::add(d, doc, d.new_comment(doc, "c"))
+    helpers::add(d, doc, d.new_doctype(doc, "html", "", ""))
+    let e = helpers::el(d, doc, "html")
+    assert_eq(helpers::err_of(insert::insert_before(d, doc, e, c)), "HierarchyRequestError")
+}
+
+@test
+fn element_after_doctype_is_fine() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    helpers::add(d, doc, d.new_doctype(doc, "html", "", ""))
+    let e = helpers::el(d, doc, "html")
+    assert_eq(helpers::err_of(insert::append_child(d, doc, e)), "ok")
+    assertEq2(helpers::kids(d, doc), "doctype,html")
+}
+
+fn assertEq2(a: string, b: string) { assert_eq(a, b) }
+
+@test
+fn second_doctype_is_rejected() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    helpers::add(d, doc, d.new_doctype(doc, "a", "", ""))
+    assert_eq(helpers::err_of(insert::append_child(d, doc, d.new_doctype(doc, "b", "", ""))), "HierarchyRequestError")
+}
+
+@test
+fn doctype_cannot_follow_an_element() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    let e = helpers::add(d, doc, helpers::el(d, doc, "html"))
+    let dt = d.new_doctype(doc, "html", "", "")
+    // appended: after the element
+    assert_eq(helpers::err_of(insert::append_child(d, doc, dt)), "HierarchyRequestError")
+    // inserted before a child that is preceded by the element
+    let c = helpers::add(d, doc, d.new_comment(doc, "c"))
+    assert_eq(helpers::err_of(insert::insert_before(d, doc, dt, c)), "HierarchyRequestError")
+    // before the element itself is allowed
+    assert_eq(helpers::err_of(insert::insert_before(d, doc, dt, e)), "ok")
+}
+
+@test
+fn fragment_with_two_elements_cannot_go_in_document() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    let f = d.new_fragment(doc)
+    helpers::add(d, f, helpers::el(d, doc, "a"))
+    helpers::add(d, f, helpers::el(d, doc, "b"))
+    assert_eq(helpers::err_of(insert::append_child(d, doc, f)), "HierarchyRequestError")
+    assert_eq(d.child_count(f), 2)
+}
+
+@test
+fn fragment_with_text_cannot_go_in_document() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    let f = d.new_fragment(doc)
+    helpers::add(d, f, helpers::txt(d, doc, "t"))
+    assert_eq(helpers::err_of(insert::append_child(d, doc, f)), "HierarchyRequestError")
+}
+
+@test
+fn fragment_with_element_into_document_with_element() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    helpers::add(d, doc, helpers::el(d, doc, "html"))
+    let f = d.new_fragment(doc)
+    helpers::add(d, f, helpers::el(d, doc, "x"))
+    assert_eq(helpers::err_of(insert::append_child(d, doc, f)), "HierarchyRequestError")
+}
+
+@test
+fn fragment_with_element_before_doctype_is_rejected() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    let dt = helpers::add(d, doc, d.new_doctype(doc, "html", "", ""))
+    let f = d.new_fragment(doc)
+    helpers::add(d, f, helpers::el(d, doc, "x"))
+    assert_eq(helpers::err_of(insert::insert_before(d, doc, f, dt)), "HierarchyRequestError")
+    let c = d.new_comment(doc, "c")
+    let mut d2 = setup()
+    let doc2 = helpers::html_doc(d2)
+    let c2 = helpers::add(d2, doc2, d2.new_comment(doc2, "c"))
+    helpers::add(d2, doc2, d2.new_doctype(doc2, "html", "", ""))
+    let f2 = d2.new_fragment(doc2)
+    helpers::add(d2, f2, helpers::el(d2, doc2, "x"))
+    assert_eq(helpers::err_of(insert::insert_before(d2, doc2, f2, c2)), "HierarchyRequestError")
+    assert(c.is_some())
+}
+
+@test
+fn fragment_with_one_element_and_comments_goes_in_document() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    let f = d.new_fragment(doc)
+    helpers::add(d, f, d.new_comment(doc, "a"))
+    helpers::add(d, f, helpers::el(d, doc, "x"))
+    assert_eq(helpers::err_of(insert::append_child(d, doc, f)), "ok")
+    assert_eq(helpers::kids(d, doc), "!a,x")
+    assert_eq(d.child_count(f), 0)
+}
+
+@test
+fn empty_fragment_is_a_no_op() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    let a = helpers::el(d, doc, "a")
+    let f = d.new_fragment(doc)
+    assert_eq(helpers::err_of(insert::append_child(d, a, f)), "ok")
+    assert_eq(d.child_count(a), 0)
+}
+
+@test
+fn stale_ids_are_rejected() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    let a = helpers::el(d, doc, "a")
+    let b = helpers::el(d, doc, "b")
+    dom::clone::release(d, b).unwrap()
+    assert_eq(helpers::err_of(insert::append_child(d, a, b)), "StaleNodeError")
+    assert_eq(helpers::err_of(insert::append_child(d, b, a)), "StaleNodeError")
+}
+
+// ---- insertion behavior ----
+
+@test
+fn append_child_sets_all_links() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    let p = helpers::el(d, doc, "p")
+    let a = helpers::add(d, p, helpers::el(d, doc, "a"))
+    let b = helpers::add(d, p, helpers::el(d, doc, "b"))
+    let c = helpers::add(d, p, helpers::el(d, doc, "c"))
+    assert(d.first_child(p).same(a))
+    assert(d.last_child(p).same(c))
+    assert(d.next_sibling(a).same(b))
+    assert(d.previous_sibling(c).same(b))
+    assert(d.previous_sibling(a).is_none())
+    assert(d.next_sibling(c).is_none())
+    assert(d.parent(b).same(p))
+    assert(helpers::consistent(d, p))
+}
+
+@test
+fn insert_before_first_middle_and_null() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    let p = helpers::el(d, doc, "p")
+    let b = helpers::add(d, p, helpers::el(d, doc, "b"))
+    insert::insert_before(d, p, helpers::el(d, doc, "a"), b).unwrap()
+    insert::insert_before(d, p, helpers::el(d, doc, "x"), b).unwrap()
+    insert::insert_before(d, p, helpers::el(d, doc, "z"), NodeId::none()).unwrap()
+    assert_eq(helpers::kids(d, p), "a,x,b,z")
+    assert(helpers::consistent(d, p))
+}
+
+@test
+fn inserting_an_attached_node_moves_it() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    let p = helpers::el(d, doc, "p")
+    let q = helpers::el(d, doc, "q")
+    let a = helpers::add(d, p, helpers::el(d, doc, "a"))
+    helpers::add(d, p, helpers::el(d, doc, "b"))
+    helpers::add(d, q, a)
+    assert_eq(helpers::kids(d, p), "b")
+    assert_eq(helpers::kids(d, q), "a")
+    assert(helpers::consistent(d, p))
+    assert(helpers::consistent(d, q))
+}
+
+@test
+fn insert_node_before_itself_keeps_position() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    let p = helpers::el(d, doc, "p")
+    let a = helpers::add(d, p, helpers::el(d, doc, "a"))
+    let b = helpers::add(d, p, helpers::el(d, doc, "b"))
+    insert::insert_before(d, p, a, a).unwrap()
+    assert_eq(helpers::kids(d, p), "a,b")
+    insert::insert_before(d, p, b, b).unwrap()
+    assert_eq(helpers::kids(d, p), "a,b")
+    assert(helpers::consistent(d, p))
+}
+
+@test
+fn reordering_within_parent() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    let p = helpers::el(d, doc, "p")
+    let a = helpers::add(d, p, helpers::el(d, doc, "a"))
+    helpers::add(d, p, helpers::el(d, doc, "b"))
+    helpers::add(d, p, a)
+    assert_eq(helpers::kids(d, p), "b,a")
+    assert(helpers::consistent(d, p))
+}
+
+@test
+fn fragment_children_move_and_fragment_empties() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    let p = helpers::el(d, doc, "p")
+    let z = helpers::add(d, p, helpers::el(d, doc, "z"))
+    let f = d.new_fragment(doc)
+    helpers::add(d, f, helpers::el(d, doc, "a"))
+    helpers::add(d, f, helpers::el(d, doc, "b"))
+    insert::insert_before(d, p, f, z).unwrap()
+    assert_eq(helpers::kids(d, p), "a,b,z")
+    assert_eq(d.child_count(f), 0)
+    assert(helpers::consistent(d, f))
+    assert(helpers::consistent(d, p))
+}
+
+@test
+fn prepend_inserts_first() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    let p = helpers::el(d, doc, "p")
+    helpers::add(d, p, helpers::el(d, doc, "b"))
+    insert::prepend(d, p, helpers::el(d, doc, "a")).unwrap()
+    assert_eq(helpers::kids(d, p), "a,b")
+}
+
+// ---- replaceChild ----
+
+@test
+fn replace_child_basic() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    let p = helpers::el(d, doc, "p")
+    helpers::add(d, p, helpers::el(d, doc, "a"))
+    let b = helpers::add(d, p, helpers::el(d, doc, "b"))
+    helpers::add(d, p, helpers::el(d, doc, "c"))
+    let r = insert::replace_child(d, p, helpers::el(d, doc, "x"), b).unwrap()
+    assert(r.same(b))
+    assert_eq(helpers::kids(d, p), "a,x,c")
+    assert(d.parent(b).is_none())
+    assert(helpers::consistent(d, p))
+}
+
+@test
+fn replace_child_with_itself_is_ok() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    let p = helpers::el(d, doc, "p")
+    let a = helpers::add(d, p, helpers::el(d, doc, "a"))
+    helpers::add(d, p, helpers::el(d, doc, "b"))
+    insert::replace_child(d, p, a, a).unwrap()
+    assert_eq(helpers::kids(d, p), "a,b")
+    assert(helpers::consistent(d, p))
+}
+
+@test
+fn replace_child_with_next_sibling() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    let p = helpers::el(d, doc, "p")
+    let a = helpers::add(d, p, helpers::el(d, doc, "a"))
+    let b = helpers::add(d, p, helpers::el(d, doc, "b"))
+    helpers::add(d, p, helpers::el(d, doc, "c"))
+    insert::replace_child(d, p, b, a).unwrap()
+    assert_eq(helpers::kids(d, p), "b,c")
+    assert(helpers::consistent(d, p))
+}
+
+@test
+fn replace_child_with_fragment() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    let p = helpers::el(d, doc, "p")
+    let a = helpers::add(d, p, helpers::el(d, doc, "a"))
+    helpers::add(d, p, helpers::el(d, doc, "z"))
+    let f = d.new_fragment(doc)
+    helpers::add(d, f, helpers::el(d, doc, "x"))
+    helpers::add(d, f, helpers::el(d, doc, "y"))
+    insert::replace_child(d, p, f, a).unwrap()
+    assert_eq(helpers::kids(d, p), "x,y,z")
+}
+
+@test
+fn replace_child_errors() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    let p = helpers::el(d, doc, "p")
+    let a = helpers::add(d, p, helpers::el(d, doc, "a"))
+    let stray = helpers::el(d, doc, "s")
+    let t = helpers::txt(d, doc, "t")
+    // child not a child of parent
+    assert_eq(helpers::err_of(insert::replace_child(d, p, helpers::el(d, doc, "x"), stray)), "NotFoundError")
+    // parent of a bad kind
+    assert_eq(helpers::err_of(insert::replace_child(d, t, helpers::el(d, doc, "x"), a)), "HierarchyRequestError")
+    // node is an ancestor of parent
+    let top = helpers::el(d, doc, "top")
+    helpers::add(d, top, p)
+    assert_eq(helpers::err_of(insert::replace_child(d, p, top, a)), "HierarchyRequestError")
+    // document node as node
+    assert_eq(helpers::err_of(insert::replace_child(d, p, helpers::html_doc(d), a)), "HierarchyRequestError")
+    // doctype under an element
+    assert_eq(helpers::err_of(insert::replace_child(d, p, d.new_doctype(doc, "h", "", ""), a)), "HierarchyRequestError")
+}
+
+@test
+fn replace_child_not_found_precedes_node_type_error() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    let p = helpers::el(d, doc, "p")
+    let stray = helpers::el(d, doc, "s")
+    assert_eq(helpers::err_of(insert::replace_child(d, p, helpers::html_doc(d), stray)), "NotFoundError")
+}
+
+@test
+fn replace_child_in_document() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    let dt = helpers::add(d, doc, d.new_doctype(doc, "html", "", ""))
+    let e = helpers::add(d, doc, helpers::el(d, doc, "html"))
+    // element replaces the document element
+    insert::replace_child(d, doc, helpers::el(d, doc, "other"), e).unwrap()
+    assert_eq(helpers::kids(d, doc), "doctype,other")
+    // text cannot replace anything under a document
+    assert_eq(helpers::err_of(insert::replace_child(d, doc, helpers::txt(d, doc, "t"), dt)), "HierarchyRequestError")
+    // a second element via replacing the doctype is rejected
+    assert_eq(helpers::err_of(insert::replace_child(d, doc, helpers::el(d, doc, "e2"), dt)), "HierarchyRequestError")
+    // doctype replaces the doctype
+    insert::replace_child(d, doc, d.new_doctype(doc, "x", "", ""), dt).unwrap()
+    assert_eq(helpers::kids(d, doc), "doctype,other")
+}
+
+@test
+fn replace_doctype_with_doctype_after_element_rejected() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    helpers::add(d, doc, helpers::el(d, doc, "html"))
+    let c = helpers::add(d, doc, d.new_comment(doc, "c"))
+    assert_eq(helpers::err_of(insert::replace_child(d, doc, d.new_doctype(doc, "x", "", ""), c)), "HierarchyRequestError")
+}
+
+@test
+fn replace_child_element_before_doctype_rejected() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    let c = helpers::add(d, doc, d.new_comment(doc, "c"))
+    helpers::add(d, doc, d.new_doctype(doc, "html", "", ""))
+    assert_eq(helpers::err_of(insert::replace_child(d, doc, helpers::el(d, doc, "e"), c)), "HierarchyRequestError")
+}
+
+@test
+fn replace_child_fragment_in_document() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    let c = helpers::add(d, doc, d.new_comment(doc, "c"))
+    let f = d.new_fragment(doc)
+    helpers::add(d, f, helpers::el(d, doc, "a"))
+    helpers::add(d, f, helpers::el(d, doc, "b"))
+    assert_eq(helpers::err_of(insert::replace_child(d, doc, f, c)), "HierarchyRequestError")
+    let f2 = d.new_fragment(doc)
+    helpers::add(d, f2, helpers::txt(d, doc, "t"))
+    assert_eq(helpers::err_of(insert::replace_child(d, doc, f2, c)), "HierarchyRequestError")
+    let f3 = d.new_fragment(doc)
+    helpers::add(d, f3, helpers::el(d, doc, "ok"))
+    assert_eq(helpers::err_of(insert::replace_child(d, doc, f3, c)), "ok")
+    assert_eq(helpers::kids(d, doc), "ok")
+}
+
+// ---- removeChild / remove ----
+
+@test
+fn remove_child_unlinks() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    let p = helpers::el(d, doc, "p")
+    let a = helpers::add(d, p, helpers::el(d, doc, "a"))
+    let b = helpers::add(d, p, helpers::el(d, doc, "b"))
+    let c = helpers::add(d, p, helpers::el(d, doc, "c"))
+    let r = insert::remove_child(d, p, b).unwrap()
+    assert(r.same(b))
+    assert_eq(helpers::kids(d, p), "a,c")
+    assert(d.next_sibling(a).same(c))
+    assert(d.previous_sibling(c).same(a))
+    assert(d.parent(b).is_none() && d.next_sibling(b).is_none() && d.previous_sibling(b).is_none())
+    insert::remove_child(d, p, a).unwrap()
+    insert::remove_child(d, p, c).unwrap()
+    assert(d.first_child(p).is_none() && d.last_child(p).is_none())
+}
+
+@test
+fn remove_child_not_found() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    let p = helpers::el(d, doc, "p")
+    let q = helpers::el(d, doc, "q")
+    let a = helpers::add(d, q, helpers::el(d, doc, "a"))
+    assert_eq(helpers::err_of(insert::remove_child(d, p, a)), "NotFoundError")
+    assert_eq(helpers::err_of(insert::remove_child(d, p, helpers::el(d, doc, "n"))), "NotFoundError")
+    assert(helpers::consistent(d, q))
+}
+
+@test
+fn remove_without_parent_is_noop() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    let a = helpers::el(d, doc, "a")
+    assert_eq(helpers::err_of_unit(insert::remove(d, a)), "ok")
+    let p = helpers::el(d, doc, "p")
+    helpers::add(d, p, a)
+    assert_eq(helpers::err_of_unit(insert::remove(d, a)), "ok")
+    assertEq2(helpers::kids(d, p), "")
+}
+
+@test
+fn removed_subtree_keeps_its_children() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    let p = helpers::el(d, doc, "p")
+    let a = helpers::add(d, p, helpers::el(d, doc, "a"))
+    helpers::add(d, a, helpers::el(d, doc, "kid"))
+    insert::remove_child(d, p, a).unwrap()
+    assert_eq(helpers::kids(d, a), "kid")
+    assert(helpers::consistent(d, a))
+}
+
+// ---- before / after / replaceWith ----
+
+@test
+fn before_after_replace_with() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    let p = helpers::el(d, doc, "p")
+    let b = helpers::add(d, p, helpers::el(d, doc, "b"))
+    insert::before(d, b, helpers::el(d, doc, "a")).unwrap()
+    insert::after(d, b, helpers::el(d, doc, "c")).unwrap()
+    assert_eq(helpers::kids(d, p), "a,b,c")
+    insert::replace_with(d, b, helpers::el(d, doc, "x")).unwrap()
+    assert_eq(helpers::kids(d, p), "a,x,c")
+    // no parent: no-op
+    assert_eq(helpers::err_of_unit(insert::before(d, b, helpers::el(d, doc, "q"))), "ok")
+}
+
+@test
+fn before_with_previous_sibling_as_node() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    let p = helpers::el(d, doc, "p")
+    let a = helpers::add(d, p, helpers::el(d, doc, "a"))
+    let b = helpers::add(d, p, helpers::el(d, doc, "b"))
+    insert::before(d, b, a).unwrap()
+    assert_eq(helpers::kids(d, p), "a,b")
+    insert::after(d, a, b).unwrap()
+    assert_eq(helpers::kids(d, p), "a,b")
+}
+
+// ---- adopt ----
+
+@test
+fn adopt_moves_between_documents() {
+    let mut d = setup()
+    let d1 = helpers::html_doc(d)
+    let d2 = helpers::html_doc(d)
+    let p = helpers::el(d, d1, "p")
+    let a = helpers::add(d, p, helpers::el(d, d1, "a"))
+    let k = helpers::add(d, a, helpers::txt(d, d1, "t"))
+    insert::adopt(d, a, d2).unwrap()
+    assert(d.owner_document(a).same(d2))
+    assert(d.owner_document(k).same(d2))
+    assert(d.parent(a).is_none())
+    assertEq2(helpers::kids(d, p), "")
+}
+
+@test
+fn adopt_errors() {
+    let mut d = setup()
+    let d1 = helpers::html_doc(d)
+    let d2 = helpers::html_doc(d)
+    assert_eq(helpers::err_of(insert::adopt(d, d2, d1)), "NotSupportedError")
+    let a = helpers::el(d, d1, "a")
+    assert_eq(helpers::err_of(insert::adopt(d, a, a)), "InvalidNodeTypeError")
+}
+
+@test
+fn insert_adopts_into_parents_document() {
+    let mut d = setup()
+    let d1 = helpers::html_doc(d)
+    let d2 = helpers::html_doc(d)
+    let host = helpers::el(d, d2, "host")
+    let a = helpers::el(d, d1, "a")
+    let b = helpers::add(d, a, helpers::el(d, d1, "b"))
+    helpers::add(d, host, a)
+    assert(d.owner_document(a).same(d2))
+    assert(d.owner_document(b).same(d2))
+}
+
+@test
+fn append_to_document_adopts_into_document() {
+    let mut d = setup()
+    let d1 = helpers::html_doc(d)
+    let d2 = helpers::html_doc(d)
+    let e = helpers::el(d, d1, "html")
+    helpers::add(d, d2, e)
+    assert(d.owner_document(e).same(d2))
+}
+
+// ---- tree order and queries ----
+
+@test
+fn tree_order_and_ancestry() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    let r = helpers::add(d, doc, helpers::el(d, doc, "r"))
+    let a = helpers::add(d, r, helpers::el(d, doc, "a"))
+    let a1 = helpers::add(d, a, helpers::el(d, doc, "a1"))
+    let b = helpers::add(d, r, helpers::el(d, doc, "b"))
+    assert_eq(helpers::ids(d, traverse::descendants(d, r)), "a,a1,b")
+    assert_eq(helpers::ids(d, traverse::inclusive_descendants(d, r)), "r,a,a1,b")
+    assert(traverse::is_inclusive_ancestor(d, r, a1))
+    assert(traverse::is_inclusive_ancestor(d, a, a))
+    assert(!traverse::is_inclusive_ancestor(d, b, a1))
+    assert(traverse::root_of(d, a1).same(doc))
+    assert(traverse::is_connected(d, a1))
+    assert(!traverse::is_connected(d, helpers::el(d, doc, "loose")))
+    assertEq2(helpers::label(d, traverse::following(d, a1, doc)), "b")
+    assertEq2(helpers::label(d, traverse::preceding(d, b, doc)), "a1")
+    assertEq2(helpers::label(d, traverse::preceding(d, a1, doc)), "a")
+    assert_eq(traverse::compare_tree_order(d, a, b), -1)
+    assert_eq(traverse::compare_tree_order(d, b, a), 1)
+    assert_eq(traverse::compare_tree_order(d, r, a1), -1)
+    assert_eq(traverse::compare_tree_order(d, a1, r), 1)
+    assert_eq(traverse::compare_tree_order(d, a1, b), -1)
+    assert_eq(traverse::compare_tree_order(d, a, a), 0)
+    assert_eq(traverse::compare_tree_order(d, a, helpers::el(d, doc, "z")), 2)
+}
+
+@test
+fn element_navigation_helpers() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    let p = helpers::add(d, doc, helpers::el(d, doc, "p"))
+    helpers::add(d, p, helpers::txt(d, doc, "t"))
+    let a = helpers::add(d, p, helpers::el(d, doc, "a"))
+    helpers::add(d, p, d.new_comment(doc, "c"))
+    let b = helpers::add(d, p, helpers::el(d, doc, "b"))
+    assert(traverse::first_element_child(d, p).same(a))
+    assert(traverse::last_element_child(d, p).same(b))
+    assert(traverse::next_element_sibling(d, a).same(b))
+    assert(traverse::previous_element_sibling(d, b).same(a))
+    assert(traverse::parent_element(d, a).same(p))
+    assert(traverse::parent_element(d, p).is_none())
+    assert(traverse::document_element(d, doc).same(p))
+    assert_eq(traverse::child_elements(d, p).len(), 2)
+}
+
+@test
+fn text_content_getter() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    let p = helpers::add(d, doc, helpers::el(d, doc, "p"))
+    helpers::add(d, p, helpers::txt(d, doc, "a"))
+    let s = helpers::add(d, p, helpers::el(d, doc, "span"))
+    helpers::add(d, s, helpers::txt(d, doc, "b"))
+    helpers::add(d, p, d.new_comment(doc, "no"))
+    helpers::add(d, p, helpers::txt(d, doc, "c"))
+    assert_eq(traverse::text_content(d, p).unwrap(), "abc")
+    assert(traverse::text_content(d, doc).is_none())
+    // wj gap: a struct argument is snapshotted before a later argument mutates it (see PR notes),
+    // so fresh nodes are bound to locals before use.
+    let dt = d.new_doctype(doc, "html", "", "")
+    assert(traverse::text_content(d, dt).is_none())
+    let cm = d.new_comment(doc, "cm")
+    assert_eq(traverse::text_content(d, cm).unwrap(), "cm")
+}
+
+@test
+fn element_queries() {
+    let mut d = setup()
+    let doc = helpers::html_doc(d)
+    let r = helpers::add(d, doc, helpers::el(d, doc, "div"))
+    let a = helpers::add(d, r, helpers::el(d, doc, "p"))
+    let b = helpers::add(d, r, helpers::el(d, doc, "p"))
+    dom::attrs::set_attribute(d, a, "id", "one").unwrap()
+    dom::attrs::set_attribute(d, a, "class", "x y").unwrap()
+    dom::attrs::set_attribute(d, b, "class", "y z").unwrap()
+    assert_eq(traverse::get_elements_by_tag_name(d, doc, "P").len(), 2)
+    assert_eq(traverse::get_elements_by_tag_name(d, doc, "*").len(), 3)
+    assert(traverse::get_element_by_id(d, doc, "one").same(a))
+    assert(traverse::get_element_by_id(d, doc, "nope").is_none())
+    assert_eq(traverse::get_elements_by_class_name(d, doc, "y").len(), 2)
+    assert_eq(traverse::get_elements_by_class_name(d, doc, "y z").len(), 1)
+    assert_eq(traverse::get_elements_by_class_name(d, doc, "").len(), 0)
+    assert_eq(traverse::get_elements_by_tag_name_ns(d, doc, HTML_NS, "p").len(), 2)
+    assert_eq(traverse::get_elements_by_tag_name_ns(d, doc, "*", "*").len(), 3)
+}

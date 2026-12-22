@@ -1,0 +1,91 @@
+// XML name productions (Name, NCName, QName) and the DOM "validate and extract" algorithm.
+use crate::dom::node::{DomError, HTML_NS, XML_NS, XMLNS_NS}
+
+fn in_range(c: int, lo: int, hi: int) -> bool { c >= lo && c <= hi }
+
+// NameStartChar of the XML Name production, without the colon.
+pub fn is_ncname_start(c: int) -> bool {
+    in_range(c, 65, 90) || c == 95 || in_range(c, 97, 122) || in_range(c, 0xC0, 0xD6)
+        || in_range(c, 0xD8, 0xF6) || in_range(c, 0xF8, 0x2FF) || in_range(c, 0x370, 0x37D)
+        || in_range(c, 0x37F, 0x1FFF) || in_range(c, 0x200C, 0x200D) || in_range(c, 0x2070, 0x218F)
+        || in_range(c, 0x2C00, 0x2FEF) || in_range(c, 0x3001, 0xD7FF) || in_range(c, 0xF900, 0xFDCF)
+        || in_range(c, 0xFDF0, 0xFFFD) || in_range(c, 0x10000, 0xEFFFF)
+}
+
+pub fn is_ncname_char(c: int) -> bool {
+    is_ncname_start(c) || c == 45 || c == 46 || in_range(c, 48, 57) || c == 0xB7
+        || in_range(c, 0x300, 0x36F) || in_range(c, 0x203F, 0x2040)
+}
+
+pub fn is_ncname(s: string) -> bool {
+    let mut first = true
+    for ch in s.chars() {
+        let c = ch as int
+        if first {
+            if !is_ncname_start(c) { return false }
+            first = false
+        } else if !is_ncname_char(c) {
+            return false
+        }
+    }
+    !first
+}
+
+// The Name production: like NCName but a colon is allowed anywhere.
+pub fn is_name(s: string) -> bool {
+    let mut first = true
+    for ch in s.chars() {
+        let c = ch as int
+        let ok = if first { is_ncname_start(c) || c == 58 } else { is_ncname_char(c) || c == 58 }
+        if !ok { return false }
+        first = false
+    }
+    !first
+}
+
+// The QName production: NCName, or NCName ":" NCName.
+pub fn is_qname(s: string) -> bool {
+    let parts: Vec<string> = s.split(":").collect()
+    if parts.len() == 1 { return is_ncname(s) }
+    if parts.len() == 2 { return is_ncname(parts[0]) && is_ncname(parts[1]) }
+    false
+}
+
+pub struct QName {
+    pub ns: string,
+    pub prefix: string,
+    pub local: string,
+}
+
+// DOM "validate and extract": checks a (namespace, qualifiedName) pair and splits the name.
+// A null namespace is "".
+pub fn validate_and_extract(ns: string, qname: string) -> Result<QName, DomError> {
+    if !is_qname(qname) { return Err(DomError::InvalidCharacter) }
+    let mut prefix = ""
+    let mut local = qname
+    if qname.contains(":") {
+        let parts: Vec<string> = qname.split(":").collect()
+        prefix = parts[0]
+        local = parts[1]
+    }
+    if prefix.len() > 0 && ns.len() == 0 { return Err(DomError::Namespace) }
+    if prefix == "xml" && ns != XML_NS { return Err(DomError::Namespace) }
+    if (qname == "xmlns" || prefix == "xmlns") && ns != XMLNS_NS { return Err(DomError::Namespace) }
+    if ns == XMLNS_NS && qname != "xmlns" && prefix != "xmlns" { return Err(DomError::Namespace) }
+    Ok(QName { ns: ns, prefix: prefix, local: local })
+}
+
+// ASCII lowercase only (the DOM's "ASCII lowercase"), unlike full Unicode lowercasing.
+pub fn ascii_lower(s: string) -> string {
+    let mut out = ""
+    for ch in s.chars() {
+        let c = ch as int
+        if c >= 65 && c <= 90 { out.push((c + 32) as char) } else { out.push(ch) }
+    }
+    out
+}
+
+pub fn is_html_ns(ns: string) -> bool { ns == HTML_NS }
+
+// ASCII whitespace: tab, line feed, form feed, carriage return, space.
+pub fn is_ascii_whitespace(c: int) -> bool { c == 9 || c == 10 || c == 12 || c == 13 || c == 32 }

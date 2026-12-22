@@ -1,0 +1,19 @@
+//! The Document Object Model: an arena of nodes addressed by ids (documents, elements, text, comments, doctypes),
+//! with parent, child and sibling links stored as ids. Mutation, traversal, the attribute list and DOM-to-text and
+//! Markdown extraction live here. No other module holds references into the tree.
+pub mod node
+pub mod names
+pub mod utf16
+pub mod document
+pub mod tree
+pub mod traverse
+pub mod iter_steps
+pub mod insert
+pub mod create
+pub mod attrs
+pub mod tokens
+pub mod chardata
+pub mod clone
+pub mod iter
+pub mod serialize
+pub mod html_ops

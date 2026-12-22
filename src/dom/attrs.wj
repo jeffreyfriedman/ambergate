@@ -1,0 +1,187 @@
+// Attribute APIs on elements (DOM section 4.9): get, set, remove, toggle, namespaced variants.
+// Each change emits an "attributes" mutation record carrying the old value.
+use crate::dom::document::Document
+use crate::dom::insert
+use crate::dom::names
+use crate::dom::node::*
+use crate::dom::tree
+
+// True when the name must be lowercased for lookups: HTML element in an HTML document.
+fn lowers(doc: Document, el: NodeId) -> bool {
+    doc.is_element(el) && doc.namespace(el) == HTML_NS && doc.is_html_document(insert::node_document(doc, el))
+}
+
+fn fold(doc: Document, el: NodeId, qname: string) -> string {
+    if lowers(doc, el) { names::ascii_lower(qname) } else { qname }
+}
+
+// Index in the attribute list of the attribute with this qualified name (already case-folded), or -1.
+fn index_of_qname(doc: Document, el: NodeId, qname: string) -> int {
+    let list = doc.attrs[el.index]
+    let mut k = 0
+    while k < list.len() as int {
+        if list[k].qualified_name() == qname { return k }
+        k += 1
+    }
+    -1
+}
+
+fn index_of_ns(doc: Document, el: NodeId, ns: string, local: string) -> int {
+    let list = doc.attrs[el.index]
+    let mut k = 0
+    while k < list.len() as int {
+        if list[k].ns == ns && list[k].local == local { return k }
+        k += 1
+    }
+    -1
+}
+
+// Index of an attribute with a null namespace and exactly this local name, or -1.
+pub fn index_of_plain(doc: Document, el: NodeId, local: string) -> int {
+    if !doc.is_element(el) { return -1 }
+    index_of_ns(doc, el, "", local)
+}
+
+// Element.getAttribute (None when absent or `el` is not an element).
+pub fn get_attribute(doc: Document, el: NodeId, qname: string) -> Option<string> {
+    if !doc.is_element(el) { return None }
+    let k = index_of_qname(doc, el, fold(doc, el, qname))
+    if k < 0 { None } else { Some(doc.attrs[el.index][k].value) }
+}
+
+// Element.getAttributeNS.
+pub fn get_attribute_ns(doc: Document, el: NodeId, ns: string, local: string) -> Option<string> {
+    if !doc.is_element(el) { return None }
+    let k = index_of_ns(doc, el, ns, local)
+    if k < 0 { None } else { Some(doc.attrs[el.index][k].value) }
+}
+
+// The value of the null-namespace attribute `local` (exact name, no case folding), or `fallback`.
+pub fn attribute_value_or(doc: Document, el: NodeId, local: string, fallback: string) -> string {
+    let k = index_of_plain(doc, el, local)
+    if k < 0 { fallback } else { doc.attrs[el.index][k].value }
+}
+
+pub fn has_attribute(doc: Document, el: NodeId, qname: string) -> bool {
+    doc.is_element(el) && index_of_qname(doc, el, fold(doc, el, qname)) >= 0
+}
+
+pub fn has_attribute_ns(doc: Document, el: NodeId, ns: string, local: string) -> bool {
+    doc.is_element(el) && index_of_ns(doc, el, ns, local) >= 0
+}
+
+pub fn has_attributes(doc: Document, el: NodeId) -> bool { doc.attributes(el).len() > 0 }
+
+// Element.getAttributeNames: qualified names in list order.
+pub fn attribute_names(doc: Document, el: NodeId) -> Vec<string> {
+    let mut out: Vec<string> = []
+    for a in doc.attributes(el) { out.push(a.qualified_name()) }
+    out
+}
+
+// Appends an attribute and queues the record. Internal: the caller checked it is absent.
+fn append_attr(doc: Document, el: NodeId, attr: Attr) {
+    tree::queue_attribute(doc, el, attr.local, attr.ns, "", false)
+    doc.attrs[el.index].push(attr)
+}
+
+fn change_value(doc: Document, el: NodeId, k: int, value: string) {
+    let a = doc.attrs[el.index][k]
+    tree::queue_attribute(doc, el, a.local, a.ns, a.value, true)
+    doc.attrs[el.index][k].value = value
+}
+
+fn remove_at(doc: Document, el: NodeId, k: int) {
+    let a = doc.attrs[el.index][k]
+    tree::queue_attribute(doc, el, a.local, a.ns, a.value, true)
+    doc.attrs[el.index].remove(k)
+}
+
+fn need_element(doc: Document, el: NodeId) -> Result<(), DomError> {
+    if !doc.is_live(el) { return Err(DomError::StaleNode) }
+    if !doc.is_element(el) { return Err(DomError::InvalidNodeType) }
+    Ok(())
+}
+
+// Element.setAttribute: InvalidCharacterError unless `qname` matches Name; the name is lowercased
+// for an HTML element in an HTML document.
+pub fn set_attribute(doc: Document, el: NodeId, qname: string, value: string) -> Result<(), DomError> {
+    need_element(doc, el)?
+    if !names::is_name(qname) { return Err(DomError::InvalidCharacter) }
+    let name = fold(doc, el, qname)
+    let k = index_of_qname(doc, el, name)
+    if k < 0 {
+        append_attr(doc, el, Attr { ns: "", prefix: "", local: name, value: value })
+    } else {
+        change_value(doc, el, k, value)
+    }
+    Ok(())
+}
+
+// Element.setAttributeNS: validate and extract, then set by (namespace, local name).
+pub fn set_attribute_ns(doc: Document, el: NodeId, ns: string, qname: string, value: string) -> Result<(), DomError> {
+    need_element(doc, el)?
+    let q = names::validate_and_extract(ns, qname)?
+    let k = index_of_ns(doc, el, q.ns, q.local)
+    if k < 0 {
+        append_attr(doc, el, Attr { ns: q.ns, prefix: q.prefix, local: q.local, value: value })
+    } else {
+        change_value(doc, el, k, value)
+    }
+    Ok(())
+}
+
+// "Set an attribute value" for a null-namespace attribute with exactly this local name
+// (used by DOMTokenList and by internal callers; no name validation).
+pub fn set_plain_attribute(doc: Document, el: NodeId, local: string, value: string) {
+    let k = index_of_plain(doc, el, local)
+    if k < 0 { append_attr(doc, el, Attr::new(local, value)) } else { change_value(doc, el, k, value) }
+}
+
+// Element.removeAttribute: true when something was removed.
+pub fn remove_attribute(doc: Document, el: NodeId, qname: string) -> bool {
+    if !doc.is_element(el) { return false }
+    let k = index_of_qname(doc, el, fold(doc, el, qname))
+    if k < 0 { return false }
+    remove_at(doc, el, k)
+    true
+}
+
+pub fn remove_attribute_ns(doc: Document, el: NodeId, ns: string, local: string) -> bool {
+    if !doc.is_element(el) { return false }
+    let k = index_of_ns(doc, el, ns, local)
+    if k < 0 { return false }
+    remove_at(doc, el, k)
+    true
+}
+
+// Element.toggleAttribute: returns whether the attribute is present afterwards.
+pub fn toggle_attribute(doc: Document, el: NodeId, qname: string, force: Option<bool>) -> Result<bool, DomError> {
+    need_element(doc, el)?
+    if !names::is_name(qname) { return Err(DomError::InvalidCharacter) }
+    let name = fold(doc, el, qname)
+    let k = index_of_qname(doc, el, name)
+    let force_on = match force { Some(b) => b, None => !(k >= 0) }
+    let forced = match force { Some(_) => true, None => false }
+    if k < 0 {
+        if !forced || force_on {
+            append_attr(doc, el, Attr { ns: "", prefix: "", local: name, value: "" })
+            return Ok(true)
+        }
+        return Ok(false)
+    }
+    if !forced || !force_on {
+        remove_at(doc, el, k)
+        return Ok(false)
+    }
+    Ok(true)
+}
+
+// Appends each attribute not already present (by namespace and local name); used by the tree builder
+// when a repeated <html> or <body> start tag contributes attributes.
+pub fn add_missing_attributes(doc: Document, el: NodeId, attrs: Vec<Attr>) {
+    if !doc.is_element(el) { return }
+    for a in attrs {
+        if index_of_ns(doc, el, a.ns, a.local) < 0 { append_attr(doc, el, a) }
+    }
+}
