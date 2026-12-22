@@ -254,8 +254,8 @@ pub fn parse_ipv6(input: Vec<int>) -> Result<Vec<int>, string> {
         piece_index = 7
         while piece_index != 0 && swaps > 0 {
             let tmp = address[piece_index]
-            address[piece_index] = address[compress + swaps - 1]
-            address[compress + swaps - 1] = tmp
+            address[piece_index] = address[(compress + swaps - 1) as usize]
+            address[(compress + swaps - 1) as usize] = tmp
             piece_index -= 1
             swaps -= 1
         }
@@ -324,9 +324,9 @@ pub fn serialize_ipv6(address: Vec<int>) -> string {
         }
         if best_start == k {
             if k == 0 {
-                out += "::"
+                out.push_str("::")
             } else {
-                out += ":"
+                out.push_str(":")
             }
             ignore0 = true
             k += 1
@@ -334,7 +334,7 @@ pub fn serialize_ipv6(address: Vec<int>) -> string {
         }
         out += hex_lower(address[k])
         if k != 7 {
-            out += ":"
+            out.push_str(":")
         }
         k += 1
     }

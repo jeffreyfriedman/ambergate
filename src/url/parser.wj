@@ -254,7 +254,7 @@ impl Parser {
             self.state = State::RelativeSlash
         } else {
             self.copy_base_authority()
-            self.url.path = self.base.path.clone()
+            self.url.path = self.base.path
             self.url.has_query = self.base.has_query
             self.url.query = self.base.query
             if c == 63 {
@@ -437,7 +437,7 @@ impl Parser {
         } else if self.has_base && self.base.scheme == "file" {
             self.url.has_host = self.base.has_host
             self.url.host = self.base.host
-            self.url.path = self.base.path.clone()
+            self.url.path = self.base.path
             self.url.has_query = self.base.has_query
             self.url.query = self.base.query
             if c == 63 {

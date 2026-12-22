@@ -77,7 +77,7 @@ pub fn serialize_component(s: string) -> string {
     let mut out = ""
     for c in to_cps(s) {
         if c == 32 {
-            out += "+"
+            out.push_str("+")
         } else {
             out += percent_encode_cp(c, EncodeSet::FormUrlencoded)
         }
@@ -217,7 +217,7 @@ impl SearchParams {
     }
 
     pub fn to_query_string(self) -> string {
-        serialize_urlencoded(self.list.clone())
+        serialize_urlencoded(self.list)
     }
 }
 
