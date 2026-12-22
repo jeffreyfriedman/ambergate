@@ -1,9 +1,9 @@
 // DOMTokenList semantics over the class attribute.
-use helpers
-use dom::document::Document
-use dom::node::*
-use dom::attrs
-use dom::tokens
+use crate::dom::testkit
+use crate::dom::document::Document
+use crate::dom::node::*
+use crate::dom::attrs
+use crate::dom::tokens
 
 fn mk_el(d: Document) -> NodeId {
     let doc = d.new_document(true)
@@ -23,9 +23,9 @@ fn length_item_contains() {
     let mut d = Document::new()
     let e = mk_el(d)
     assert_eq(tokens::length(d, e, "class"), 0)
-    attrs::set_attribute(d, e, "class", "a b a").unwrap()
+    testkit::must(attrs::set_attribute(d, e, "class", "a b a"))
     assert_eq(tokens::length(d, e, "class"), 2)
-    assert_eq(tokens::item(d, e, "class", 1).unwrap(), "b")
+    assert_eq(testkit::some(tokens::item(d, e, "class", 1)), "b")
     assert(tokens::item(d, e, "class", 2).is_none())
     assert(tokens::item(d, e, "class", -1).is_none())
     assert(tokens::contains(d, e, "class", "a"))
@@ -36,8 +36,8 @@ fn length_item_contains() {
 fn add_appends_new_tokens_only() {
     let mut d = Document::new()
     let e = mk_el(d)
-    tokens::add(d, e, "class", ["a", "b"]).unwrap()
-    tokens::add(d, e, "class", ["b", "c"]).unwrap()
+    testkit::must(tokens::add(d, e, "class", ["a", "b"]))
+    testkit::must(tokens::add(d, e, "class", ["b", "c"]))
     assert_eq(tokens::value(d, e, "class"), "a b c")
 }
 
@@ -45,8 +45,8 @@ fn add_appends_new_tokens_only() {
 fn add_normalizes_existing_value() {
     let mut d = Document::new()
     let e = mk_el(d)
-    attrs::set_attribute(d, e, "class", "  a   a  b ").unwrap()
-    tokens::add(d, e, "class", []).unwrap()
+    testkit::must(attrs::set_attribute(d, e, "class", "  a   a  b "))
+    testkit::must(tokens::add(d, e, "class", []))
     assert_eq(tokens::value(d, e, "class"), "a b")
 }
 
@@ -54,10 +54,10 @@ fn add_normalizes_existing_value() {
 fn add_validation_errors_leave_attribute_untouched() {
     let mut d = Document::new()
     let e = mk_el(d)
-    attrs::set_attribute(d, e, "class", "a").unwrap()
-    assert_eq(helpers::err_of_unit(tokens::add(d, e, "class", ["ok", ""])), "SyntaxError")
-    assert_eq(helpers::err_of_unit(tokens::add(d, e, "class", ["ok", "a b"])), "InvalidCharacterError")
-    assert_eq(helpers::err_of_unit(tokens::add(d, e, "class", ["x\ty"])), "InvalidCharacterError")
+    testkit::must(attrs::set_attribute(d, e, "class", "a"))
+    assert_eq(testkit::err_of_unit(tokens::add(d, e, "class", ["ok", ""])), "SyntaxError")
+    assert_eq(testkit::err_of_unit(tokens::add(d, e, "class", ["ok", "a b"])), "InvalidCharacterError")
+    assert_eq(testkit::err_of_unit(tokens::add(d, e, "class", ["x\ty"])), "InvalidCharacterError")
     assert_eq(tokens::value(d, e, "class"), "a")
 }
 
@@ -65,19 +65,19 @@ fn add_validation_errors_leave_attribute_untouched() {
 fn remove_tokens() {
     let mut d = Document::new()
     let e = mk_el(d)
-    attrs::set_attribute(d, e, "class", "a b c").unwrap()
-    tokens::remove(d, e, "class", ["b", "zz"]).unwrap()
+    testkit::must(attrs::set_attribute(d, e, "class", "a b c"))
+    testkit::must(tokens::remove(d, e, "class", ["b", "zz"]))
     assert_eq(tokens::value(d, e, "class"), "a c")
-    assert_eq(helpers::err_of_unit(tokens::remove(d, e, "class", [""])), "SyntaxError")
-    assert_eq(helpers::err_of_unit(tokens::remove(d, e, "class", [" "])), "InvalidCharacterError")
+    assert_eq(testkit::err_of_unit(tokens::remove(d, e, "class", [""])), "SyntaxError")
+    assert_eq(testkit::err_of_unit(tokens::remove(d, e, "class", [" "])), "InvalidCharacterError")
 }
 
 @test
 fn remove_all_leaves_empty_attribute() {
     let mut d = Document::new()
     let e = mk_el(d)
-    attrs::set_attribute(d, e, "class", "a").unwrap()
-    tokens::remove(d, e, "class", ["a"]).unwrap()
+    testkit::must(attrs::set_attribute(d, e, "class", "a"))
+    testkit::must(tokens::remove(d, e, "class", ["a"]))
     assert(attrs::has_attribute(d, e, "class"))
     assert_eq(tokens::value(d, e, "class"), "")
 }
@@ -86,10 +86,10 @@ fn remove_all_leaves_empty_attribute() {
 fn update_steps_skip_when_absent_and_empty() {
     let mut d = Document::new()
     let e = mk_el(d)
-    tokens::remove(d, e, "class", ["a"]).unwrap()
-    tokens::add(d, e, "class", []).unwrap()
+    testkit::must(tokens::remove(d, e, "class", ["a"]))
+    testkit::must(tokens::add(d, e, "class", []))
     assert(!attrs::has_attribute(d, e, "class"))
-    assert(!tokens::toggle(d, e, "class", "a", Some(false)).unwrap())
+    assert(!testkit::must(tokens::toggle(d, e, "class", "a", Some(false))))
     assert(!attrs::has_attribute(d, e, "class"))
 }
 
@@ -97,27 +97,27 @@ fn update_steps_skip_when_absent_and_empty() {
 fn toggle_semantics() {
     let mut d = Document::new()
     let e = mk_el(d)
-    assert(tokens::toggle(d, e, "class", "a", None).unwrap())
+    assert(testkit::must(tokens::toggle(d, e, "class", "a", None)))
     assert_eq(tokens::value(d, e, "class"), "a")
-    assert(!tokens::toggle(d, e, "class", "a", None).unwrap())
+    assert(!testkit::must(tokens::toggle(d, e, "class", "a", None)))
     assert_eq(tokens::value(d, e, "class"), "")
-    assert(tokens::toggle(d, e, "class", "b", Some(true)).unwrap())
-    assert(tokens::toggle(d, e, "class", "b", Some(true)).unwrap())
+    assert(testkit::must(tokens::toggle(d, e, "class", "b", Some(true))))
+    assert(testkit::must(tokens::toggle(d, e, "class", "b", Some(true))))
     assert_eq(tokens::value(d, e, "class"), "b")
-    assert(!tokens::toggle(d, e, "class", "b", Some(false)).unwrap())
-    assert(!tokens::toggle(d, e, "class", "b", Some(false)).unwrap())
-    assert_eq(helpers::err_of_unit(tokens::toggle(d, e, "class", "", None).map(|_| ())), "SyntaxError")
-    assert_eq(helpers::err_of_unit(tokens::toggle(d, e, "class", "a b", None).map(|_| ())), "InvalidCharacterError")
+    assert(!testkit::must(tokens::toggle(d, e, "class", "b", Some(false))))
+    assert(!testkit::must(tokens::toggle(d, e, "class", "b", Some(false))))
+    assert_eq(testkit::err_of_unit(tokens::toggle(d, e, "class", "", None).map(|_| ())), "SyntaxError")
+    assert_eq(testkit::err_of_unit(tokens::toggle(d, e, "class", "a b", None).map(|_| ())), "InvalidCharacterError")
 }
 
 @test
 fn replace_semantics() {
     let mut d = Document::new()
     let e = mk_el(d)
-    attrs::set_attribute(d, e, "class", "a b c").unwrap()
-    assert(tokens::replace(d, e, "class", "b", "x").unwrap())
+    testkit::must(attrs::set_attribute(d, e, "class", "a b c"))
+    assert(testkit::must(tokens::replace(d, e, "class", "b", "x")))
     assert_eq(tokens::value(d, e, "class"), "a x c")
-    assert(!tokens::replace(d, e, "class", "nope", "y").unwrap())
+    assert(!testkit::must(tokens::replace(d, e, "class", "nope", "y")))
     assert_eq(tokens::value(d, e, "class"), "a x c")
 }
 
@@ -125,11 +125,11 @@ fn replace_semantics() {
 fn replace_with_existing_token_dedupes() {
     let mut d = Document::new()
     let e = mk_el(d)
-    attrs::set_attribute(d, e, "class", "a b c").unwrap()
-    assert(tokens::replace(d, e, "class", "c", "a").unwrap())
+    testkit::must(attrs::set_attribute(d, e, "class", "a b c"))
+    assert(testkit::must(tokens::replace(d, e, "class", "c", "a")))
     assert_eq(tokens::value(d, e, "class"), "a b")
-    attrs::set_attribute(d, e, "class", "a b c").unwrap()
-    assert(tokens::replace(d, e, "class", "a", "c").unwrap())
+    testkit::must(attrs::set_attribute(d, e, "class", "a b c"))
+    assert(testkit::must(tokens::replace(d, e, "class", "a", "c")))
     assert_eq(tokens::value(d, e, "class"), "c b")
 }
 
@@ -137,8 +137,8 @@ fn replace_with_existing_token_dedupes() {
 fn replace_validation_order() {
     let mut d = Document::new()
     let e = mk_el(d)
-    assert_eq(helpers::err_of_unit(tokens::replace(d, e, "class", "", "a b").map(|_| ())), "SyntaxError")
-    assert_eq(helpers::err_of_unit(tokens::replace(d, e, "class", "a b", "x").map(|_| ())), "InvalidCharacterError")
+    assert_eq(testkit::err_of_unit(tokens::replace(d, e, "class", "", "a b").map(|_| ())), "SyntaxError")
+    assert_eq(testkit::err_of_unit(tokens::replace(d, e, "class", "a b", "x").map(|_| ())), "InvalidCharacterError")
 }
 
 @test
@@ -154,6 +154,6 @@ fn value_setter() {
 fn other_attributes_work_too() {
     let mut d = Document::new()
     let e = mk_el(d)
-    tokens::add(d, e, "rel", ["noopener", "noreferrer"]).unwrap()
-    assert_eq(attrs::get_attribute(d, e, "rel").unwrap(), "noopener noreferrer")
+    testkit::must(tokens::add(d, e, "rel", ["noopener", "noreferrer"]))
+    assert_eq(testkit::some(attrs::get_attribute(d, e, "rel")), "noopener noreferrer")
 }

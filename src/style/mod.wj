@@ -1,0 +1,3 @@
+//! Style resolution: selector matching against the DOM, the cascade (origins, layers, specificity, order),
+//! inheritance, custom properties and computed values. Output is one computed style per DOM node, kept in a side
+//! table keyed by node id.

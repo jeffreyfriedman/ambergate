@@ -1,82 +1,82 @@
 // CharacterData, splitText, textContent setter, normalize.
-use helpers
-use dom::document::Document
-use dom::node::*
-use dom::chardata
-use dom::insert
-use dom::traverse
+use crate::dom::testkit
+use crate::dom::document::Document
+use crate::dom::node::*
+use crate::dom::chardata
+use crate::dom::insert
+use crate::dom::traverse
 
 fn mk() -> Document { Document::new() }
 
 @test
 fn substring_and_clamping() {
     let mut d = mk()
-    let doc = helpers::html_doc(d)
-    let t = helpers::txt(d, doc, "hello")
-    assert_eq(chardata::substring_data(d, t, 1, 3).unwrap(), "ell")
-    assert_eq(chardata::substring_data(d, t, 3, 100).unwrap(), "lo")
-    assert_eq(chardata::substring_data(d, t, 5, 1).unwrap(), "")
+    let doc = testkit::html_doc(d)
+    let t = testkit::txt(d, doc, "hello")
+    assert_eq(testkit::must(chardata::substring_data(d, t, 1, 3)), "ell")
+    assert_eq(testkit::must(chardata::substring_data(d, t, 3, 100)), "lo")
+    assert_eq(testkit::must(chardata::substring_data(d, t, 5, 1)), "")
     assert(chardata::substring_data(d, t, 6, 1).is_err())
 }
 
 @test
 fn index_size_error_name() {
     let mut d = mk()
-    let doc = helpers::html_doc(d)
-    let t = helpers::txt(d, doc, "ab")
-    assert_eq(helpers::err_of_unit(chardata::insert_data(d, t, 3, "x")), "IndexSizeError")
-    assert_eq(helpers::err_of_unit(chardata::delete_data(d, t, 3, 1)), "IndexSizeError")
-    assert_eq(helpers::err_of_unit(chardata::replace_data(d, t, 3, 1, "x")), "IndexSizeError")
-    assert_eq(helpers::err_of_unit(chardata::insert_data(d, t, 2, "x")), "ok")
+    let doc = testkit::html_doc(d)
+    let t = testkit::txt(d, doc, "ab")
+    assert_eq(testkit::err_of_unit(chardata::insert_data(d, t, 3, "x")), "IndexSizeError")
+    assert_eq(testkit::err_of_unit(chardata::delete_data(d, t, 3, 1)), "IndexSizeError")
+    assert_eq(testkit::err_of_unit(chardata::replace_data(d, t, 3, 1, "x")), "IndexSizeError")
+    assert_eq(testkit::err_of_unit(chardata::insert_data(d, t, 2, "x")), "ok")
 }
 
 @test
 fn append_insert_delete_replace() {
     let mut d = mk()
-    let doc = helpers::html_doc(d)
-    let t = helpers::txt(d, doc, "abc")
-    chardata::append_data(d, t, "d").unwrap()
-    chardata::insert_data(d, t, 1, "XY").unwrap()
+    let doc = testkit::html_doc(d)
+    let t = testkit::txt(d, doc, "abc")
+    testkit::must(chardata::append_data(d, t, "d"))
+    testkit::must(chardata::insert_data(d, t, 1, "XY"))
     assert_eq(d.data(t), "aXYbcd")
-    chardata::delete_data(d, t, 1, 2).unwrap()
+    testkit::must(chardata::delete_data(d, t, 1, 2))
     assert_eq(d.data(t), "abcd")
-    chardata::replace_data(d, t, 1, 2, "--").unwrap()
+    testkit::must(chardata::replace_data(d, t, 1, 2, "--"))
     assert_eq(d.data(t), "a--d")
-    chardata::set_data(d, t, "new").unwrap()
+    testkit::must(chardata::set_data(d, t, "new"))
     assert_eq(d.data(t), "new")
 }
 
 @test
 fn offsets_are_utf16_units() {
     let mut d = mk()
-    let doc = helpers::html_doc(d)
-    let t = helpers::txt(d, doc, "a\u{1F600}b")
+    let doc = testkit::html_doc(d)
+    let t = testkit::txt(d, doc, "a\u{1F600}b")
     // the emoji is two UTF-16 code units
-    assert_eq(chardata::substring_data(d, t, 3, 1).unwrap(), "b")
-    assert_eq(chardata::substring_data(d, t, 1, 2).unwrap(), "\u{1F600}")
-    chardata::delete_data(d, t, 1, 2).unwrap()
+    assert_eq(testkit::must(chardata::substring_data(d, t, 3, 1)), "b")
+    assert_eq(testkit::must(chardata::substring_data(d, t, 1, 2)), "\u{1F600}")
+    testkit::must(chardata::delete_data(d, t, 1, 2))
     assert_eq(d.data(t), "ab")
-    assert(chardata::substring_data(d, helpers::txt(d, doc, "a\u{1F600}b"), 5, 0).is_err())
+    assert(chardata::substring_data(d, testkit::txt(d, doc, "a\u{1F600}b"), 5, 0).is_err())
 }
 
 @test
 fn chardata_on_wrong_kind() {
     let mut d = mk()
-    let doc = helpers::html_doc(d)
-    let e = helpers::el(d, doc, "p")
-    assert_eq(helpers::err_of_unit(chardata::append_data(d, e, "x")), "InvalidNodeTypeError")
+    let doc = testkit::html_doc(d)
+    let e = testkit::el(d, doc, "p")
+    assert_eq(testkit::err_of_unit(chardata::append_data(d, e, "x")), "InvalidNodeTypeError")
     let c = d.new_comment(doc, "c")
-    assert_eq(helpers::err_of_unit(chardata::append_data(d, c, "x")), "ok")
+    assert_eq(testkit::err_of_unit(chardata::append_data(d, c, "x")), "ok")
     assert_eq(d.data(c), "cx")
 }
 
 @test
 fn character_data_records() {
     let mut d = mk()
-    let doc = helpers::html_doc(d)
-    let t = helpers::txt(d, doc, "abc")
-    chardata::append_data(d, t, "d").unwrap()
-    chardata::set_data(d, t, "z").unwrap()
+    let doc = testkit::html_doc(d)
+    let t = testkit::txt(d, doc, "abc")
+    testkit::must(chardata::append_data(d, t, "d"))
+    testkit::must(chardata::set_data(d, t, "z"))
     let r = d.take_records()
     assert_eq(r.len(), 2)
     assert_eq(r[0].kind, "characterData")
@@ -88,87 +88,87 @@ fn character_data_records() {
 @test
 fn split_text_in_tree() {
     let mut d = mk()
-    let doc = helpers::html_doc(d)
-    let p = helpers::el(d, doc, "p")
-    let t = helpers::add(d, p, helpers::txt(d, doc, "hello"))
-    helpers::add(d, p, helpers::el(d, doc, "b"))
-    let tail = chardata::split_text(d, t, 2).unwrap()
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    let t = testkit::add(d, p, testkit::txt(d, doc, "hello"))
+    testkit::add(d, p, testkit::el(d, doc, "b"))
+    let tail = testkit::must(chardata::split_text(d, t, 2))
     assert_eq(d.data(t), "he")
     assert_eq(d.data(tail), "llo")
-    assert_eq(helpers::kids(d, p), "#he,#llo,b")
-    assert(helpers::consistent(d, p))
+    assert_eq(testkit::kids(d, p), "#he,#llo,b")
+    assert(testkit::consistent(d, p))
 }
 
 @test
 fn split_text_without_parent_and_at_ends() {
     let mut d = mk()
-    let doc = helpers::html_doc(d)
-    let t = helpers::txt(d, doc, "ab")
-    let tail = chardata::split_text(d, t, 2).unwrap()
+    let doc = testkit::html_doc(d)
+    let t = testkit::txt(d, doc, "ab")
+    let tail = testkit::must(chardata::split_text(d, t, 2))
     assert_eq(d.data(tail), "")
     assert(d.parent(tail).is_none())
-    let t2 = helpers::txt(d, doc, "ab")
-    let all = chardata::split_text(d, t2, 0).unwrap()
+    let t2 = testkit::txt(d, doc, "ab")
+    let all = testkit::must(chardata::split_text(d, t2, 0))
     assert_eq(d.data(all), "ab")
     assert_eq(d.data(t2), "")
-    assert_eq(helpers::err_of(chardata::split_text(d, t2, 1)), "IndexSizeError")
-    assert_eq(helpers::err_of(chardata::split_text(d, helpers::el(d, doc, "x"), 0)), "InvalidNodeTypeError")
+    assert_eq(testkit::err_of(chardata::split_text(d, t2, 1)), "IndexSizeError")
+    assert_eq(testkit::err_of(chardata::split_text(d, testkit::el(d, doc, "x"), 0)), "InvalidNodeTypeError")
 }
 
 @test
 fn whole_text_of_a_run() {
     let mut d = mk()
-    let doc = helpers::html_doc(d)
-    let p = helpers::el(d, doc, "p")
-    helpers::add(d, p, helpers::txt(d, doc, "a"))
-    let b = helpers::add(d, p, helpers::txt(d, doc, "b"))
-    helpers::add(d, p, helpers::txt(d, doc, "c"))
-    helpers::add(d, p, helpers::el(d, doc, "x"))
-    helpers::add(d, p, helpers::txt(d, doc, "d"))
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    testkit::add(d, p, testkit::txt(d, doc, "a"))
+    let b = testkit::add(d, p, testkit::txt(d, doc, "b"))
+    testkit::add(d, p, testkit::txt(d, doc, "c"))
+    testkit::add(d, p, testkit::el(d, doc, "x"))
+    testkit::add(d, p, testkit::txt(d, doc, "d"))
     assert_eq(chardata::whole_text(d, b), "abc")
 }
 
 @test
 fn text_content_setter_on_element() {
     let mut d = mk()
-    let doc = helpers::html_doc(d)
-    let p = helpers::el(d, doc, "p")
-    let old = helpers::add(d, p, helpers::el(d, doc, "old"))
-    chardata::set_text_content(d, p, "new").unwrap()
-    assert_eq(helpers::kids(d, p), "#new")
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    let old = testkit::add(d, p, testkit::el(d, doc, "old"))
+    testkit::must(chardata::set_text_content(d, p, "new"))
+    assert_eq(testkit::kids(d, p), "#new")
     assert(d.parent(old).is_none())
-    chardata::set_text_content(d, p, "").unwrap()
+    testkit::must(chardata::set_text_content(d, p, ""))
     assert_eq(d.child_count(p), 0)
-    assert_eq(traverse::text_content(d, p).unwrap(), "")
+    assert_eq(testkit::some(traverse::text_content(d, p)), "")
 }
 
 @test
 fn text_content_setter_on_fragment_chardata_and_noop_kinds() {
     let mut d = mk()
-    let doc = helpers::html_doc(d)
+    let doc = testkit::html_doc(d)
     let f = d.new_fragment(doc)
-    helpers::add(d, f, helpers::el(d, doc, "x"))
-    chardata::set_text_content(d, f, "t").unwrap()
-    assert_eq(helpers::kids(d, f), "#t")
+    testkit::add(d, f, testkit::el(d, doc, "x"))
+    testkit::must(chardata::set_text_content(d, f, "t"))
+    assert_eq(testkit::kids(d, f), "#t")
     let c = d.new_comment(doc, "old")
-    chardata::set_text_content(d, c, "fresh").unwrap()
+    testkit::must(chardata::set_text_content(d, c, "fresh"))
     assert_eq(d.data(c), "fresh")
-    helpers::add(d, doc, helpers::el(d, doc, "html"))
-    chardata::set_text_content(d, doc, "ignored").unwrap()
-    assert_eq(helpers::kids(d, doc), "html")
+    testkit::add(d, doc, testkit::el(d, doc, "html"))
+    testkit::must(chardata::set_text_content(d, doc, "ignored"))
+    assert_eq(testkit::kids(d, doc), "html")
     let dt = d.new_doctype(doc, "html", "", "")
-    chardata::set_text_content(d, dt, "ignored").unwrap()
+    testkit::must(chardata::set_text_content(d, dt, "ignored"))
 }
 
 @test
 fn text_content_setter_records_one_child_list_change() {
     let mut d = mk()
-    let doc = helpers::html_doc(d)
-    let p = helpers::el(d, doc, "p")
-    helpers::add(d, p, helpers::el(d, doc, "a"))
-    helpers::add(d, p, helpers::el(d, doc, "b"))
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    testkit::add(d, p, testkit::el(d, doc, "a"))
+    testkit::add(d, p, testkit::el(d, doc, "b"))
     d.take_records()
-    chardata::set_text_content(d, p, "x").unwrap()
+    testkit::must(chardata::set_text_content(d, p, "x"))
     let r = d.take_records()
     assert_eq(r.len(), 1)
     assert_eq(r[0].removed.len(), 2)
@@ -178,41 +178,41 @@ fn text_content_setter_records_one_child_list_change() {
 @test
 fn normalize_merges_and_drops_empties() {
     let mut d = mk()
-    let doc = helpers::html_doc(d)
-    let p = helpers::el(d, doc, "p")
-    helpers::add(d, p, helpers::txt(d, doc, "a"))
-    helpers::add(d, p, helpers::txt(d, doc, ""))
-    helpers::add(d, p, helpers::txt(d, doc, "b"))
-    let x = helpers::add(d, p, helpers::el(d, doc, "x"))
-    helpers::add(d, x, helpers::txt(d, doc, "c"))
-    helpers::add(d, x, helpers::txt(d, doc, "d"))
-    helpers::add(d, p, helpers::txt(d, doc, ""))
-    helpers::add(d, p, helpers::txt(d, doc, "e"))
-    chardata::normalize(d, p).unwrap()
-    assert_eq(helpers::kids(d, p), "#ab,x,#e")
-    assert_eq(helpers::kids(d, x), "#cd")
-    assert(helpers::consistent(d, p))
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    testkit::add(d, p, testkit::txt(d, doc, "a"))
+    testkit::add(d, p, testkit::txt(d, doc, ""))
+    testkit::add(d, p, testkit::txt(d, doc, "b"))
+    let x = testkit::add(d, p, testkit::el(d, doc, "x"))
+    testkit::add(d, x, testkit::txt(d, doc, "c"))
+    testkit::add(d, x, testkit::txt(d, doc, "d"))
+    testkit::add(d, p, testkit::txt(d, doc, ""))
+    testkit::add(d, p, testkit::txt(d, doc, "e"))
+    testkit::must(chardata::normalize(d, p))
+    assert_eq(testkit::kids(d, p), "#ab,x,#e")
+    assert_eq(testkit::kids(d, x), "#cd")
+    assert(testkit::consistent(d, p))
 }
 
 @test
 fn normalize_leaves_non_adjacent_text_alone() {
     let mut d = mk()
-    let doc = helpers::html_doc(d)
-    let p = helpers::el(d, doc, "p")
-    helpers::add(d, p, helpers::txt(d, doc, "a"))
-    helpers::add(d, p, d.new_comment(doc, "c"))
-    helpers::add(d, p, helpers::txt(d, doc, "b"))
-    chardata::normalize(d, p).unwrap()
-    assert_eq(helpers::kids(d, p), "#a,!c,#b")
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    testkit::add(d, p, testkit::txt(d, doc, "a"))
+    testkit::add(d, p, d.new_comment(doc, "c"))
+    testkit::add(d, p, testkit::txt(d, doc, "b"))
+    testkit::must(chardata::normalize(d, p))
+    assert_eq(testkit::kids(d, p), "#a,!c,#b")
 }
 
 @test
 fn normalize_of_only_empty_text() {
     let mut d = mk()
-    let doc = helpers::html_doc(d)
-    let p = helpers::el(d, doc, "p")
-    helpers::add(d, p, helpers::txt(d, doc, ""))
-    helpers::add(d, p, helpers::txt(d, doc, ""))
-    chardata::normalize(d, p).unwrap()
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    testkit::add(d, p, testkit::txt(d, doc, ""))
+    testkit::add(d, p, testkit::txt(d, doc, ""))
+    testkit::must(chardata::normalize(d, p))
     assert_eq(d.child_count(p), 0)
 }

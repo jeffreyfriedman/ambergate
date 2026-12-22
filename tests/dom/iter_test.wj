@@ -1,22 +1,22 @@
 // NodeIterator and TreeWalker.
-use helpers
-use dom::document::Document
-use dom::node::*
-use dom::insert
-use dom::iter::*
+use crate::dom::testkit
+use crate::dom::document::Document
+use crate::dom::node::*
+use crate::dom::insert
+use crate::dom::iter::*
 
 // doc > a > (b > (c, d), e), f
 fn build(d: Document) -> NodeId {
-    let hdoc = helpers::html_doc(d)
+    let hdoc = testkit::html_doc(d)
     let doc = d.new_fragment(hdoc)
     let doc_ = hdoc
-    let a = helpers::add(d, doc, helpers::el(d, doc_, "a"))
-    let b = helpers::add(d, a, helpers::el(d, doc_, "b"))
-    helpers::add(d, b, helpers::el(d, doc_, "c"))
-    helpers::add(d, b, helpers::txt(d, doc_, "t"))
-    helpers::add(d, b, helpers::el(d, doc_, "d"))
-    helpers::add(d, a, helpers::el(d, doc_, "e"))
-    helpers::add(d, doc, helpers::el(d, doc_, "f"))
+    let a = testkit::add(d, doc, testkit::el(d, doc_, "a"))
+    let b = testkit::add(d, a, testkit::el(d, doc_, "b"))
+    testkit::add(d, b, testkit::el(d, doc_, "c"))
+    testkit::add(d, b, testkit::txt(d, doc_, "t"))
+    testkit::add(d, b, testkit::el(d, doc_, "d"))
+    testkit::add(d, a, testkit::el(d, doc_, "e"))
+    testkit::add(d, doc, testkit::el(d, doc_, "f"))
     doc
 }
 
@@ -32,7 +32,7 @@ fn walk_all(d: Document, it: NodeIterator) -> string {
     let mut out: Vec<string> = []
     let mut n = it.next_node(d)
     while n.is_some() {
-        out.push(helpers::label(d, n))
+        out.push(testkit::label(d, n))
         n = it.next_node(d)
     }
     out.join(",")
@@ -75,7 +75,7 @@ fn iterator_previous_node_walks_back() {
     let mut out: Vec<string> = []
     let mut n = it.previous_node(d)
     while n.is_some() {
-        out.push(helpers::label(d, n))
+        out.push(testkit::label(d, n))
         n = it.previous_node(d)
     }
     assert_eq(out.join(","), "f,e,d,c,b,a")
@@ -115,7 +115,7 @@ fn removing_the_reference_node_moves_the_iterator_back() {
     let dd = it.next_node(d)
     assert_eq(d.local_name(dd), "d")
     let b = d.parent(dd)
-    insert::remove_child(d, d.parent(b), b).unwrap()
+    testkit::must(insert::remove_child(d, d.parent(b), b))
     // the reference moves to the node before the removed subtree: a
     assert_eq(d.local_name(it.reference_node(d)), "a")
     let nxt = it.next_node(d)
@@ -135,7 +135,7 @@ fn removing_when_pointer_before_reference_moves_forward() {
     assert(it.pointer_before_reference(d))
     let a = d.first_child(doc)
     let b = d.first_child(a)
-    insert::remove_child(d, a, b).unwrap()
+    testkit::must(insert::remove_child(d, a, b))
     assert_eq(d.local_name(it.reference_node(d)), "e")
 }
 
@@ -148,7 +148,7 @@ fn released_iterator_ignores_removals() {
     it.next_node(d)
     let b = it.reference_node(d)
     it.release(d)
-    insert::remove_child(d, d.parent(b), b).unwrap()
+    testkit::must(insert::remove_child(d, d.parent(b), b))
     assert(it.reference_node(d).same(b))
 }
 

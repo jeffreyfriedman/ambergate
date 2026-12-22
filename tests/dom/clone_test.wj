@@ -1,31 +1,31 @@
 // cloneNode, isEqualNode, release.
-use helpers
-use dom::document::Document
-use dom::node::*
-use dom::attrs
-use dom::clone
-use dom::insert
+use crate::dom::testkit
+use crate::dom::document::Document
+use crate::dom::node::*
+use crate::dom::attrs
+use crate::dom::clone
+use crate::dom::insert
 
 fn mk() -> Document { Document::new() }
 
 fn tree(d: Document, doc: NodeId) -> NodeId {
-    let p = helpers::el(d, doc, "p")
-    attrs::set_attribute(d, p, "id", "1").unwrap()
-    let b = helpers::add(d, p, helpers::el(d, doc, "b"))
-    helpers::add(d, b, helpers::txt(d, doc, "x"))
-    helpers::add(d, p, d.new_comment(doc, "c"))
+    let p = testkit::el(d, doc, "p")
+    testkit::must(attrs::set_attribute(d, p, "id", "1"))
+    let b = testkit::add(d, p, testkit::el(d, doc, "b"))
+    testkit::add(d, b, testkit::txt(d, doc, "x"))
+    testkit::add(d, p, d.new_comment(doc, "c"))
     p
 }
 
 @test
 fn shallow_clone_copies_node_and_attributes_only() {
     let mut d = mk()
-    let doc = helpers::html_doc(d)
+    let doc = testkit::html_doc(d)
     let p = tree(d, doc)
-    let c = clone::clone_node(d, p, false).unwrap()
+    let c = testkit::must(clone::clone_node(d, p, false))
     assert(!c.same(p))
     assert_eq(d.local_name(c), "p")
-    assert_eq(attrs::get_attribute(d, c, "id").unwrap(), "1")
+    assert_eq(testkit::some(attrs::get_attribute(d, c, "id")), "1")
     assert_eq(d.child_count(c), 0)
     assert(d.parent(c).is_none())
     assert(d.owner_document(c).same(doc))
@@ -34,22 +34,22 @@ fn shallow_clone_copies_node_and_attributes_only() {
 @test
 fn clone_attributes_are_independent() {
     let mut d = mk()
-    let doc = helpers::html_doc(d)
+    let doc = testkit::html_doc(d)
     let p = tree(d, doc)
-    let c = clone::clone_node(d, p, false).unwrap()
-    attrs::set_attribute(d, c, "id", "2").unwrap()
-    assert_eq(attrs::get_attribute(d, p, "id").unwrap(), "1")
+    let c = testkit::must(clone::clone_node(d, p, false))
+    testkit::must(attrs::set_attribute(d, c, "id", "2"))
+    assert_eq(testkit::some(attrs::get_attribute(d, p, "id")), "1")
 }
 
 @test
 fn deep_clone_copies_subtree() {
     let mut d = mk()
-    let doc = helpers::html_doc(d)
+    let doc = testkit::html_doc(d)
     let p = tree(d, doc)
-    let c = clone::clone_node(d, p, true).unwrap()
-    assert_eq(helpers::kids(d, c), "b,!c")
-    assert_eq(helpers::kids(d, d.first_child(c)), "#x")
-    assert(helpers::consistent(d, c))
+    let c = testkit::must(clone::clone_node(d, p, true))
+    assert_eq(testkit::kids(d, c), "b,!c")
+    assert_eq(testkit::kids(d, d.first_child(c)), "#x")
+    assert(testkit::consistent(d, c))
     assert(clone::is_equal_node(d, p, c))
     assert(!d.first_child(c).same(d.first_child(p)))
     d.attrs[c.index][0].value = "z"
@@ -59,9 +59,9 @@ fn deep_clone_copies_subtree() {
 @test
 fn clone_keeps_namespace_and_prefix() {
     let mut d = mk()
-    let doc = helpers::html_doc(d)
+    let doc = testkit::html_doc(d)
     let e = d.new_element(doc, SVG_NS, "s", "rect")
-    let c = clone::clone_node(d, e, false).unwrap()
+    let c = testkit::must(clone::clone_node(d, e, false))
     assert_eq(d.namespace(c), SVG_NS)
     assert_eq(d.prefix(c), "s")
     assert_eq(d.qualified_name(c), "s:rect")
@@ -70,20 +70,20 @@ fn clone_keeps_namespace_and_prefix() {
 @test
 fn clone_other_kinds() {
     let mut d = mk()
-    let doc = helpers::html_doc(d)
-    let t = clone::clone_node(d, helpers::txt(d, doc, "t"), false).unwrap()
+    let doc = testkit::html_doc(d)
+    let t = testkit::must(clone::clone_node(d, testkit::txt(d, doc, "t"), false))
     assert_eq(d.data(t), "t")
-    let pi = clone::clone_node(d, d.new_pi(doc, "tg", "dt"), false).unwrap()
+    let pi = testkit::must(clone::clone_node(d, d.new_pi(doc, "tg", "dt"), false))
     assert_eq(d.local_name(pi), "tg")
     assert_eq(d.data(pi), "dt")
-    let dt = clone::clone_node(d, d.new_doctype(doc, "html", "pub", "sys"), false).unwrap()
+    let dt = testkit::must(clone::clone_node(d, d.new_doctype(doc, "html", "pub", "sys"), false))
     assert_eq(d.local_name(dt), "html")
     assert_eq(d.data(dt), "pub")
     assert_eq(d.extras[dt.index], "sys")
     let f = d.new_fragment(doc)
-    helpers::add(d, f, helpers::el(d, doc, "a"))
-    let fd = clone::clone_node(d, f, true).unwrap()
-    let fs = clone::clone_node(d, f, false).unwrap()
+    testkit::add(d, f, testkit::el(d, doc, "a"))
+    let fd = testkit::must(clone::clone_node(d, f, true))
+    let fs = testkit::must(clone::clone_node(d, f, false))
     assert_eq(d.child_count(fd), 1)
     assert_eq(d.child_count(fs), 0)
 }
@@ -91,14 +91,14 @@ fn clone_other_kinds() {
 @test
 fn clone_document_is_its_own_document() {
     let mut d = mk()
-    let doc = helpers::html_doc(d)
-    helpers::add(d, doc, d.new_doctype(doc, "html", "", ""))
-    let h = helpers::add(d, doc, helpers::el(d, doc, "html"))
-    helpers::add(d, h, helpers::txt(d, doc, "x"))
-    let c = clone::clone_node(d, doc, true).unwrap()
+    let doc = testkit::html_doc(d)
+    testkit::add(d, doc, d.new_doctype(doc, "html", "", ""))
+    let h = testkit::add(d, doc, testkit::el(d, doc, "html"))
+    testkit::add(d, h, testkit::txt(d, doc, "x"))
+    let c = testkit::must(clone::clone_node(d, doc, true))
     assert(d.is_document(c))
     assert(d.is_html_document(c))
-    assert_eq(helpers::kids(d, c), "doctype,html")
+    assert_eq(testkit::kids(d, c), "doctype,html")
     assert(d.owner_document(d.last_child(c)).same(c))
     assert(d.owner_document(d.first_child(d.last_child(c))).same(c))
 }
@@ -106,33 +106,33 @@ fn clone_document_is_its_own_document() {
 @test
 fn template_clone_copies_contents_only_when_deep() {
     let mut d = mk()
-    let doc = helpers::html_doc(d)
-    let t = helpers::el(d, doc, "template")
+    let doc = testkit::html_doc(d)
+    let t = testkit::el(d, doc, "template")
     let content = d.template_contents(t)
     assert(content.is_some())
-    helpers::add(d, content, helpers::el(d, doc, "inner"))
-    let deep = clone::clone_node(d, t, true).unwrap()
-    assert_eq(helpers::kids(d, d.template_contents(deep)), "inner")
+    testkit::add(d, content, testkit::el(d, doc, "inner"))
+    let deep = testkit::must(clone::clone_node(d, t, true))
+    assert_eq(testkit::kids(d, d.template_contents(deep)), "inner")
     assert(!d.template_contents(deep).same(content))
-    let shallow = clone::clone_node(d, t, false).unwrap()
+    let shallow = testkit::must(clone::clone_node(d, t, false))
     assert_eq(d.child_count(d.template_contents(shallow)), 0)
 }
 
 @test
 fn is_equal_node_checks_kind_name_attrs_children() {
     let mut d = mk()
-    let doc = helpers::html_doc(d)
-    let a = helpers::el(d, doc, "a")
-    let b = helpers::el(d, doc, "b")
+    let doc = testkit::html_doc(d)
+    let a = testkit::el(d, doc, "a")
+    let b = testkit::el(d, doc, "b")
     assert(!clone::is_equal_node(d, a, b))
-    let a_twin = helpers::el(d, doc, "a")
+    let a_twin = testkit::el(d, doc, "a")
     assert(clone::is_equal_node(d, a, a_twin))
-    let a2 = helpers::el(d, doc, "a")
-    attrs::set_attribute(d, a2, "x", "1").unwrap()
+    let a2 = testkit::el(d, doc, "a")
+    testkit::must(attrs::set_attribute(d, a2, "x", "1"))
     assert(!clone::is_equal_node(d, a, a2))
-    let tx = helpers::txt(d, doc, "x")
-    let ty = helpers::txt(d, doc, "y")
-    let tx2 = helpers::txt(d, doc, "x")
+    let tx = testkit::txt(d, doc, "x")
+    let ty = testkit::txt(d, doc, "y")
+    let tx2 = testkit::txt(d, doc, "x")
     let cx = d.new_comment(doc, "x")
     assert(!clone::is_equal_node(d, tx, ty))
     assert(clone::is_equal_node(d, tx, tx2))
@@ -142,38 +142,38 @@ fn is_equal_node_checks_kind_name_attrs_children() {
 @test
 fn attribute_order_does_not_affect_equality() {
     let mut d = mk()
-    let doc = helpers::html_doc(d)
-    let a = helpers::el(d, doc, "a")
-    let b = helpers::el(d, doc, "a")
-    attrs::set_attribute(d, a, "x", "1").unwrap()
-    attrs::set_attribute(d, a, "y", "2").unwrap()
-    attrs::set_attribute(d, b, "y", "2").unwrap()
-    attrs::set_attribute(d, b, "x", "1").unwrap()
+    let doc = testkit::html_doc(d)
+    let a = testkit::el(d, doc, "a")
+    let b = testkit::el(d, doc, "a")
+    testkit::must(attrs::set_attribute(d, a, "x", "1"))
+    testkit::must(attrs::set_attribute(d, a, "y", "2"))
+    testkit::must(attrs::set_attribute(d, b, "y", "2"))
+    testkit::must(attrs::set_attribute(d, b, "x", "1"))
     assert(clone::is_equal_node(d, a, b))
 }
 
 @test
 fn release_frees_subtree_and_stales_ids() {
     let mut d = mk()
-    let doc = helpers::html_doc(d)
-    let p = helpers::add(d, doc, helpers::el(d, doc, "p"))
-    let k = helpers::add(d, p, helpers::el(d, doc, "k"))
+    let doc = testkit::html_doc(d)
+    let p = testkit::add(d, doc, testkit::el(d, doc, "p"))
+    let k = testkit::add(d, p, testkit::el(d, doc, "k"))
     let before = d.live_count()
-    clone::release(d, p).unwrap()
+    testkit::must(clone::release(d, p))
     assert_eq(d.live_count(), before - 2)
     assert(!d.is_live(p))
     assert(!d.is_live(k))
     assert_eq(d.child_count(doc), 0)
-    assert_eq(helpers::err_of_unit(clone::release(d, p)), "StaleNodeError")
+    assert_eq(testkit::err_of_unit(clone::release(d, p)), "StaleNodeError")
 }
 
 @test
 fn reused_slot_does_not_resurrect_old_id() {
     let mut d = mk()
-    let doc = helpers::html_doc(d)
-    let a = helpers::el(d, doc, "a")
-    clone::release(d, a).unwrap()
-    let b = helpers::el(d, doc, "b")
+    let doc = testkit::html_doc(d)
+    let a = testkit::el(d, doc, "a")
+    testkit::must(clone::release(d, a))
+    let b = testkit::el(d, doc, "b")
     assert_eq(b.index, a.index)
     assert(!b.same(a))
     assert(!d.is_live(a))
@@ -187,8 +187,8 @@ fn reused_slot_does_not_resurrect_old_id() {
 @test
 fn clone_of_stale_id_fails() {
     let mut d = mk()
-    let doc = helpers::html_doc(d)
-    let a = helpers::el(d, doc, "a")
-    clone::release(d, a).unwrap()
-    assert_eq(helpers::err_of(clone::clone_node(d, a, true)), "StaleNodeError")
+    let doc = testkit::html_doc(d)
+    let a = testkit::el(d, doc, "a")
+    testkit::must(clone::release(d, a))
+    assert_eq(testkit::err_of(clone::clone_node(d, a, true)), "StaleNodeError")
 }

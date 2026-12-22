@@ -45,20 +45,20 @@ pub fn index_of_plain(doc: Document, el: NodeId, local: string) -> int {
 // Element.getAttribute (None when absent or `el` is not an element).
 pub fn get_attribute(doc: Document, el: NodeId, qname: string) -> Option<string> {
     if !doc.is_element(el) { return None }
-    let k = index_of_qname(doc, el, fold(doc, el, qname))
+    let mut k = index_of_qname(doc, el, fold(doc, el, qname))
     if k < 0 { None } else { Some(doc.attrs[el.index][k].value) }
 }
 
 // Element.getAttributeNS.
 pub fn get_attribute_ns(doc: Document, el: NodeId, ns: string, local: string) -> Option<string> {
     if !doc.is_element(el) { return None }
-    let k = index_of_ns(doc, el, ns, local)
+    let mut k = index_of_ns(doc, el, ns, local)
     if k < 0 { None } else { Some(doc.attrs[el.index][k].value) }
 }
 
 // The value of the null-namespace attribute `local` (exact name, no case folding), or `fallback`.
 pub fn attribute_value_or(doc: Document, el: NodeId, local: string, fallback: string) -> string {
-    let k = index_of_plain(doc, el, local)
+    let mut k = index_of_plain(doc, el, local)
     if k < 0 { fallback } else { doc.attrs[el.index][k].value }
 }
 
@@ -109,7 +109,7 @@ pub fn set_attribute(doc: Document, el: NodeId, qname: string, value: string) ->
     need_element(doc, el)?
     if !names::is_name(qname) { return Err(DomError::InvalidCharacter) }
     let name = fold(doc, el, qname)
-    let k = index_of_qname(doc, el, name)
+    let mut k = index_of_qname(doc, el, name)
     if k < 0 {
         append_attr(doc, el, Attr { ns: "", prefix: "", local: name, value: value })
     } else {
@@ -122,7 +122,7 @@ pub fn set_attribute(doc: Document, el: NodeId, qname: string, value: string) ->
 pub fn set_attribute_ns(doc: Document, el: NodeId, ns: string, qname: string, value: string) -> Result<(), DomError> {
     need_element(doc, el)?
     let q = names::validate_and_extract(ns, qname)?
-    let k = index_of_ns(doc, el, q.ns, q.local)
+    let mut k = index_of_ns(doc, el, q.ns, q.local)
     if k < 0 {
         append_attr(doc, el, Attr { ns: q.ns, prefix: q.prefix, local: q.local, value: value })
     } else {
@@ -134,14 +134,14 @@ pub fn set_attribute_ns(doc: Document, el: NodeId, ns: string, qname: string, va
 // "Set an attribute value" for a null-namespace attribute with exactly this local name
 // (used by DOMTokenList and by internal callers; no name validation).
 pub fn set_plain_attribute(doc: Document, el: NodeId, local: string, value: string) {
-    let k = index_of_plain(doc, el, local)
+    let mut k = index_of_plain(doc, el, local)
     if k < 0 { append_attr(doc, el, Attr::new(local, value)) } else { change_value(doc, el, k, value) }
 }
 
 // Element.removeAttribute: true when something was removed.
 pub fn remove_attribute(doc: Document, el: NodeId, qname: string) -> bool {
     if !doc.is_element(el) { return false }
-    let k = index_of_qname(doc, el, fold(doc, el, qname))
+    let mut k = index_of_qname(doc, el, fold(doc, el, qname))
     if k < 0 { return false }
     remove_at(doc, el, k)
     true
@@ -149,7 +149,7 @@ pub fn remove_attribute(doc: Document, el: NodeId, qname: string) -> bool {
 
 pub fn remove_attribute_ns(doc: Document, el: NodeId, ns: string, local: string) -> bool {
     if !doc.is_element(el) { return false }
-    let k = index_of_ns(doc, el, ns, local)
+    let mut k = index_of_ns(doc, el, ns, local)
     if k < 0 { return false }
     remove_at(doc, el, k)
     true
@@ -160,7 +160,7 @@ pub fn toggle_attribute(doc: Document, el: NodeId, qname: string, force: Option<
     need_element(doc, el)?
     if !names::is_name(qname) { return Err(DomError::InvalidCharacter) }
     let name = fold(doc, el, qname)
-    let k = index_of_qname(doc, el, name)
+    let mut k = index_of_qname(doc, el, name)
     let force_on = match force { Some(b) => b, None => !(k >= 0) }
     let forced = match force { Some(_) => true, None => false }
     if k < 0 {

@@ -1,0 +1,2 @@
+//! CSS parsing per CSS Syntax Level 3: the tokenizer, rules, declarations, at-rules, selectors (Selectors Level 4) and
+//! property value grammars. Produces stylesheet values; deciding which rule wins belongs to `style`.

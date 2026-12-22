@@ -54,7 +54,7 @@ impl Document {
     pub fn alloc(self, kind: int, owner: int) -> int {
         let mut i = -1
         if self.free.len() > 0 {
-            i = self.free.pop().unwrap()
+            i = self.free.pop().unwrap_or(0)
             self.kinds[i] = kind
             self.alive[i] = true
             self.parents[i] = -1

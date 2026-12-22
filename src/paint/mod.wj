@@ -1,0 +1,3 @@
+//! Painting: turns the fragment tree into a display list (backgrounds, borders, text runs, images) in paint order,
+//! then rasterizes and composites it through windjammer-ui paint backends onto a RenderSurface. Also derives the
+//! accessibility tree from the same fragments.

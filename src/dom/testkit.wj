@@ -1,7 +1,7 @@
-// Shared test helpers for the dom tests.
-use dom::document::Document
-use dom::node::*
-use dom::insert
+// Fixture builders and link-invariant checks shared by the DOM tests (tests/dom). Not used by the engine.
+use crate::dom::document::Document
+use crate::dom::node::*
+use crate::dom::insert
 
 pub fn html_doc(d: Document) -> NodeId { d.new_document(true) }
 
@@ -11,7 +11,7 @@ pub fn txt(d: Document, doc: NodeId, s: string) -> NodeId { d.new_text(doc, s) }
 
 // Appends and unwraps; for building fixtures.
 pub fn add(d: Document, parent: NodeId, child: NodeId) -> NodeId {
-    insert::append_child(d, parent, child).unwrap()
+    must(insert::append_child(d, parent, child))
 }
 
 pub fn label(d: Document, n: NodeId) -> string {
@@ -62,4 +62,19 @@ pub fn consistent(d: Document, root: NodeId) -> bool {
     }
     if kids_v.len() == 0 { return d.first_child(root).is_none() && d.last_child(root).is_none() }
     d.first_child(root).same(kids_v[0]) && d.last_child(root).same(prev) && d.next_sibling(prev).is_none()
+}
+
+// Test-only unwrap helpers: a failed expectation stops the test with a message.
+pub fn must<T, E>(r: Result<T, E>) -> T {
+    match r {
+        Ok(v) => v,
+        Err(_) => panic("must: unexpected Err"),
+    }
+}
+
+pub fn some<T>(o: Option<T>) -> T {
+    match o {
+        Some(v) => v,
+        None => panic("some: unexpected None"),
+    }
 }

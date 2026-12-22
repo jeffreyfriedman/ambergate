@@ -17,3 +17,4 @@ pub mod clone
 pub mod iter
 pub mod serialize
 pub mod html_ops
+pub mod testkit
