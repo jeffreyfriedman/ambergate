@@ -84,7 +84,7 @@ run_mutant src/fuzz/oracle_tree.wj 'if (f < 0) != (l < 0) {' 'if false {' fuzz-o
 run_mutant src/fuzz/oracle_html.wj 'else if cp == 60 && !attribute { out += "&lt;" }' 'else if cp == 60 && !attribute { out += "<" }' fuzz-serializer-skips-text-escape tests/fuzz
 run_mutant src/fuzz/oracle_html.wj 'else if cp == 34 && attribute { out += "&quot;" }' 'else if cp == 34 && attribute { out += "\"" }' fuzz-serializer-skips-attribute-quote tests/fuzz
 run_mutant src/fuzz/oracle_text.wj 'if open_ch != "" { return' 'if false { return' fuzz-oracle-accepts-open-fence tests/fuzz
-run_mutant src/fuzz/oracle_text.wj 'Err(e) => out.push(violation("outline-json"' 'Err(e) => out.push(violation("outline-json-ignored"' fuzz-oracle-renames-json-kind tests/fuzz
+run_mutant src/fuzz/oracle_text.wj 'violation("outline-json", ' 'violation("outline-json-ignored", ' fuzz-oracle-renames-json-kind tests/fuzz
 run_mutant src/fuzz/minimize.wj 'checks += 1
             if still(from_cps(candidate)) {
                 cps = candidate
