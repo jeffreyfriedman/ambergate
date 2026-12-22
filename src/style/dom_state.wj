@@ -1,0 +1,239 @@
+// Pseudo-classes decided by the DOM alone: link, form and editing state read from attributes and tree position.
+use crate::css::chars::ascii_lower
+use crate::dom::attrs
+use crate::dom::document::Document
+use crate::dom::node::*
+use crate::dom::traverse
+
+fn is_html(doc: Document, el: NodeId) -> bool { doc.namespace(el) == HTML_NS }
+
+fn plain(doc: Document, el: NodeId, name: string) -> Option<string> { attrs::get_attribute_ns(doc, el, "", name) }
+
+fn has(doc: Document, el: NodeId, name: string) -> bool { attrs::has_attribute_ns(doc, el, "", name) }
+
+fn lname(doc: Document, el: NodeId) -> string { if is_html(doc, el) { doc.local_name(el) } else { "" } }
+
+fn lower_attr(doc: Document, el: NodeId, name: string) -> string {
+    match plain(doc, el, name) {
+        Some(v) => ascii_lower(v),
+        None => "",
+    }
+}
+
+pub fn is_link(doc: Document, el: NodeId) -> bool {
+    let n = lname(doc, el)
+    (n == "a" || n == "area") && has(doc, el, "href")
+}
+
+pub fn is_checked(doc: Document, el: NodeId) -> bool {
+    let n = lname(doc, el)
+    if n == "input" {
+        let t = lower_attr(doc, el, "type")
+        return (t == "checkbox" || t == "radio") && has(doc, el, "checked")
+    }
+    n == "option" && has(doc, el, "selected")
+}
+
+fn is_form_control(n: string) -> bool {
+    n == "button" || n == "input" || n == "select" || n == "textarea" || n == "optgroup" || n == "option" || n == "fieldset"
+}
+
+// First legend child of a fieldset: its descendants are not disabled by that fieldset.
+fn first_legend(doc: Document, fieldset: NodeId) -> NodeId {
+    for c in doc.children(fieldset) {
+        if doc.is_html_element(c, "legend") { return c }
+    }
+    NodeId::none()
+}
+
+pub fn is_disabled(doc: Document, el: NodeId) -> bool {
+    let n = lname(doc, el)
+    if !is_form_control(n) { return false }
+    if n != "option" && has(doc, el, "disabled") { return true }
+    if n == "option" {
+        if has(doc, el, "disabled") { return true }
+        let p = doc.parent(el)
+        return doc.is_html_element(p, "optgroup") && has(doc, p, "disabled")
+    }
+    if n == "optgroup" || n == "fieldset" {
+        if n == "optgroup" { return false }
+    }
+    // Disabled by an ancestor fieldset, unless inside its first legend.
+    let mut child = el
+    let mut p = doc.parent(el)
+    while doc.is_element(p) {
+        if doc.is_html_element(p, "fieldset") && has(doc, p, "disabled") {
+            let lg = first_legend(doc, p)
+            if !(lg.is_some() && lg.same(child)) { return true }
+        }
+        child = p
+        p = doc.parent(p)
+    }
+    false
+}
+
+pub fn is_enabled(doc: Document, el: NodeId) -> bool {
+    is_form_control(lname(doc, el)) && !is_disabled(doc, el)
+}
+
+fn is_input_like(n: string) -> bool { n == "input" || n == "select" || n == "textarea" }
+
+pub fn is_required(doc: Document, el: NodeId) -> bool { is_input_like(lname(doc, el)) && has(doc, el, "required") }
+
+pub fn is_optional(doc: Document, el: NodeId) -> bool { is_input_like(lname(doc, el)) && !has(doc, el, "required") }
+
+fn is_text_input(doc: Document, el: NodeId) -> bool {
+    let t = lower_attr(doc, el, "type")
+    !(t == "hidden" || t == "checkbox" || t == "radio" || t == "button" || t == "submit" || t == "reset"
+        || t == "image" || t == "file" || t == "range" || t == "color")
+}
+
+pub fn is_read_write(doc: Document, el: NodeId) -> bool {
+    let n = lname(doc, el)
+    if n == "textarea" || (n == "input" && is_text_input(doc, el)) {
+        return !has(doc, el, "readonly") && !is_disabled(doc, el)
+    }
+    if is_html(doc, el) {
+        match plain(doc, el, "contenteditable") {
+            Some(v) => { let l = ascii_lower(v); return l == "" || l == "true" || l == "plaintext-only" },
+            None => {},
+        }
+    }
+    false
+}
+
+pub fn is_read_only(doc: Document, el: NodeId) -> bool { is_html(doc, el) && !is_read_write(doc, el) }
+
+pub fn is_placeholder_shown(doc: Document, el: NodeId) -> bool {
+    let n = lname(doc, el)
+    if !(n == "input" || n == "textarea") { return false }
+    match plain(doc, el, "placeholder") {
+        Some(p) => {
+            if p.len() == 0 { return false }
+            if n == "input" && !is_text_input(doc, el) { return false }
+            match plain(doc, el, "value") {
+                Some(v) => v.len() == 0,
+                None => true,
+            }
+        },
+        None => false,
+    }
+}
+
+pub fn is_open(doc: Document, el: NodeId) -> bool {
+    let n = lname(doc, el)
+    (n == "details" || n == "dialog") && has(doc, el, "open")
+}
+
+pub fn is_closed(doc: Document, el: NodeId) -> bool {
+    let n = lname(doc, el)
+    (n == "details" || n == "dialog") && !has(doc, el, "open")
+}
+
+pub fn is_root(doc: Document, el: NodeId) -> bool { doc.is_document(doc.parent(el)) }
+
+// No element children and no text with data; comments and processing instructions do not count.
+pub fn is_empty(doc: Document, el: NodeId) -> bool {
+    for c in doc.children(el) {
+        if doc.is_element(c) { return false }
+        if doc.is_text(c) && doc.data(c).len() > 0 { return false }
+    }
+    true
+}
+
+// The language of an element: the nearest `lang` attribute on it or an ancestor (`xml:lang` outside HTML), or "".
+fn language_of(doc: Document, el: NodeId) -> string {
+    let mut cur = el
+    while doc.is_element(cur) {
+        if is_html(doc, cur) {
+            match plain(doc, cur, "lang") { Some(v) => { return v }, None => {} }
+        } else {
+            match attrs::get_attribute_ns(doc, cur, XML_NS, "lang") { Some(v) => { return v }, None => {} }
+        }
+        cur = doc.parent(cur)
+    }
+    ""
+}
+
+fn split_dash(s: string) -> Vec<string> {
+    let mut out: Vec<string> = []
+    let mut cur = ""
+    for ch in s.chars() {
+        if ch as int == 45 {
+            out.push(cur)
+            cur = ""
+        } else {
+            cur.push(ch)
+        }
+    }
+    out.push(cur)
+    out
+}
+
+// RFC 4647 extended filtering of one language range against one language tag (both compared ASCII case-insensitively).
+pub fn lang_range_matches(range: string, tag: string) -> bool {
+    if tag.len() == 0 { return false }
+    let r = split_dash(ascii_lower(range))
+    let t = split_dash(ascii_lower(tag))
+    if r[0] != "*" && r[0] != t[0] { return false }
+    let mut ri = 1
+    let mut ti = 1
+    while ri < r.len() as int {
+        if r[ri] == "*" {
+            ri += 1
+        } else if r[ri].len() == 0 {
+            return false
+        } else if ti >= t.len() as int {
+            return false
+        } else if r[ri] == t[ti] {
+            ri += 1
+            ti += 1
+        } else if t[ti].len() == 1 {
+            return false
+        } else {
+            ti += 1
+        }
+    }
+    true
+}
+
+pub fn matches_lang(doc: Document, el: NodeId, ranges: Vec<string>) -> bool {
+    let tag = language_of(doc, el)
+    for r in ranges {
+        if r.len() == 0 {
+            if tag.len() == 0 { return true }
+        } else if lang_range_matches(r, tag) {
+            return true
+        }
+    }
+    false
+}
+
+// :dir(): the nearest `dir` attribute of ltr or rtl on the element or an ancestor; ltr when none.
+pub fn matches_dir(doc: Document, el: NodeId, want: string) -> bool {
+    let mut cur = el
+    while doc.is_element(cur) {
+        if is_html(doc, cur) {
+            let d = lower_attr(doc, cur, "dir")
+            if d == "ltr" || d == "rtl" { return d == want }
+        }
+        cur = doc.parent(cur)
+    }
+    want == "ltr"
+}
+
+// :heading(levels): an h1..h6 element whose level is listed.
+pub fn matches_heading(doc: Document, el: NodeId, args: string) -> bool {
+    let n = lname(doc, el)
+    if n.len() != 2 || !n.starts_with("h") { return false }
+    let level = n.substring(1, 2)
+    for part in args.split(",") {
+        if part.trim() == level { return true }
+    }
+    false
+}
+
+// Elements whose name has no hyphen are never custom elements, so they are always defined.
+pub fn is_defined(doc: Document, el: NodeId) -> bool {
+    !(is_html(doc, el) && doc.local_name(el).contains("-"))
+}

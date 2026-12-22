@@ -1,0 +1,19 @@
+// Prints the WPT selectors.js conformance report (failures included).
+//   wj run --interpret tests/style/sel_report.wj
+use crate::style::sel_conformance as runner
+
+fn main() {
+    let mut cases = 0
+    let mut passed = 0
+    for g in runner::run() {
+        println(runner::report_line(g))
+        let mut shown = 0
+        for line in g.failures {
+            if shown < 60 { println("  FAIL ${line}") }
+            shown += 1
+        }
+        cases += g.cases
+        passed += g.passed
+    }
+    println("TOTAL ${passed}/${cases}")
+}

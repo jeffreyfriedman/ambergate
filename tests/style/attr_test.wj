@@ -1,0 +1,68 @@
+// Attribute selectors: every operator, the i and s flags, HTML case rules, namespaces and quirks-mode class matching.
+use crate::style::testkit::qa
+
+fn page() -> string {
+    "<!DOCTYPE html><div id=a lang=en-US data-x=Foo class=A></div><div id=b data-x='foo bar' type=Text></div><div id=c data-x=foo-bar></div><div id=d data-x=''></div>"
+}
+
+@test
+fn presence_and_equality() {
+    assert_eq(qa(page(), "[data-x]"), "a,b,c,d")
+    assert_eq(qa(page(), "[data-x=Foo]"), "a")
+    assert_eq(qa(page(), "[data-x='foo bar']"), "b")
+    assert_eq(qa(page(), "[data-x='']"), "d")
+}
+
+@test
+fn value_operators() {
+    assert_eq(qa(page(), "[data-x~=foo]"), "b")
+    assert_eq(qa(page(), "[data-x~='']"), "")
+    assert_eq(qa(page(), "[data-x~='foo bar']"), "")
+    assert_eq(qa(page(), "[data-x|=foo]"), "c")
+    assert_eq(qa(page(), "[data-x^=foo]"), "b,c")
+    assert_eq(qa(page(), "[data-x$=bar]"), "b,c")
+    assert_eq(qa(page(), "[data-x*=o-b]"), "c")
+    assert_eq(qa(page(), "[data-x^='']"), "")
+    assert_eq(qa(page(), "[data-x$='']"), "")
+    assert_eq(qa(page(), "[data-x*='']"), "")
+}
+
+@test
+fn flags_override_the_default_case_rule() {
+    assert_eq(qa(page(), "[data-x=foo i]"), "a")
+    assert_eq(qa(page(), "[data-x=FOO i]"), "a")
+    assert_eq(qa(page(), "[data-x=foo s]"), "")
+    assert_eq(qa(page(), "[data-x=Foo s]"), "a")
+}
+
+@test
+fn html_attributes_with_case_insensitive_values() {
+    assert_eq(qa(page(), "[type=text]"), "b")
+    assert_eq(qa(page(), "[type=text s]"), "")
+    assert_eq(qa(page(), "[type=Text s]"), "b")
+    assert_eq(qa(page(), "[lang=EN-us]"), "a")
+}
+
+@test
+fn attribute_names_ignore_case_in_html() {
+    assert_eq(qa(page(), "[DATA-X=Foo]"), "a")
+    assert_eq(qa(page(), "[ID=b]"), "b")
+}
+
+@test
+fn class_and_id_case_depends_on_quirks_mode() {
+    assert_eq(qa("<!DOCTYPE html><p id=Z class=A></p>", ".a"), "")
+    assert_eq(qa("<!DOCTYPE html><p id=Z class=A></p>", ".A"), "Z")
+    assert_eq(qa("<p id=Z class=A></p>", ".a"), "Z")
+    assert_eq(qa("<p id=Z class=A></p>", "#z"), "Z")
+    assert_eq(qa("<!DOCTYPE html><p id=Z class=A></p>", "#z"), "")
+}
+
+@test
+fn namespaced_attributes() {
+    let h = "<!DOCTYPE html><svg id=s xlink:href=u></svg>"
+    // A null-namespace selector does not see the namespaced attribute; *| does.
+    assert_eq(qa(h, "[xlink|href]"), "SyntaxError")
+    assert_eq(qa(h, "[*|href]"), "s")
+    assert_eq(qa(h, "[href]"), "")
+}

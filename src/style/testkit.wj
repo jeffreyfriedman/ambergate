@@ -1,0 +1,46 @@
+// Fixture helpers shared by the selector tests (tests/style): parse HTML, query, print matches by id. Not used by the engine.
+use crate::dom::attrs
+use crate::dom::document::Document
+use crate::dom::node::*
+use crate::dom::tree
+use crate::html::parse
+use crate::style::query
+
+pub fn label(doc: Document, n: NodeId) -> string {
+    match attrs::get_attribute_ns(doc, n, "", "id") {
+        Some(v) => v,
+        None => doc.local_name(n),
+    }
+}
+
+pub fn labels(doc: Document, v: Vec<NodeId>) -> string {
+    let mut parts: Vec<string> = []
+    for n in v { parts.push(label(doc, n)) }
+    parts.join(",")
+}
+
+// Matches of `sel` under the document of `html`, by id; "SyntaxError" for an invalid selector.
+pub fn qa(html: string, sel: string) -> string {
+    let r = parse::parse_document(html)
+    match query::query_selector_all(r.dom, r.root, sel) {
+        Ok(v) => labels(r.dom, v),
+        Err(e) => e.name(),
+    }
+}
+
+// A document holding a chain of `depth` nested divs under one html root; returns the document node and the deepest
+// div. Links the nodes directly: the validity checks of append_child walk the ancestors, which is quadratic here.
+pub fn deep_chain(d: Document, depth: int) -> Vec<NodeId> {
+    let doc = d.new_document(true)
+    let root = d.new_element(doc, HTML_NS, "", "html")
+    tree::link_before(d, doc.index, root.index, -1)
+    let mut parent = root
+    let mut i = 0
+    while i < depth {
+        let n = d.new_element(doc, HTML_NS, "", "div")
+        tree::link_before(d, parent.index, n.index, -1)
+        parent = n
+        i += 1
+    }
+    [doc, root, parent]
+}

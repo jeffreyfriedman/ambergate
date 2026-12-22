@@ -38,7 +38,7 @@ fn serialize_name(s: string, start_rules: bool) -> string {
 
 pub fn serialize_ident(s: string) -> string { serialize_name(s, true) }
 
-fn serialize_string(s: string) -> string {
+pub fn serialize_string(s: string) -> string {
     let mut out = "\""
     for ch in s.chars() {
         let c = ch as int

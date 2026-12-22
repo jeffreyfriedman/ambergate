@@ -1,0 +1,72 @@
+// Selector parser unit tests: validity, canonical serialization and specificity.
+use crate::css::sel_parse::parse_selector_list
+use crate::css::sel_serialize::serialize_list
+use crate::css::sel_specificity::of_list
+
+fn ser(text: string) -> string {
+    match parse_selector_list(text) {
+        Some(l) => serialize_list(l),
+        None => "INVALID",
+    }
+}
+
+fn spec(text: string) -> string {
+    match parse_selector_list(text) {
+        Some(l) => {
+            let s = of_list(l)
+            "${s.a},${s.b},${s.c}"
+        },
+        None => "INVALID",
+    }
+}
+
+@test
+fn simple_selectors_round_trip() {
+    assert_eq(ser("div.a#b[c=d]"), "div.a#b[c=\"d\"]")
+    assert_eq(ser("*"), "*")
+    assert_eq(ser("*.x"), ".x")
+    assert_eq(ser("a>b+c~d e"), "a > b + c ~ d e")
+    assert_eq(ser("a , b"), "a, b")
+}
+
+@test
+fn attribute_operators_and_flags() {
+    assert_eq(ser("[a~=b i]"), "[a~=\"b\" i]")
+    assert_eq(ser("[a|=b s]"), "[a|=\"b\" s]")
+    assert_eq(ser("[a^='x']"), "[a^=\"x\"]")
+    assert_eq(ser("[a$=x][a*=y]"), "[a$=\"x\"][a*=\"y\"]")
+    assert_eq(ser("[a=b j]"), "INVALID")
+}
+
+@test
+fn invalid_selectors() {
+    assert_eq(ser(""), "INVALID")
+    assert_eq(ser("a >"), "INVALID")
+    assert_eq(ser("> a"), "INVALID")
+    assert_eq(ser("a,,b"), "INVALID")
+    assert_eq(ser(":unknown"), "INVALID")
+    assert_eq(ser("::before > a"), "INVALID")
+    assert_eq(ser("ns|a"), "INVALID")
+}
+
+@test
+fn functional_pseudos() {
+    assert_eq(ser(":not(a, b)"), ":not(a, b)")
+    assert_eq(ser(":is()"), ":is()")
+    assert_eq(ser(":not()"), "INVALID")
+    assert_eq(ser(":has(> a)"), ":has(> a)")
+    assert_eq(ser(":has(:has(a))"), "INVALID")
+    assert_eq(ser(":nth-child(2n+1 of .a)"), ":nth-child(2n+1 of .a)")
+    assert_eq(ser(":nth-child(n)"), ":nth-child(n)")
+}
+
+@test
+fn specificity_rules() {
+    assert_eq(spec("div"), "0,0,1")
+    assert_eq(spec("#a .b c"), "1,1,1")
+    assert_eq(spec(":where(#a)"), "0,0,0")
+    assert_eq(spec(":is(#a, .b)"), "1,0,0")
+    assert_eq(spec(":not(.a, b)"), "0,1,0")
+    assert_eq(spec("a::before"), "0,0,2")
+    assert_eq(spec(":nth-child(2 of .a, #b)"), "1,1,0")
+}

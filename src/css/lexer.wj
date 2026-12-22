@@ -46,6 +46,37 @@ pub fn tokenize_code_points(cps: Vec<int>) -> Vec<Token> {
     l.out
 }
 
+// The tokens of `text` with the preprocessed code points and each token's [start, end) span in them.
+pub struct Spanned {
+    pub cps: Vec<int>,
+    pub toks: Vec<Token>,
+    pub starts: Vec<int>,
+    pub ends: Vec<int>,
+}
+
+pub fn tokenize_spanned(text: string) -> Spanned {
+    let mut raw: Vec<int> = []
+    for ch in text.chars() { raw.push(ch as int) }
+    let cps = input::preprocess_code_points(raw)
+    let mut l = Lexer::new(cps)
+    let mut starts: Vec<int> = []
+    let mut ends: Vec<int> = []
+    loop {
+        consume_comments(l)
+        if l.peek(0) < 0 { break }
+        let before = l.out.len() as int
+        let start = l.pos
+        consume_token(l)
+        let mut k = before
+        while k < l.out.len() as int {
+            starts.push(start)
+            ends.push(l.pos)
+            k += 1
+        }
+    }
+    Spanned { cps: l.cps, toks: l.out, starts: starts, ends: ends }
+}
+
 pub fn tokenize(text: string) -> Vec<Token> {
     let mut cps: Vec<int> = []
     for ch in text.chars() { cps.push(ch as int) }
