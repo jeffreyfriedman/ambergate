@@ -7,7 +7,7 @@ change.
 | Module | Owns | Status | Tests |
 |---|---|---|---|
 | `src/lib.wj` | the library root: declares the modules | in place | |
-| `src/main.wj` | the `amberlit` program: hands its arguments to `shell::run_cli` | in place | `tests/shell/` |
+| `src/main.wj` | the `ambergate` program: hands its arguments to `shell::run_cli` | in place | `tests/shell/` |
 | `src/ports/` | the interfaces to the world and to swappable engines (Fetcher, Storage, JsEngine, FontSource, RenderSurface, Clock, Entropy, Trace), capability grants, and the in-memory adapters | in place | `tests/ports/` |
 | `src/url/` | WHATWG URL parsing and serialization, hosts, origins, percent-encoding | under way | `tests/url/` |
 | `src/html/` | encoding sniffing, the HTML tokenizer and the tree builder | tokenizer and tree builder in; encoding sniffing under way | `tests/html/` |

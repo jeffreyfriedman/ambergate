@@ -1,4 +1,4 @@
-//! The `amberlit` program: a thin front end over the engine library.
+//! The `ambergate` program: a thin front end over the engine library.
 
 use std::env
 use std::process
