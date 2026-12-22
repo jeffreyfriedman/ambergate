@@ -83,6 +83,8 @@ jobs:
       - run: chmod +x wj-bin/wj && echo "$PWD/wj-bin" >> "$GITHUB_PATH"
       - name: wj check
         run: wj check .
+      - name: Conformance data at the pins
+        run: tools/fetch-conformance.sh wpt
       - name: wj test --interpret
         run: wj test --interpret -j 2
       - name: CLI smoke

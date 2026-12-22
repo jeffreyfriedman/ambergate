@@ -1,0 +1,167 @@
+// Domain to ASCII (WHATWG URL Standard "domain to ASCII", beStrict = false), a subset of UTS #46.
+//
+// Implemented: ASCII fast path, ASCII case folding, full-width ASCII and ideographic full stops,
+// the common ignorable code points, per-character Unicode lowercasing, Punycode round trips for
+// "xn--" labels, and the "xn--" label validity checks that do not need tables.
+// Listed gap (docs/URL_GAPS.md): the UTS #46 mapping/validity tables and NFC normalization.
+use crate::url::codepoints::to_cps
+use crate::url::codepoints::from_cps
+use crate::url::codepoints::cp_str
+use crate::url::codepoints::ascii_lower
+use crate::url::punycode
+
+fn is_ignored(c: int) -> bool {
+    c == 173 || c == 847 || c == 6155 || c == 6156 || c == 6157 || c == 8203 || c == 8288 || c == 65279 || (c >= 65024 && c <= 65039)
+}
+
+fn is_disallowed(c: int) -> bool {
+    // A table-free subset of UTS #46 "disallowed": noncharacters, replacement character,
+    // unicode-space/format controls, and lone surrogates.
+    c == 65533 || (c >= 128 && c <= 159) || (c >= 8192 && c <= 8202) || c == 8239 || c == 8287 || c == 12288
+        || (c >= 8234 && c <= 8238) || (c >= 8294 && c <= 8297) || (c >= 55296 && c <= 57343)
+        || (c >= 64976 && c <= 65007) || (c % 65536 >= 65534) || c == 8206 || c == 8207
+}
+
+/// Map one code point per (a subset of) UTS #46 with Transitional_Processing = false.
+fn map_cp(c: int, out: Vec<int>) {
+    if c < 128 {
+        out.push(ascii_lower(c))
+        return
+    }
+    if is_ignored(c) {
+        return
+    }
+    if c == 12290 || c == 65294 || c == 65377 {
+        out.push(46)
+        return
+    }
+    if c >= 65281 && c <= 65374 {
+        out.push(ascii_lower(c - 65248))
+        return
+    }
+    if c >= 119808 && c <= 120483 {
+        // Mathematical alphanumeric letters fold to plain ASCII letters (NFKC subset).
+        let idx = (c - 119808) % 52
+        if idx < 26 {
+            out.push(97 + idx)
+        } else {
+            out.push(97 + idx - 26)
+        }
+        return
+    }
+    if c >= 120782 && c <= 120831 {
+        out.push(48 + (c - 120782) % 10)
+        return
+    }
+    let lowered = cp_str(c).to_lowercase()
+    for l in lowered.chars() {
+        out.push(l as int)
+    }
+}
+
+fn is_ascii_label(label: Vec<int>) -> bool {
+    for c in label {
+        if c >= 128 {
+            return false
+        }
+    }
+    true
+}
+
+fn starts_xn(label: Vec<int>) -> bool {
+    label.len() >= 4 && label[0] == 120 && label[1] == 110 && label[2] == 45 && label[3] == 45
+}
+
+fn process_label(label: Vec<int>) -> Result<Vec<int>, string> {
+    if starts_xn(label) {
+        let rest: Vec<int> = label.skip(4).collect()
+        match punycode::decode(rest) {
+            Ok(decoded) => {
+                if decoded.len() == 0 {
+                    return Ok(label)
+                }
+                if is_ascii_label(decoded) {
+                    return Err("idna: xn-- label decodes to ASCII or nothing")
+                }
+                // The decoded label must already be in mapped form.
+                let mut mapped: Vec<int> = []
+                for c in decoded {
+                    map_cp(c, mapped)
+                }
+                if mapped.len() != decoded.len() {
+                    return Err("idna: xn-- label is not in mapped form")
+                }
+                let mut i = 0
+                while i < mapped.len() {
+                    if mapped[i] != decoded[i] || is_disallowed(decoded[i]) {
+                        return Err("idna: xn-- label is not in mapped form")
+                    }
+                    i += 1
+                }
+                return Ok(label)
+            },
+            Err(e) => return Err(e),
+        }
+    }
+    if is_ascii_label(label) {
+        return Ok(label)
+    }
+    for c in label {
+        if is_disallowed(c) {
+            return Err("idna: disallowed code point")
+        }
+    }
+    match punycode::encode(label) {
+        Ok(enc) => {
+            let mut out: Vec<int> = [120, 110, 45, 45]
+            for c in enc {
+                out.push(c)
+            }
+            Ok(out)
+        },
+        Err(e) => Err(e),
+    }
+}
+
+/// Convert a domain (code points) to its ASCII form, or fail.
+pub fn domain_to_ascii(domain: Vec<int>) -> Result<string, string> {
+    let mut mapped: Vec<int> = []
+    for c in domain {
+        map_cp(c, mapped)
+    }
+    let mut labels: Vec<Vec<int>> = []
+    let mut cur: Vec<int> = []
+    for c in mapped {
+        if c == 46 {
+            labels.push(cur)
+            cur = []
+        } else {
+            cur.push(c)
+        }
+    }
+    labels.push(cur)
+    let mut out: Vec<int> = []
+    let mut first = true
+    for label in labels {
+        match process_label(label) {
+            Ok(done) => {
+                if !first {
+                    out.push(46)
+                }
+                first = false
+                for c in done {
+                    out.push(c)
+                }
+            },
+            Err(e) => return Err(e),
+        }
+    }
+    if out.len() == 0 {
+        return Err("idna: empty domain")
+    }
+    Ok(from_cps(out))
+}
+
+pub fn domain_to_ascii_str(domain: string) -> Result<string, string> {
+    domain_to_ascii(to_cps(domain))
+}

@@ -5,6 +5,7 @@
 //! recorded and replayed. ARCHITECTURE.md describes the stages; MODULE_MAP.md lists every module.
 
 pub mod ports
+pub mod conformance
 pub mod url
 pub mod html
 pub mod dom

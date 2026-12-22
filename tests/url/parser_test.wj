@@ -1,0 +1,67 @@
+use crate::url::parser::parse
+use crate::url::parser::parse_relative
+
+fn href(s: string) -> string {
+    match parse(s) {
+        Ok(u) => u.href(),
+        Err(_) => "FAIL",
+    }
+}
+
+fn rel(s: string, b: string) -> string {
+    match parse_relative(s, b) {
+        Ok(u) => u.href(),
+        Err(_) => "FAIL",
+    }
+}
+
+@test
+fn test_basic() {
+    assert_eq(href("http://user:pass@Example.com:8080/a/./b/../c?x=1#frag"), "http://user:pass@example.com:8080/a/c?x=1#frag")
+    assert_eq(href("https://example.com:443/"), "https://example.com/")
+    assert_eq(href("HTTP://EXAMPLE.com"), "http://example.com/")
+    assert_eq(href("mailto:a@b.c"), "mailto:a@b.c")
+    assert_eq(href("file:///C|/x"), "file:///C:/x")
+    assert_eq(href("a b"), "FAIL")
+}
+
+@test
+fn test_relative() {
+    assert_eq(rel("../x", "http://a/b/c/d"), "http://a/b/x")
+    assert_eq(rel("?q", "http://a/b?z"), "http://a/b?q")
+    assert_eq(rel("//h/p", "https://a/b"), "https://h/p")
+    assert_eq(rel("#f", "http://a/b"), "http://a/b#f")
+}
+
+@test
+fn test_default_ports() {
+    assert_eq(href("ws://a:80/"), "ws://a/")
+    assert_eq(href("wss://a:443/"), "wss://a/")
+    assert_eq(href("ftp://a:21/"), "ftp://a/")
+    assert_eq(href("http://a:80/"), "http://a/")
+    assert_eq(href("https://a:443/"), "https://a/")
+    assert_eq(href("ws://a:81/"), "ws://a:81/")
+    assert_eq(href("ftp://a:20/"), "ftp://a:20/")
+    assert_eq(href("wss://a:80/"), "wss://a:80/")
+    assert_eq(href("http://a:443/"), "http://a:443/")
+    assert_eq(href("file://a:80/"), "FAIL")
+}
+
+@test
+fn test_dot_segments() {
+    assert_eq(href("http://a/b/.."), "http://a/")
+    assert_eq(href("http://a/b/c/.."), "http://a/b/")
+    assert_eq(href("http://a/b/%2E%2E/c"), "http://a/c")
+    assert_eq(href("http://a/b/.%2E/c"), "http://a/c")
+    assert_eq(href("http://a/b/%2e./c"), "http://a/c")
+    assert_eq(href("http://a/b/%2E/c"), "http://a/b/c")
+    assert_eq(href("http://a/b/%2E"), "http://a/b/")
+    assert_eq(href("http://a/b/./c"), "http://a/b/c")
+}
+
+@test
+fn test_ipv4_octal() {
+    assert_eq(href("http://010.0.0.1/"), "http://8.0.0.1/")
+    assert_eq(href("http://0x10.0.0.1/"), "http://16.0.0.1/")
+    assert_eq(href("http://08.0.0.1/"), "FAIL")
+}

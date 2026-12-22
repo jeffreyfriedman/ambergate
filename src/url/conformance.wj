@@ -1,0 +1,294 @@
+// WPT url conformance runner logic: runs urltestdata.json entries through the parser.
+// t-39dcaa: this runner lives under src/ because bare sibling test modules do not resolve with [lib]; it moves to
+// tests/ when that gap is fixed.
+// Data comes from tools/fetch-conformance.sh (gitignored cache), never from the repo.
+use std::fs
+use std::json
+use crate::conformance::cache::suite_dir
+use crate::url::parser::parse
+use crate::url::parser::parse_relative
+use crate::url::origin::origin
+use crate::url::record::Url
+use crate::url::idna::domain_to_ascii_str
+use crate::url::setters::set_href
+use crate::url::setters::set_protocol
+use crate::url::setters::set_username
+use crate::url::setters::set_password
+use crate::url::setters::set_host
+use crate::url::setters::set_hostname
+use crate::url::setters::set_port
+use crate::url::setters::set_pathname
+use crate::url::setters::set_search
+use crate::url::setters::set_hash
+
+/// The WPT url/resources directory at the pin in tools/fetch-conformance.sh (see conformance::cache), or an error
+/// naming the fetch command.
+pub fn wpt_dir() -> Result<string, string> {
+    let dir = suite_dir("wpt")?
+    Ok("${dir}/url/resources")
+}
+
+pub fn data_path() -> Result<string, string> {
+    let dir = wpt_dir()?
+    Ok("${dir}/urltestdata.json")
+}
+
+pub fn urltestdata_report() -> Result<Report, string> {
+    run_urltestdata(data_path()?)
+}
+
+pub struct Report {
+    pub total: int,
+    pub passed: int,
+    pub failures: Vec<string>,
+}
+
+pub fn str_field(v: json.Value, key: string) -> string {
+    match json.get(v, key) {
+        Some(f) => json.as_str(f) ?? "",
+        None => "",
+    }
+}
+
+pub fn has_str(v: json.Value, key: string) -> bool {
+    match json.get(v, key) {
+        Some(f) => json.is_string(f),
+        None => false,
+    }
+}
+
+/// Returns "" when the case passes, else a one-line description of the first mismatch.
+pub fn check_case(v: json.Value) -> string {
+    let input = str_field(v, "input")
+    let mut expect_failure = false
+    match json.get(v, "failure") {
+        Some(f) => expect_failure = json.as_bool(f) ?? false,
+        None => {},
+    }
+    let result = if has_str(v, "base") {
+        parse_relative(input, str_field(v, "base"))
+    } else {
+        parse(input)
+    }
+    match result {
+        Err(_) => {
+            if expect_failure {
+                return ""
+            }
+            return "unexpected failure"
+        },
+        Ok(u) => {
+            if expect_failure {
+                return "expected failure, got ${u.href()}"
+            }
+            let pairs = [
+                ["href", u.href()],
+                ["protocol", u.protocol()],
+                ["username", u.username],
+                ["password", u.password],
+                ["host", u.host_getter()],
+                ["hostname", u.hostname()],
+                ["port", u.port_getter()],
+                ["pathname", u.pathname()],
+                ["search", u.search()],
+                ["hash", u.hash()],
+                ["origin", origin(u)],
+            ]
+            for p in pairs {
+                if has_str(v, p[0]) {
+                    let want = str_field(v, p[0])
+                    if want != p[1] {
+                        return "${p[0]}: want [${want}] got [${p[1]}]"
+                    }
+                }
+            }
+            return ""
+        },
+    }
+}
+
+pub fn run_urltestdata(path: string) -> Result<Report, string> {
+    let text = fs.read_to_string(path)?
+    let doc = json.parse(text)?
+    let mut report = Report { total: 0, passed: 0, failures: [] }
+    let mut i = 0
+    while i < json.len(doc) {
+        let v = json.get_index(doc, i) ?? doc
+        i += 1
+        if json.is_string(v) {
+            continue
+        }
+        report.total += 1
+        let why = check_case(v)
+        if why == "" {
+            report.passed += 1
+        } else {
+            report.failures.push("${str_field(v, "input")} (base ${str_field(v, "base")}): ${why}")
+        }
+    }
+    Ok(report)
+}
+
+fn apply_setter(attr: string, u: Url, value: string) -> Url {
+    if attr == "href" {
+        set_href(u, value)
+    } else if attr == "protocol" {
+        set_protocol(u, value)
+    } else if attr == "username" {
+        set_username(u, value)
+    } else if attr == "password" {
+        set_password(u, value)
+    } else if attr == "host" {
+        set_host(u, value)
+    } else if attr == "hostname" {
+        set_hostname(u, value)
+    } else if attr == "port" {
+        set_port(u, value)
+    } else if attr == "pathname" {
+        set_pathname(u, value)
+    } else if attr == "search" {
+        set_search(u, value)
+    } else if attr == "hash" {
+        set_hash(u, value)
+    } else {
+        u
+    }
+}
+
+fn getter(u: Url, key: string) -> string {
+    if key == "href" {
+        return u.href()
+    }
+    if key == "protocol" {
+        return u.protocol()
+    }
+    if key == "username" {
+        return u.username
+    }
+    if key == "password" {
+        return u.password
+    }
+    if key == "host" {
+        return u.host_getter()
+    }
+    if key == "hostname" {
+        return u.hostname()
+    }
+    if key == "port" {
+        return u.port_getter()
+    }
+    if key == "pathname" {
+        return u.pathname()
+    }
+    if key == "search" {
+        return u.search()
+    }
+    if key == "hash" {
+        return u.hash()
+    }
+    if key == "origin" {
+        return origin(u)
+    }
+    "?unknown getter ${key}?"
+}
+
+/// Runs setters_tests.json: parse `href`, apply the setter, compare every expected getter.
+pub fn run_setters(path: string) -> Result<Report, string> {
+    let text = fs.read_to_string(path)?
+    let doc = json.parse(text)?
+    let mut report = Report { total: 0, passed: 0, failures: [] }
+    for attr in json.keys(doc) {
+        if attr == "comment" {
+            continue
+        }
+        let cases = json.get(doc, attr) ?? doc
+        let mut i = 0
+        while i < json.len(cases) {
+            let v = json.get_index(cases, i) ?? doc
+            i += 1
+            report.total += 1
+            let href = str_field(v, "href")
+            let mut why = ""
+            match parse(href) {
+                Err(_) => why = "setup href failed to parse",
+                Ok(u) => {
+                    let u2 = apply_setter(attr, u, str_field(v, "new_value"))
+                    let expected = json.get(v, "expected") ?? doc
+                    for key in json.keys(expected) {
+                        let want = str_field(expected, key)
+                        let got = getter(u2, key)
+                        if want != got && why == "" {
+                            why = "${key}: want [${want}] got [${got}]"
+                        }
+                    }
+                },
+            }
+            if why == "" {
+                report.passed += 1
+            } else {
+                report.failures.push("${attr} ${href} <- [${str_field(v, "new_value")}]: ${why}")
+            }
+        }
+    }
+    Ok(report)
+}
+
+pub fn setters_path() -> Result<string, string> {
+    let dir = wpt_dir()?
+    Ok("${dir}/setters_tests.json")
+}
+
+pub fn setters_report() -> Result<Report, string> {
+    run_setters(setters_path()?)
+}
+
+pub fn toascii_path() -> Result<string, string> {
+    let dir = wpt_dir()?
+    Ok("${dir}/toascii.json")
+}
+
+pub fn toascii_report() -> Result<Report, string> {
+    run_toascii(toascii_path()?)
+}
+
+/// Runs toascii.json against "domain to ASCII" (output null means failure).
+pub fn run_toascii(path: string) -> Result<Report, string> {
+    let text = fs.read_to_string(path)?
+    let doc = json.parse(text)?
+    let mut report = Report { total: 0, passed: 0, failures: [] }
+    let mut i = 0
+    while i < json.len(doc) {
+        let v = json.get_index(doc, i) ?? doc
+        i += 1
+        if json.is_string(v) {
+            continue
+        }
+        report.total += 1
+        let input = str_field(v, "input")
+        let out = json.get(v, "output") ?? doc
+        let expect_failure = json.is_null(out)
+        let want = str_field(v, "output")
+        let got = domain_to_ascii_str(input)
+        let mut why = ""
+        match got {
+            Ok(s) => {
+                if expect_failure {
+                    why = "expected failure, got [${s}]"
+                } else if s != want {
+                    why = "want [${want}] got [${s}]"
+                }
+            },
+            Err(_) => {
+                if !expect_failure {
+                    why = "want [${want}] got failure"
+                }
+            },
+        }
+        if why == "" {
+            report.passed += 1
+        } else {
+            report.failures.push("toascii [${input}]: ${why}")
+        }
+    }
+    Ok(report)
+}
