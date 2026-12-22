@@ -1,0 +1,12 @@
+# Repository tools (gates and helpers). A project of their own, so the engine's wj.toml never grants process or
+# write access: the engine reads files inside the project and nothing else.
+[package]
+name = "amberlit-tools"
+version = "0.1.0"
+edition = "2025"
+
+[capabilities]
+process = ["git"]
+fs.read = true
+fs.write = true
+env.read = ["AMBERLIT_DENYLIST", "AMBERLIT_FORK_PR"]

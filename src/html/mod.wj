@@ -1,3 +1,8 @@
+//! HTML parsing per the WHATWG HTML Standard: encoding sniffing, the tokenizer state machine and the tree builder
+//! (insertion modes, the stack of open elements, the active formatting elements, foster parenting). Its output is a
+//! DOM built through the `dom` module, never a pointer graph of its own.
+
+pub mod conformance
 pub mod core
 pub mod dispatch
 pub mod entities

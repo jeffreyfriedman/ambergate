@@ -1,2 +1,16 @@
-.cache/
+# Windjammer build output and caches
+build/
+target/
 .wj-cache/
+
+# Conformance data fetched by tools/fetch-conformance.sh (never vendored)
+.cache/
+
+# Editors and OS
+.DS_Store
+*.swp
+.idea/
+.vscode/
+
+# The pinned wj that CI downloads into the checkout
+wj-bin/

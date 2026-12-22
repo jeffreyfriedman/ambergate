@@ -1,0 +1,201 @@
+// Private-names gate: no tracked or new (not ignored) file name or file content may match a term of
+// the AMBERLIT_DENYLIST environment variable. This repository is public; private projects reach it only through ports.
+//
+//   wj run --interpret tools/private_names_gate.wj [repo-dir]       scan, exit 1 on any hit
+//   wj run --interpret tools/private_names_gate.wj --self-test      prove every term is caught when planted
+//   wj run --interpret tools/private_names_gate.wj --plant FILE     write the first term into FILE (must-fail fixture)
+//
+// Exit: 0 clean (or skipped on a fork pull request), 1 hits or a failed self-test, 2 no terms or no files.
+use std::env
+use std::fs
+use std::process
+use std::strings
+
+struct Term {
+    seps: string,
+    pieces: Vec<string>,
+}
+
+fn parse_patterns(text: string) -> Vec<Term> {
+    let mut terms: Vec<Term> = Vec::new()
+    for raw in strings.split_lines(text) {
+        let line = strings.trim(raw)
+        if line.len() == 0 || strings.starts_with(line, "#") {
+            continue
+        }
+        let parts = strings.split(line, ":")
+        if parts.len() != 2 {
+            continue
+        }
+        let seps = parts[0]
+        let mut pieces: Vec<string> = Vec::new()
+        for p in strings.split(parts[1], "|") {
+            pieces.push(strings.to_lower(p))
+        }
+        terms.push(Term { seps: seps, pieces: pieces })
+    }
+    terms
+}
+
+// Does piece `idx` of `term` (and every piece after it) match `hay` from char index `pos`?
+fn match_from(term: Term, hay: Vec<string>, idx: int, pos: int) -> bool {
+    let chars = strings.chars(term.pieces[idx])
+    let n = chars.len()
+    if pos + n > hay.len() {
+        return false
+    }
+    let mut i = 0
+    while i < n {
+        if hay[pos + i] != chars[i] {
+            return false
+        }
+        i = i + 1
+    }
+    if idx + 1 == term.pieces.len() {
+        return true
+    }
+    let after = pos + n
+    if match_from(term, hay, idx + 1, after) {
+        return true
+    }
+    if after < hay.len() && strings.contains(term.seps, hay[after]) {
+        return match_from(term, hay, idx + 1, after + 1)
+    }
+    false
+}
+
+// The first line (1-based) of `text` holding a term, or 0.
+fn first_hit(terms: Vec<Term>, text: string) -> int {
+    let mut line_no = 0
+    for line in strings.split_lines(text) {
+        line_no = line_no + 1
+        let hay = strings.chars(strings.to_lower(line))
+        for term in terms {
+            let first = strings.chars(term.pieces[0])[0]
+            let mut pos = 0
+            while pos < hay.len() {
+                if hay[pos] == first && match_from(term, hay, 0, pos) {
+                    return line_no
+                }
+                pos = pos + 1
+            }
+        }
+    }
+    0
+}
+
+fn self_test(terms: Vec<Term>) -> int {
+    let mut failures = 0
+    let clean = "An agent-first browser engine: ports, a staged pipeline, an embedded database adapter.\nshipping on time, a duel of wits"
+    if first_hit(terms, clean) != 0 {
+        println("self-test FAIL: clean text flagged")
+        failures = failures + 1
+    }
+    let mut index = 0
+    for term in terms {
+        index = index + 1
+        let joined = strings.join(term.pieces, "")
+        if first_hit(terms, "line one\nsee " + strings.to_upper(joined) + " here") != 2 {
+            println("self-test FAIL: adjacent form of term ${index} not caught on line 2")
+            failures = failures + 1
+        }
+        if term.seps.len() > 0 {
+            for sep in strings.chars(term.seps) {
+                let spaced = strings.join(term.pieces, sep)
+                if first_hit(terms, "see " + spaced) != 1 {
+                    println("self-test FAIL: separated form of term ${index} not caught")
+                    failures = failures + 1
+                }
+            }
+        }
+    }
+    failures
+}
+
+// Terms come from the AMBERLIT_DENYLIST environment variable (CI: a repository secret), never from a file in this
+// repository. An empty variable fails closed, except on a pull request from a fork (AMBERLIT_FORK_PR=true), where
+// secrets are not available and the gate skips with a notice.
+fn load_terms() -> Vec<Term> {
+    let text = env.get("AMBERLIT_DENYLIST").unwrap_or("")
+    let terms = parse_patterns(text)
+    if terms.len() == 0 {
+        if env.get("AMBERLIT_FORK_PR").unwrap_or("") == "true" {
+            println("::notice::private-names gate skipped: no denylist on a pull request from a fork")
+            process.exit(0)
+        }
+        println("private-names gate: AMBERLIT_DENYLIST is empty or has no valid terms; failing closed")
+        process.exit(2)
+    }
+    terms
+}
+
+// Writes the first term, upper-cased and adjacent, into `path`, so CI can prove the scan turns red without the
+// repository ever spelling a term out.
+fn plant(terms: Vec<Term>, path: string) {
+    let joined = strings.to_upper(strings.join(terms[0].pieces, ""))
+    match fs.write(path, "planted by the private-names gate\nsee " + joined + " here\n") {
+        Ok(_) => println("private-names gate: planted term 1 in ${path}"),
+        Err(e) => {
+            println("private-names gate: could not plant: ${e}")
+            process.exit(2)
+        },
+    }
+}
+
+fn main() {
+    let args = env.args()
+    let terms = load_terms()
+    if args.len() > 1 && args[1] == "--self-test" {
+        let failures = self_test(terms)
+        if failures > 0 {
+            println("private-names self-test: FAILED (${failures})")
+            process.exit(1)
+        }
+        println("private-names self-test: all ${terms.len()} terms caught when planted, clean text passes")
+        return
+    }
+    if args.len() > 2 && args[1] == "--plant" {
+        plant(terms, args[2])
+        return
+    }
+    let repo = if args.len() > 1 { args[1] } else { "." }
+    let listing = match process.run_with_output("git", ["-C", repo, "ls-files", "--cached", "--others", "--exclude-standard"]) {
+        Ok(o) => o.stdout,
+        Err(e) => {
+            println("private-names gate: git ls-files failed: ${e}")
+            process.exit(2)
+            ""
+        },
+    }
+    let mut seen = 0
+    let mut hits = 0
+    for path in strings.split_lines(listing) {
+        if path.len() == 0 {
+            continue
+        }
+        seen = seen + 1
+        if first_hit(terms, path) != 0 {
+            println("${path}: file name matches a private name")
+            hits = hits + 1
+            continue
+        }
+        let text = match fs.read_to_string(repo + "/" + path) {
+            Ok(t) => t,
+            Err(_) => continue,
+        }
+        let line = first_hit(terms, text)
+        if line != 0 {
+            println("${path}:${line}: matches a private name")
+            hits = hits + 1
+        }
+    }
+    if seen == 0 {
+        println("private-names gate: no files listed in ${repo}")
+        process.exit(2)
+    }
+    if hits > 0 {
+        println("private-names gate: FAILED, ${hits} file(s) name a private project, machine, path or attribution")
+        process.exit(1)
+    }
+    println("private-names gate: ${seen} files clean")
+}

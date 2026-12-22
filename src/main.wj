@@ -1,0 +1,25 @@
+//! The `amberlit` program: a thin front end over the engine library.
+
+use std::env
+use std::process
+use crate::shell::run_cli
+
+fn main() {
+    let all = env.args()
+    let mut args: Vec<string> = Vec::new()
+    let mut i = 1
+    while i < all.len() {
+        args.push(all[i])
+        i = i + 1
+    }
+    let outcome = run_cli(args)
+    if outcome.stdout.len() > 0 {
+        println("${outcome.stdout}")
+    }
+    if outcome.stderr.len() > 0 {
+        eprintln("${outcome.stderr}")
+    }
+    if outcome.status != 0 {
+        process.exit(outcome.status)
+    }
+}

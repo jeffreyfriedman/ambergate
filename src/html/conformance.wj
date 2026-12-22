@@ -1,12 +1,12 @@
-// html5lib-tests tokenizer conformance runner. Data comes from the gitignored
-// cache filled by scripts/fetch-html5lib-tests.sh.
+// html5lib-tests tokenizer conformance runner, shared by tests/html/ and scripts/html_report.wj. Data comes from
+// the gitignored cache filled by tools/fetch-conformance.sh, never from the repository.
 use std::fs
 use std::json
-use html::core::Tokenizer
-use html::errors
-use html::input
-use html::state::State
-use html::token::Token
+use crate::html::core::Tokenizer
+use crate::html::errors
+use crate::html::input
+use crate::html::state::State
+use crate::html::token::Token
 
 pub struct FileResult {
     pub file: string,
@@ -18,7 +18,24 @@ pub struct FileResult {
     pub failures: Vec<string>,
 }
 
-pub fn cache_dir() -> string { ".cache/html5lib-tests/tokenizer" }
+/// The tokenizer data that tools/fetch-conformance.sh fetched at its pinned commit. The pin lives only in that
+/// script; the cache holds one directory per fetched pin, so the completed one (marked `.complete`) is used.
+pub fn cache_dir() -> string {
+    let root = ".cache/conformance/html5lib-tests"
+    let mut found = ""
+    match fs::read_dir(root) {
+        Ok(entries) => {
+            for entry in entries {
+                let dir = "${root}/${entry.name()}"
+                if entry.is_dir() && fs::exists("${dir}/.complete") {
+                    found = dir
+                }
+            }
+        },
+        Err(_) => {},
+    }
+    "${found}/tokenizer"
+}
 
 // Decodes \uXXXX escapes (the doubleEscaped test option) into code points.
 // A high/low surrogate pair becomes one scalar value.

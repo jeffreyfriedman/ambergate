@@ -1,11 +1,11 @@
 // html5lib-tests tokenizer conformance, one @test per file. Run
-// scripts/fetch-html5lib-tests.sh first. Floors are ratchets: raise, never lower.
+// tools/fetch-conformance.sh first. Floors are ratchets: raise, never lower.
 // test3.test holds 16 position-only mismatches for eof-in-processing-instruction
 // (the expected column is the start of the instruction's data, not the end of input).
-use runner
+use crate::html::conformance
 
 fn check(file: string, cases: int, positions: int) {
-    let r = runner::run_file(file, 0)
+    let r = conformance::run_file(file, 0)
     assert(r.cases == cases)
     assert(r.unknown_codes == 0)
     assert(r.tokens_ok == cases)

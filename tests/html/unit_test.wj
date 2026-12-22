@@ -1,22 +1,22 @@
 // Unit tests per tokenizer state family. Token rendering: T|text, C|comment,
 // S|name|attrs|self_closing, E|name, D|name|public|system|force_quirks, P|target|data.
-use runner
-use html::core::Tokenizer
-use html::state::State
-use html::entities
+use crate::html::conformance
+use crate::html::core::Tokenizer
+use crate::html::state::State
+use crate::html::entities
 
-fn lex(text: string) -> Vec<string> { runner::actual_tokens(Tokenizer::new(text)) }
+fn lex(text: string) -> Vec<string> { conformance::actual_tokens(Tokenizer::new(text)) }
 
 fn lex_in(text: string, state: State, last: string) -> Vec<string> {
     let mut t = Tokenizer::new(text)
     t.set_state(state)
     t.set_last_start_tag(last)
-    runner::actual_tokens(t)
+    conformance::actual_tokens(t)
 }
 
 fn errors_of(text: string) -> Vec<string> {
     let mut t = Tokenizer::new(text)
-    let _ = runner::actual_tokens(t)
+    let _ = conformance::actual_tokens(t)
     let mut out: Vec<string> = []
     for e in t.parse_errors() { out.push("${e.code}@${e.line}:${e.col}") }
     out
@@ -161,7 +161,7 @@ fn cdata_in_html_is_a_comment() {
 fn cdata_section_when_allowed() {
     let mut t = Tokenizer::new("<![CDATA[a]b]]>c")
     t.set_allow_cdata(true)
-    let v = runner::actual_tokens(t)
+    let v = conformance::actual_tokens(t)
     assert_eq(one(v), "T|a]bc")
 }
 
@@ -235,5 +235,8 @@ fn numeric_missing_digits() {
 @test
 fn entity_table_is_complete() {
     let m = entities::longest_match(entities::default_blob(), "notin;".chars().map(|c| c as int).collect(), 0)
-    assert_eq(m.unwrap().length, 6)
+    match m {
+        Some(found) => assert_eq(found.length, 6),
+        None => assert(false, "notin; is a named character reference"),
+    }
 }

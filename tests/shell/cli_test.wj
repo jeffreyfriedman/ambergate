@@ -1,0 +1,42 @@
+use crate::shell::run_cli
+
+@test
+fn test_version_prints_the_engine_version() {
+    let out = run_cli(["version"])
+    assert_eq(out.status, 0)
+    assert_eq(out.stdout, "amberlit 0.1.0")
+}
+
+@test
+fn test_no_arguments_prints_usage_with_status_2() {
+    let out = run_cli(Vec::new())
+    assert_eq(out.status, 2)
+    assert(out.stderr.starts_with("usage: amberlit"), "usage on stderr")
+}
+
+@test
+fn test_unknown_command_is_an_error() {
+    let out = run_cli(["frobnicate"])
+    assert_eq(out.status, 2)
+    assert(out.stderr.contains("unknown command `frobnicate`"), "names the command")
+}
+
+@test
+fn test_parse_html_reads_the_file() {
+    let out = run_cli(["parse-html", "tests/shell/fixtures/hello.html"])
+    assert_eq(out.status, 0)
+    assert(out.stdout.contains("read 29 bytes"), out.stdout)
+}
+
+@test
+fn test_parse_html_needs_exactly_one_file() {
+    assert_eq(run_cli(["parse-html"]).status, 2)
+    assert_eq(run_cli(["parse-html", "a", "b"]).status, 2)
+}
+
+@test
+fn test_parse_html_reports_a_missing_file() {
+    let out = run_cli(["parse-html", "tests/shell/fixtures/does-not-exist.html"])
+    assert_eq(out.status, 1)
+    assert(out.stderr.contains("cannot read"), out.stderr)
+}

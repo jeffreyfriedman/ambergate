@@ -1,0 +1,57 @@
+use crate::ports::Clock
+use crate::ports::Entropy
+use crate::ports::Trace
+use crate::ports::clock::manual_clock
+use crate::ports::entropy::fill_bytes
+use crate::ports::entropy::seeded_entropy
+use crate::ports::trace::memory_trace
+use crate::ports::trace::trace_event
+
+@test
+fn test_manual_clock_moves_only_forward_and_only_when_told() {
+    let mut c = manual_clock(1000)
+    assert_eq(c.now_ms(), 1000)
+    c.advance(250)
+    assert_eq(c.now_ms(), 1250)
+    c.advance(-5000)
+    assert_eq(c.now_ms(), 1250)
+}
+
+@test
+fn test_seeded_entropy_repeats_for_a_seed_and_stays_in_range() {
+    let mut a = seeded_entropy(42)
+    let mut b = seeded_entropy(42)
+    let mut c = seeded_entropy(43)
+    let mut same = true
+    let mut differs = false
+    let mut i = 0
+    while i < 100 {
+        let x = a.next_u31()
+        assert(x >= 0 && x < 2147483648, "31-bit range")
+        if x != b.next_u31() {
+            same = false
+        }
+        if x != c.next_u31() {
+            differs = true
+        }
+        i = i + 1
+    }
+    assert(same, "same seed, same sequence")
+    assert(differs, "another seed, another sequence")
+    let mut d = seeded_entropy(7)
+    let bytes = fill_bytes(d, 16)
+    assert_eq(bytes.len(), 16)
+    let mut e = seeded_entropy(7)
+    assert_eq(fill_bytes(e, 16), bytes)
+}
+
+@test
+fn test_memory_trace_keeps_events_in_order() {
+    let mut t = memory_trace()
+    t.record(trace_event("net.fetch", "start", "https://a.example/"))
+    t.record(trace_event("html.tokenize", "done", "12 tokens"))
+    let lines = t.lines()
+    assert_eq(lines.len(), 2)
+    assert_eq(lines[0], "net.fetch start https://a.example/")
+    assert_eq(lines[1], "html.tokenize done 12 tokens")
+}

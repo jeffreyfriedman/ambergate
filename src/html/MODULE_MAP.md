@@ -19,6 +19,7 @@ No global state: one `Tokenizer` value owns everything.
 | `st_pi.wj` | Processing instruction states |
 | `st_doctype.wj` | DOCTYPE states |
 | `st_charref.wj` | Character reference states, numeric end, C1 replacements |
+| `conformance.wj` | html5lib-tests tokenizer runner (`run_file`, `actual_tokens`), imported by `tests/html/` and `scripts/html_report.wj` |
 | `entities.wj` | Longest-prefix named reference lookup |
 | `entities_table.wj` | GENERATED named reference table (do not edit) |
 
@@ -26,12 +27,12 @@ No global state: one `Tokenizer` value owns everything.
 
 `scripts/fetch-entities.sh` downloads `entities.json` at a pinned commit of the
 whatwg/html-build repository into the gitignored `.cache/`. Then
-`wj run --interpret --allow fs.write=./src/html/entities_table.wj scripts/gen_entities.wj`
+`wj run --interpret --allow fs.write=./src/html/entities_table.wj tools/gen_entities.wj`
 regenerates `entities_table.wj` (2231 entries).
 
 ## Conformance
 
-`scripts/fetch-html5lib-tests.sh` downloads the html5lib-tests tokenizer files at a pinned
+`tools/fetch-conformance.sh html5lib` downloads the html5lib-tests files at a pinned
 commit into `.cache/`. `tests/html/conformance_test.wj` runs them (`wj test --interpret`);
-`wj run --interpret tests/html/report.wj` prints the per-file report.
+`wj run --interpret scripts/html_report.wj` prints the per-file report.
 Error columns count UTF-16 code units, as the data does.
