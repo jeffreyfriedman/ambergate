@@ -15,12 +15,14 @@ pub mod case
 pub mod casefile
 pub mod corpus
 pub mod driver
+pub mod known
 pub mod minimize
 pub mod mutate
 pub mod oracle_html
 pub mod oracle_text
 pub mod oracle_tree
 pub mod rng
+pub mod session
 pub mod targets
 pub mod vocab
 pub mod violation

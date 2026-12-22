@@ -6,6 +6,7 @@ use crate::dom::document::Document
 use crate::dom::node::*
 use crate::html::core::Tokenizer
 use crate::html::tree_sets
+use crate::html::tree_sites
 
 // Insertion modes (13.2.4.1).
 pub const IM_INITIAL: int = 0
@@ -70,6 +71,8 @@ pub struct TreeBuilder {
     pub errors: Vec<string>,
     // Work counters used by the linear-time tests: stack elements examined by scope and loop scans.
     pub scan_steps: int,
+    // The same work split by site (see tree_sites); the sites sum to scan_steps unless a scan reports no site.
+    pub site_steps: Vec<int>,
     pub tokens: int,
 }
 
@@ -80,11 +83,17 @@ impl TreeBuilder {
             template_count: 0, fmt: [], mode: IM_INITIAL, orig_mode: IM_INITIAL, template_modes: [],
             head: NodeId::none(), form: NodeId::none(), frameset_ok: true, scripting: scripting, foster: false,
             fragment: false, context: NodeId::none(), table_text: "", table_text_non_ws: false, ack: false,
-            skip_lf: false, stopped: false, errors: [], scan_steps: 0, tokens: 0,
+            skip_lf: false, stopped: false, errors: [], scan_steps: 0, site_steps: tree_sites::zeros(), tokens: 0,
         }
     }
 
     pub fn error(self, code: string) { self.errors.push(code) }
+
+    // Counts one stack element examined by the scan at `site`.
+    pub fn step(self, site: int) {
+        self.scan_steps += 1
+        self.site_steps[site] += 1
+    }
 
     // The key of any element (see tree_sets).
     pub fn key_of(self, el: NodeId) -> string {

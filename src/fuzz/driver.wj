@@ -17,6 +17,7 @@ pub struct Finding {
     pub seed: int,
     pub iteration: int,
     pub kind: string,
+    pub value: int,
     pub detail: string,
 }
 
@@ -34,7 +35,14 @@ pub fn make_case(target: string, seed: int, iteration: int, corpus: Corpus) -> C
     if flavor == mutate::CSS { pool = corpus.css } else if flavor == mutate::URL { pool = corpus.urls } else { pool = corpus.html }
     let mut input = ""
     let mut context = ""
-    if pool.len() > 0 && rng.chance(80) {
+    let tree = target == "tree-document" || target == "tree-fragment"
+    let mut balanced = false
+    if tree && rng.chance(25) {
+        balanced = true
+        // Well-formed markup from the round-trip subset, so that oracle's branches are reached at every seed.
+        input = mutate::balanced(rng, 3)
+        if target == "tree-fragment" { context = rng.pick(["html div", "html body", "html span"]) }
+    } else if pool.len() > 0 && rng.chance(80) {
         let i = rng.below(pool.len() as int)
         input = mutate::mutate(rng, pool[i], pool, flavor)
         if flavor == mutate::HTML && (i as int) < corpus.html_contexts.len() as int { context = corpus.html_contexts[i] }
@@ -46,7 +54,7 @@ pub fn make_case(target: string, seed: int, iteration: int, corpus: Corpus) -> C
     }
     let mut c = new_case(target, input)
     if target == "tree-fragment" {
-        if context == "" || rng.chance(40) { context = rng.pick(vocab::contexts()) }
+        if context == "" || (!balanced && rng.chance(40)) { context = rng.pick(vocab::contexts()) }
         c.context = context
     } else if target == "extract" {
         if rng.chance(25) { c.context = rng.pick(vocab::contexts()) }
@@ -68,10 +76,10 @@ pub fn run_case(c: Case, seed: int, iteration: int, time_budget_ms: int) -> Vec<
     let elapsed = time::now().timestamp_millis() - started
     let mut out: Vec<Finding> = []
     for v in vs {
-        out.push(Finding { case: c, seed: seed, iteration: iteration, kind: v.kind, detail: v.detail })
+        out.push(Finding { case: c, seed: seed, iteration: iteration, kind: v.kind, value: v.value, detail: v.detail })
     }
     if time_budget_ms > 0 && elapsed > time_budget_ms {
-        out.push(Finding { case: c, seed: seed, iteration: iteration, kind: "time-budget", detail: "took ${elapsed} ms, budget ${time_budget_ms} ms" })
+        out.push(Finding { case: c, seed: seed, iteration: iteration, kind: "time-budget", value: elapsed, detail: "took ${elapsed} ms, budget ${time_budget_ms} ms" })
     }
     out
 }

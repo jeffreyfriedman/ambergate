@@ -1,0 +1,99 @@
+// One fuzz session: the run loop of the runner, with every effect passed in. The loop interleaves the targets in
+// slices, marks the case about to run (so a crash or hang leaves its name behind), judges findings against the known
+// list, minimizes new ones and reports. Everything it reports is a function of the settings, the corpus and the known
+// list: the clock enters only through `now` (for a --minutes deadline) and never reaches the report, so two sessions
+// with the same inputs report the same lines.
+use crate::fuzz::case::Case
+use crate::fuzz::casefile
+use crate::fuzz::corpus::Corpus
+use crate::fuzz::driver
+use crate::fuzz::known
+use crate::fuzz::minimize
+use crate::fuzz::targets
+
+pub struct Settings {
+    pub target: string,
+    pub seed: int,
+    pub start: int,
+    pub iterations: int,
+    // Wall-clock stop in `now()` units; 0 for none.
+    pub deadline_ms: int,
+    pub time_budget_ms: int,
+    // Directory prefix for the repro paths printed with a finding.
+    pub findings: string,
+    // The in-progress marker path, written through `mark` before each case.
+    pub marker: string,
+}
+
+pub struct Report {
+    pub lines: Vec<string>,
+    pub total: int,
+    pub fresh: int,
+    pub known_hits: int,
+}
+
+pub fn name_of(f: driver::Finding) -> string {
+    "${f.case.target}-${f.kind}-s${f.seed}-i${f.iteration}.case"
+}
+
+/// Runs the session. `mark` receives (marker path, case file text) before each case runs; `save` receives (path, case file text)
+/// for each new finding; `say` receives each report line as it is produced; `now` is the millisecond clock.
+pub fn run(s: Settings, corpus: Corpus, known_list: Vec<known::Known>, mark: fn(string, string), save: fn(string, string), say: fn(string), now: fn() -> int) -> Report {
+    let mut r = Report { lines: [], total: 0, fresh: 0, known_hits: 0 }
+    let mut names: Vec<string> = []
+    if s.target == "all" { names = targets::names() } else { names = [s.target] }
+    let mut seen: Vec<string> = []
+    let mut stopped = false
+    // Interleave the targets in slices so a time limit still covers every target.
+    let slice = 25
+    let mut done = 0
+    while done < s.iterations && !stopped {
+        let n = if s.iterations - done < slice { s.iterations - done } else { slice }
+        for t in names {
+            let mut k = 0
+            while k < n {
+                let it = s.start + done + k
+                let case = driver::make_case(t, s.seed, it, corpus)
+                mark(s.marker, casefile::render(case, "running", "", s.seed, it))
+                for f in driver::run_case(case, s.seed, it, s.time_budget_ms) {
+                    let key = "${t} ${f.kind}"
+                    let verdict = known::verdict(known_list, t, f.kind, f.value)
+                    if verdict == known::KNOWN {
+                        r.known_hits += 1
+                        if !seen.contains(key) {
+                            seen.push(key)
+                            let line = "KNOWN ${key} (${name_of(f)}): ${f.detail}"
+                            r.lines.push(line)
+                            say(line)
+                        }
+                        continue
+                    }
+                    if verdict == known::OVER_CEILING {
+                        let over = "OVER CEILING ${key}: value ${f.value} is past the ceiling in the known list"
+                        r.lines.push(over)
+                        say(over)
+                    }
+                    r.fresh += 1
+                    let reduced = if f.kind == "time-budget" || f.kind.starts_with("tree-steps") { f.case } else { minimize::minimize_case(f.case, f.kind, 400) }
+                    let path = "${s.findings}/${name_of(f)}"
+                    save(path, casefile::render(reduced, f.kind, f.detail, f.seed, f.iteration))
+                    let a = "FINDING ${key} seed ${f.seed} iteration ${f.iteration}: ${f.detail}"
+                    let b = "  repro: ${path}"
+                    r.lines.push(a)
+                    r.lines.push(b)
+                    say(a)
+                    say(b)
+                }
+                r.total += 1
+                k += 1
+                if s.deadline_ms > 0 && now() > s.deadline_ms { stopped = true; break }
+            }
+            if stopped { break }
+        }
+        done += n
+    }
+    let summary = "fuzz: ${r.total} cases, seed ${s.seed}, ${r.fresh} new finding(s), ${r.known_hits} known"
+    r.lines.push(summary)
+    say(summary)
+    r
+}

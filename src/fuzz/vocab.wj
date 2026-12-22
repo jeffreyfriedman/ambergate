@@ -95,3 +95,27 @@ pub fn css_snippets() -> Vec<string> {
      "a{b:c;d:e", "a{b", "{", "}}", ")]}", "\u{0}", "\u{c}", "\r\n", "\\0", "\\10ffff", "\\d800", "\\ffffff ",
      "a|b", "*|*", "[a=b]", "[a=\"b\" i]", "[a|=b]", "1px 2px", "red", "var(--x,)", "--", "-a", "--a", "-", "--\\"]
 }
+
+/// Containers, phrasing and block elements for balanced markup (the round-trip subset; see oracle_html).
+pub fn balanced_containers() -> Vec<string> {
+    ["div", "span", "b", "i", "em", "strong", "u", "s", "small", "big", "code", "tt", "strike", "sub", "sup", "abbr", "cite",
+     "mark", "q", "kbd", "var", "samp", "dfn", "bdi", "bdo", "data", "time", "ins", "del", "label", "p", "h1", "h2", "h3",
+     "h4", "h5", "h6", "ul", "ol", "li", "dl", "dt", "dd", "blockquote", "address", "article", "aside", "section", "nav",
+     "header", "footer", "main"]
+}
+
+/// Void elements for balanced markup.
+pub fn balanced_voids() -> Vec<string> {
+    ["br", "hr", "img", "wbr", "input"]
+}
+
+/// Raw-text parents for balanced markup.
+pub fn balanced_raws() -> Vec<string> {
+    ["style", "script", "xmp", "iframe", "noembed", "noframes"]
+}
+
+/// Text for balanced markup, with the characters the serializer must escape or leave alone.
+pub fn balanced_texts() -> Vec<string> {
+    ["x", "text", "a b", "1 &lt; 2", "&amp;", "a &gt; b", "\"q\"", "caf\u{e9}", "&nbsp;", "a<b", "p { color: red }", "if (a < b && c) { }",
+     "</", "<!-", "]]>", "-->", "&copy", "\n", "  "]
+}

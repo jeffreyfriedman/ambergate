@@ -67,7 +67,8 @@ pub fn random_tag(rng: Rng) -> string {
 
 /// A structural mix: nesting stress, unclosed formatting, and table, template and foreign-content combinations.
 pub fn structural(rng: Rng) -> string {
-    let kind = rng.below(7)
+    let kind = rng.below(8)
+    if kind == 7 { return balanced(rng, 3) }
     if kind == 0 {
         // Deep nesting of one element.
         let t = rng.pick(vocab::tags())
@@ -123,6 +124,46 @@ pub fn structural(rng: Rng) -> string {
     let mut i = 0
     while i < n {
         s += piece
+        i += 1
+    }
+    s
+}
+
+fn balanced_text(rng: Rng) -> string {
+    rng.pick(vocab::balanced_texts())
+}
+
+fn balanced_attrs(rng: Rng) -> string {
+    let k = rng.below(6)
+    if k == 0 { return " id=a" }
+    if k == 1 { return " class=\"x y\"" }
+    if k == 2 { return " title=\"a &amp; &quot;b&quot; &lt;\"" }
+    if k == 3 { return " data-x='1'" }
+    ""
+}
+
+/// Well-formed markup built from the round-trip subset: containers and blocks, void elements, raw-text parents,
+/// templates, text and comments, nested up to `depth`. The tree builder keeps it as written, so it reaches the
+/// oracle's void, raw-text and template branches, which random mutation of conformance inputs seldom does.
+pub fn balanced(rng: Rng, depth: int) -> string {
+    let items = rng.range(1, 5)
+    let mut s = ""
+    let mut i = 0
+    while i < items {
+        let k = rng.below(12)
+        if k < 3 { s += balanced_text(rng) }
+        else if k < 4 { s += "<!--${rng.pick(["c", " c ", "a<b", ""])}-->" }
+        else if k < 6 { s += "<${rng.pick(vocab::balanced_voids())}${balanced_attrs(rng)}>" }
+        else if k < 8 {
+            let t = rng.pick(vocab::balanced_raws())
+            s += "<${t}${balanced_attrs(rng)}>${balanced_text(rng)}</${t}>"
+        }
+        else if k < 9 && depth > 0 { s += "<template>${balanced(rng, depth - 1)}</template>" }
+        else if depth > 0 {
+            let t = rng.pick(vocab::balanced_containers())
+            s += "<${t}${balanced_attrs(rng)}>${balanced(rng, depth - 1)}</${t}>"
+        }
+        else { s += balanced_text(rng) }
         i += 1
     }
     s
@@ -222,6 +263,7 @@ pub fn mutate(rng: Rng, text: string, others: Vec<string>, flavor: int) -> strin
 
 /// A fresh input with no seed: a random run of vocabulary pieces and text.
 pub fn generate(rng: Rng, flavor: int) -> string {
+    if flavor == HTML && rng.chance(35) { return balanced(rng, 3) }
     let n = rng.range(1, 24)
     let mut s = ""
     let mut i = 0

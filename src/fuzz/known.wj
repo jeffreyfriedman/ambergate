@@ -1,0 +1,74 @@
+// The list of known findings: slow paths that are tolerated, each narrowly. A line names one target, one finding kind
+// (for the step budget the kind carries the scan site, for example tree-steps-stack-in-scope), a ceiling and the
+// construct behind it:
+//
+//   tree-document tree-steps-stack-in-scope <= 300  # end tags that scan a deep stack
+//
+// The ceiling is in the unit of the finding's value (steps per input unit for step findings). A finding of a listed
+// kind within its ceiling is KNOWN; past it, or of any kind that is not listed, it is a new finding and fails the run.
+// A line without a ceiling or without a construct is malformed and never matches.
+
+pub struct Known {
+    pub target: string,
+    pub kind: string,
+    pub ceiling: int,
+    pub construct: string,
+}
+
+/// One line, or none for a blank, comment or malformed line.
+pub fn parse_line(line: string) -> Option<Known> {
+    let l = line.trim()
+    if l == "" || l.starts_with("#") { return None }
+    let parts: Vec<string> = l.split("#").collect()
+    if parts.len() < 2 { return None }
+    let construct = parts[1].trim().to_string()
+    if construct == "" { return None }
+    let head: Vec<string> = parts[0].trim().split(" ").collect()
+    if head.len() != 4 || head[2] != "<=" { return None }
+    // The bare kind (the old, whole-target exemption) and unattributed work are never allowed.
+    if head[1] == "tree-steps" || head[1].ends_with("-unattributed") { return None }
+    let ceiling = match head[3].parse::<int>() {
+        Ok(n) => n,
+        Err(_) => return None,
+    }
+    if ceiling < 0 { return None }
+    Some(Known { target: head[0].to_string(), kind: head[1].to_string(), ceiling: ceiling, construct: construct })
+}
+
+pub fn parse(text: string) -> Vec<Known> {
+    let mut out: Vec<Known> = []
+    for line in text.split("\n") {
+        match parse_line(line) {
+            Some(k) => out.push(k),
+            None => {},
+        }
+    }
+    out
+}
+
+/// Lines that are neither blank, comment nor well-formed: a typo must not silently allow nothing or everything.
+pub fn malformed(text: string) -> Vec<string> {
+    let mut out: Vec<string> = []
+    for line in text.split("\n") {
+        let l = line.trim()
+        if l == "" || l.starts_with("#") { continue }
+        if parse_line(l).is_none() { out.push(l.to_string()) }
+    }
+    out
+}
+
+pub const NEW: int = 0
+pub const KNOWN: int = 1
+pub const OVER_CEILING: int = 2
+
+/// How a finding of (target, kind) with measurement `value` stands against the list.
+pub fn verdict(known: Vec<Known>, target: string, kind: string, value: int) -> int {
+    let mut seen = false
+    for k in known {
+        if k.target == target && k.kind == kind {
+            if value <= k.ceiling { return KNOWN }
+            seen = true
+        }
+    }
+    if seen { OVER_CEILING } else { NEW }
+}

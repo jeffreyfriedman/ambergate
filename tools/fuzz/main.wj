@@ -11,7 +11,12 @@
 //   --findings DIR         where minimized findings go (default .wj-cache/fuzz/findings)
 //   --known FILE           "target kind" lines that are reported but do not fail the run (default tests/fuzz/known.txt)
 //   --replay FILE          re-run one case file and print its violations
+//   --timing               print the elapsed wall time to stderr at the end (off by default)
 //   --list                 print the targets
+//
+// Standard output is a pure function of the options and the files read: no clock, no paths outside the options. Two
+// runs with the same seed and iteration count print the same bytes. (A --minutes run stops on the clock, so its case
+// count varies; use --iterations where the output is compared.)
 //
 // Exit status: 0 clean (known findings aside), 1 new findings or a crash recovered, 2 bad usage.
 use std::env
@@ -22,7 +27,8 @@ use ambergate::fuzz::case::Case
 use ambergate::fuzz::casefile
 use ambergate::fuzz::corpus
 use ambergate::fuzz::driver
-use ambergate::fuzz::minimize
+use ambergate::fuzz::known
+use ambergate::fuzz::session
 use ambergate::fuzz::targets
 
 struct Options {
@@ -36,30 +42,56 @@ struct Options {
     known: string,
     replay: string,
     list: bool,
+    timing: bool,
+}
+
+fn usage(msg: string) {
+    println("fuzz: ${msg}")
+    process::exit(2)
+}
+
+/// A non-negative integer option value, or a usage error.
+fn number(name: string, v: string) -> int {
+    match v.parse::<int>() {
+        Ok(n) => {
+            if n < 0 { usage("${name} needs a non-negative number, got ${v}") }
+            n
+        },
+        Err(_) => {
+            usage("${name} needs a number, got '${v}'")
+            0
+        },
+    }
+}
+
+/// An option value that follows its flag, or a usage error.
+fn value_of(args: Vec<string>, i: int) -> string {
+    if i + 1 >= args.len() as int { usage("${args[i]} needs a value") }
+    args[i + 1]
 }
 
 fn parse_args() -> Options {
-    let mut o = Options { target: "all", seed: 1, start: 0, iterations: 200, minutes: 0, time_budget_ms: 0, findings: ".wj-cache/fuzz/findings", known: "tests/fuzz/known.txt", replay: "", list: false }
+    let mut o = Options { target: "all", seed: 1, start: 0, iterations: 200, minutes: 0, time_budget_ms: 0, findings: ".wj-cache/fuzz/findings", known: "tests/fuzz/known.txt", replay: "", list: false, timing: false }
     let args = env::args()
     let mut i = 1
     while i < args.len() as int {
         let a = args[i]
-        let v = if i + 1 < args.len() as int { args[i + 1] } else { "" }
         if a == "--list" { o.list = true }
-        else if a == "--target" { o.target = v; i += 1 }
-        else if a == "--seed" { o.seed = v.parse::<int>().unwrap_or(1); i += 1 }
-        else if a == "--start" { o.start = v.parse::<int>().unwrap_or(0); i += 1 }
-        else if a == "--iterations" { o.iterations = v.parse::<int>().unwrap_or(200); i += 1 }
-        else if a == "--minutes" { o.minutes = v.parse::<int>().unwrap_or(0); i += 1 }
-        else if a == "--time-budget-ms" { o.time_budget_ms = v.parse::<int>().unwrap_or(0); i += 1 }
-        else if a == "--findings" { o.findings = v; i += 1 }
-        else if a == "--known" { o.known = v; i += 1 }
-        else if a == "--replay" { o.replay = v; i += 1 }
-        else {
-            println("fuzz: unknown option ${a}")
-            process::exit(2)
-        }
+        else if a == "--timing" { o.timing = true }
+        else if a == "--target" { o.target = value_of(args, i); i += 1 }
+        else if a == "--seed" { o.seed = number(a, value_of(args, i)); i += 1 }
+        else if a == "--start" { o.start = number(a, value_of(args, i)); i += 1 }
+        else if a == "--iterations" { o.iterations = number(a, value_of(args, i)); i += 1 }
+        else if a == "--minutes" { o.minutes = number(a, value_of(args, i)); i += 1 }
+        else if a == "--time-budget-ms" { o.time_budget_ms = number(a, value_of(args, i)); i += 1 }
+        else if a == "--findings" { o.findings = value_of(args, i); i += 1 }
+        else if a == "--known" { o.known = value_of(args, i); i += 1 }
+        else if a == "--replay" { o.replay = value_of(args, i); i += 1 }
+        else { usage("unknown option ${a}") }
         i += 1
+    }
+    if o.target != "all" && !targets::names().contains(o.target) {
+        usage("unknown target ${o.target}; --list shows the targets")
     }
     // A timed run goes until its time is up unless the caller also gave an iteration count.
     if o.minutes > 0 && !args.contains("--iterations") { o.iterations = 1000000000 }
@@ -103,15 +135,31 @@ fn add_regressions(c: corpus::Corpus) {
     }
 }
 
-fn is_known(known: Vec<string>, target: string, kind: string) -> bool {
-    for line in known {
-        if line.trim() == "${target} ${kind}" { return true }
+/// The path of a crash record for a marker read from disk: only a listed target survives in the name (anything else
+/// becomes "unknown"), and the numbers are formatted as numbers, so the name is always [a-z0-9-] under `dir`.
+/// wj-taint: sanitizer
+fn crash_path(dir: string, target: string, seed: int, iteration: int) -> string {
+    let mut safe = "unknown"
+    for n in targets::names() {
+        if n == target { safe = n }
     }
-    false
+    "${dir}/crash-${safe}-s${seed}-i${iteration}.case"
 }
 
-fn name_of(f: driver::Finding) -> string {
-    "${f.case.target}-${f.kind}-s${f.seed}-i${f.iteration}.case"
+fn write_marker(path: string, text: string) {
+    let _ = fs::write(path, text)
+}
+
+fn write_finding(path: string, text: string) {
+    let _ = fs::write(path, text)
+}
+
+fn say(line: string) {
+    println(line)
+}
+
+fn clock() -> int {
+    time::now().timestamp_millis()
 }
 
 fn main() {
@@ -129,7 +177,7 @@ fn main() {
         let text = fs::read_to_string(marker) ?? ""
         match casefile::parse(text) {
             Some(p) => {
-                let name = "${o.findings}/crash-${time::now().timestamp_millis()}.case"
+                let name = crash_path(o.findings, p.case.target, p.seed, p.iteration)
                 let _ = fs::write(name, casefile::render(p.case, "crash", "the run died on this case (trap, hang or out of memory)", p.seed, p.iteration))
                 println("CRASH recovered: ${name}")
                 exit_code = 1
@@ -141,55 +189,16 @@ fn main() {
     let c = corpus::load(3000)
     add_regressions(c)
     for line in c.loaded { println("corpus: ${line}") }
-    let known = (fs::read_to_string(o.known) ?? "").lines().collect()
+    let known_text = fs::read_to_string(o.known) ?? ""
+    for l in known::malformed(known_text) { println("fuzz: malformed line in ${o.known}: ${l}") }
+    if known::malformed(known_text).len() > 0 { process::exit(2) }
+    let known_list = known::parse(known_text)
     let started = time::now().timestamp_millis()
     let deadline = if o.minutes > 0 { started + o.minutes * 60000 } else { 0 }
-    let mut names: Vec<string> = []
-    if o.target == "all" { names = targets::names() } else { names = [o.target] }
-    let mut total = 0
-    let mut fresh = 0
-    let mut known_hits = 0
-    let mut seen: Vec<string> = []
-    let mut stopped = false
-    // Interleave the targets in slices so a time limit still covers every target.
-    let slice = 25
-    let mut done = 0
-    while done < o.iterations && !stopped {
-        let n = if o.iterations - done < slice { o.iterations - done } else { slice }
-        for t in names {
-            let mut k = 0
-            while k < n {
-                let it = o.start + done + k
-                let case = driver::make_case(t, o.seed, it, c)
-                let _ = fs::write(marker, casefile::render(case, "running", "", o.seed, it))
-                for f in driver::run_case(case, o.seed, it, o.time_budget_ms) {
-                    let key = "${t} ${f.kind}"
-                    if is_known(known, t, f.kind) {
-                        known_hits += 1
-                        if !seen.contains(key) {
-                            seen.push(key)
-                            println("KNOWN ${key} (${name_of(f)}): ${f.detail}")
-                        }
-                        continue
-                    }
-                    fresh += 1
-                    let reduced = if f.kind == "time-budget" { f.case } else { minimize::minimize_case(f.case, f.kind, 400) }
-                    let path = "${o.findings}/${name_of(f)}"
-                    let _ = fs::write(path, casefile::render(reduced, f.kind, f.detail, f.seed, f.iteration))
-                    println("FINDING ${key} seed ${f.seed} iteration ${f.iteration}: ${f.detail}")
-                    println("  repro: ${path}")
-                }
-                total += 1
-                k += 1
-                if deadline > 0 && time::now().timestamp_millis() > deadline { stopped = true; break }
-            }
-            if stopped { break }
-        }
-        done += n
-    }
+    let settings = session::Settings { target: o.target, seed: o.seed, start: o.start, iterations: o.iterations, deadline_ms: deadline, time_budget_ms: o.time_budget_ms, findings: o.findings, marker: marker }
+    let report = session::run(settings, c, known_list, write_marker, write_finding, say, clock)
     let _ = fs::remove_file(marker)
-    let secs = (time::now().timestamp_millis() - started) / 1000
-    println("fuzz: ${total} cases in ${secs}s, seed ${o.seed}, ${fresh} new finding(s), ${known_hits} known")
-    if fresh > 0 { exit_code = 1 }
+    if o.timing { eprintln("fuzz: ${(time::now().timestamp_millis() - started) / 1000}s elapsed") }
+    if report.fresh > 0 { exit_code = 1 }
     process::exit(exit_code)
 }

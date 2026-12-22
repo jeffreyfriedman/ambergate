@@ -1,6 +1,7 @@
 // The "in select" insertion mode (WHATWG HTML 13.2.6.4.16). Content of a select element is processed by the
 // in body rules except for the tags that shape the option list or end the select.
 use crate::dom::node::*
+use crate::html::tree_sites
 use crate::html::tree_driver
 use crate::html::tree_format
 use crate::html::tree_insert
@@ -32,7 +33,7 @@ fn close_select(tb: TreeBuilder) -> bool {
 fn formatting_outside_select(tb: TreeBuilder, name: string) -> bool {
     let mut i = tb.keys.len() as int - 1
     while i >= 0 {
-        tb.scan_steps += 1
+        tb.step(tree_sites::SELECT_OUTSIDE)
         if tb.keys[i] == name { return false }
         if tb.keys[i] == "select" { return true }
         i -= 1

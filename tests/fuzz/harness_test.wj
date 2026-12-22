@@ -5,9 +5,11 @@ use crate::fuzz::case::new_case
 use crate::fuzz::casefile
 use crate::fuzz::corpus
 use crate::fuzz::driver
+use crate::fuzz::known
 use crate::fuzz::minimize
 use crate::fuzz::mutate
 use crate::fuzz::rng::rng_for
+use crate::fuzz::session
 use crate::fuzz::targets
 
 @test
@@ -134,16 +136,6 @@ fn every_target_is_listed_and_known() {
     assert_eq(targets::check(new_case("no-such-target", "")).len() as int, 1)
 }
 
-fn known_findings() -> Vec<string> {
-    let text = fs::read_to_string("tests/fuzz/known.txt") ?? ""
-    let mut out: Vec<string> = []
-    for line in text.split("\n") {
-        let l = line.trim()
-        if l.len() > 0 && !l.starts_with("#") { out.push(l.to_string()) }
-    }
-    out
-}
-
 @test
 fn regression_corpus_replays_clean() {
     let files = fs::read_dir("tests/fuzz/corpus") ?? []
@@ -163,14 +155,76 @@ fn regression_corpus_replays_clean() {
 @test
 fn fixed_seed_smoke_over_every_target_is_clean() {
     let c = corpus::empty()
-    let known = known_findings()
+    let list = known::parse(fs::read_to_string("tests/fuzz/known.txt") ?? "")
     for t in targets::names() {
         for f in driver::run(t, 1, 0, 40, c, 0) {
             let key = "${f.case.target} ${f.kind}"
-            let mut is_known = false
-            for k in known { if k == key { is_known = true } }
-            if !is_known { println("${key}: ${f.detail}") }
-            assert(is_known)
+            let v = known::verdict(list, f.case.target, f.kind, f.value)
+            if v != known::KNOWN { println("${key}: ${f.detail}") }
+            assert_eq(v, known::KNOWN)
         }
+    }
+}
+
+fn no_mark(path: string, text: string) {}
+fn no_save(path: string, text: string) {}
+fn no_say(line: string) {}
+fn no_clock() -> int { 0 }
+
+fn session_lines(seed: int, iterations: int) -> string {
+    let s = session::Settings { target: "all", seed: seed, start: 0, iterations: iterations, deadline_ms: 0, time_budget_ms: 0, findings: "f", marker: "f/current.case" }
+    let r = session::run(s, corpus::empty(), [], no_mark, no_save, no_say, no_clock)
+    r.lines.join("\n")
+}
+
+@test
+fn same_seed_twice_reports_identical_bytes() {
+    let a = session_lines(1, 60)
+    let b = session_lines(1, 60)
+    assert_eq(a, b)
+    // The summary names the work done and no elapsed time.
+    assert(a.contains("fuzz: 420 cases, seed 1, 0 new finding(s), 0 known"))
+    assert(!a.contains("elapsed"))
+    assert(!a.contains(" in 0s"))
+}
+
+@test
+fn another_seed_reports_its_own_seed() {
+    assert(session_lines(2, 5).contains("seed 2"))
+}
+
+// The round trip must reach its void, raw-text and template branches at the fixed seed: a count of how often each ran.
+@test
+fn round_trip_reaches_void_raw_text_and_template_branches_at_seed_1() {
+    let c = corpus::empty()
+    let mut compared = 0
+    let mut voids = 0
+    let mut raws = 0
+    let mut templates = 0
+    for t in ["tree-document", "tree-fragment"] {
+        let mut i = 0
+        while i < 200 {
+            let hits = targets::round_trip_coverage(driver::make_case(t, 1, i, c))
+            compared += hits[0]
+            voids += hits[1]
+            raws += hits[2]
+            templates += hits[3]
+            i += 1
+        }
+    }
+    println("round trip at seed 1: compared ${compared}, void ${voids}, raw text ${raws}, template ${templates}")
+    assert(compared >= 100)
+    assert(voids >= 100)
+    assert(raws >= 100)
+    assert(templates >= 30)
+}
+
+@test
+fn round_trip_over_balanced_markup_is_clean_at_seed_1() {
+    let c = corpus::empty()
+    for t in ["tree-document", "tree-fragment"] {
+        let vs = driver::run(t, 1, 0, 150, c, 0)
+        for f in vs { println("${f.case.target}: ${f.kind}: ${f.detail}") }
+        assert_eq(vs.len() as int, 0)
     }
 }

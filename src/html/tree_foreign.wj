@@ -1,6 +1,7 @@
 // Foreign content (WHATWG HTML 13.2.6.5): SVG and MathML name and attribute adjustments, integration points and
 // the rules for tokens that arrive while the adjusted current node is in the SVG or MathML namespace.
 use crate::dom::node::*
+use crate::html::tree_sites
 use crate::html::token::Attribute
 use crate::html::tree_insert
 use crate::html::tree_sets
@@ -252,7 +253,7 @@ pub fn process(tb: TreeBuilder, t: TbToken) -> bool {
     let mut i = tb.open.len() as int - 1
     if tb.dom.local_name(tb.open[i]).to_ascii_lowercase() != t.name { tb.error("unexpected-end-tag") }
     while i > 0 {
-        tb.scan_steps += 1
+        tb.step(tree_sites::FOREIGN_PROCESS)
         let node = tb.open[i]
         if tb.dom.local_name(node).to_ascii_lowercase() == t.name {
             tree_stack::pop_until_node(tb, node)

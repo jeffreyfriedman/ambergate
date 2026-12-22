@@ -139,11 +139,12 @@ jobs:
           git status --porcelain | grep -q . && { git status --porcelain; echo "::error::fetched data is not ignored"; exit 1; } || true
 
   # Parser fuzzing, short and fixed: seed 1, a fixed number of iterations per target, no wall-clock budget, so the
-  # same commit gives the same verdict. Known slow paths are listed in tests/fuzz/known.txt and do not fail the run.
+  # same commit gives the same verdict. A known slow path is listed in tests/fuzz/known.txt with its scan site and a ceiling; any other, or one past its ceiling, fails.
   fuzz:
     name: Parser fuzz (fixed seed)
     needs: toolchain
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -157,10 +158,17 @@ jobs:
         run: wj test --interpret -j 2 tests/fuzz
       - name: Fuzz every target, seed 1
         run: wj run --interpret tools/fuzz --seed 1 --iterations 400
+      # The output is a pure function of the options: a second run must match the first byte for byte.
+      - name: Output is byte-identical across two runs
+        run: |
+          wj run --interpret tools/fuzz --seed 1 --iterations 100 > "$RUNNER_TEMP/fuzz-a.log"
+          wj run --interpret tools/fuzz --seed 1 --iterations 100 > "$RUNNER_TEMP/fuzz-b.log"
+          cmp "$RUNNER_TEMP/fuzz-a.log" "$RUNNER_TEMP/fuzz-b.log"
       - name: Findings
-        if: failure()
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: fuzz-findings
           path: .wj-cache/fuzz/findings
+          include-hidden-files: true
           if-no-files-found: ignore

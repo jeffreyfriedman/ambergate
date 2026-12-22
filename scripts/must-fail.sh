@@ -96,5 +96,26 @@ run_mutant src/fuzz/rng.wj '(self.src.next_u31() / 64) % n' 'self.src.next_u31()
 run_mutant src/fuzz/casefile.wj 'let input = text[at + 5..]' 'let input = text[at + 4..]' fuzz-casefile-input-offset tests/fuzz
 run_mutant src/extract/markdown.wj 'if strike_depth == 0 {' 'if true {' markdown-nested-strike-fence tests/fuzz
 run_mutant src/css/serialize.wj '"#${serialize_name(value, is_id)}"' '"#${serialize_name(value, false)}"' css-id-hash-start-escape tests/css
+# The step budget: a new quadratic scan must fail the run even with known.txt in force (known.txt covers no site that
+# deep nesting uses), whether it reports no site or borrows the name of a site that is listed elsewhere.
+run_mutant src/html/tree_stack.wj 'tb.keys.push(key)
+    tb.on_stack.insert(el.index)' 'tb.keys.push(key)
+    for _k in tb.keys { tb.scan_steps += 1 }
+    tb.on_stack.insert(el.index)' fuzz-step-budget-new-quadratic-scan tests/fuzz
+run_mutant src/html/tree_stack.wj 'tb.keys.push(key)
+    tb.on_stack.insert(el.index)' 'tb.keys.push(key)
+    for _k in tb.keys { tb.step(tree_sites::STACK_IN_SCOPE) }
+    tb.on_stack.insert(el.index)' fuzz-step-budget-quadratic-scan-under-a-site-name tests/fuzz
+run_mutant src/fuzz/known.wj 'if value <= k.ceiling { return KNOWN }' 'if true { return KNOWN }' fuzz-known-ignores-ceiling tests/fuzz
+run_mutant src/fuzz/known.wj 'if k.target == target && k.kind == kind {' 'if k.target == target {' fuzz-known-matches-whole-target tests/fuzz
+run_mutant src/fuzz/targets.wj 'let steps = if site == 0 { r.scan_steps - attributed } else { r.site_steps[site] }' 'let steps = if site == 0 { 0 } else { r.site_steps[site] }' fuzz-step-budget-drops-unattributed-work tests/fuzz
+# Deterministic output: a wall-clock reading in the report must turn the same-seed test red.
+run_mutant src/fuzz/session.wj '${r.total} cases, seed' '${r.total} cases in ${std::time::now().timestamp_millis()} ms, seed' fuzz-report-prints-wall-clock tests/fuzz
+# The round-trip oracle's void, raw-text and template branches: each fault must turn tests/fuzz red.
+run_mutant src/fuzz/oracle_html.wj 'if html && is_void(d.local_name(node)) {' 'if html && false && is_void(d.local_name(node)) {' fuzz-serializer-closes-void-elements tests/fuzz
+run_mutant src/fuzz/oracle_html.wj 'out += d.data(node)
+                raws += 1' 'out += escape(d.data(node), false)
+                raws += 1' fuzz-serializer-escapes-raw-text tests/fuzz
+run_mutant src/fuzz/oracle_html.wj 'from = d.template_contents(node)' 'from = node' fuzz-serializer-drops-template-contents tests/fuzz
 if [ "$FAIL" -ne 0 ]; then echo "must-fail gate: FAILED"; exit 1; fi
 echo "must-fail gate: ok"

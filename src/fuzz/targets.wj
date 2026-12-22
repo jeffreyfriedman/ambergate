@@ -16,6 +16,8 @@ use crate::fuzz::oracle_tree
 use crate::fuzz::violation::Violation
 use crate::fuzz::violation::brief
 use crate::fuzz::violation::violation
+use crate::fuzz::violation::violation_with
+use crate::html::tree_sites
 use crate::html::core::Tokenizer
 use crate::html::errors
 use crate::html::parse
@@ -26,10 +28,48 @@ pub fn names() -> Vec<string> {
     ["tokenizer", "tree-document", "tree-fragment", "url", "css-tokenizer", "css-parser", "extract"]
 }
 
-/// Tree-builder work allowed per input: stack elements examined, as counted by the parser itself. Linear parses stay
-/// far below it; a parse above it is a superlinear path.
+/// Tree-builder work allowed per input unit (a token or a code point): stack elements examined at one scan site, as
+/// counted by the parser itself. Linear parses stay far below it; a site above it is a superlinear path.
+pub const STEPS_PER_UNIT: int = 64
+const STEP_SLACK: int = 5000
+
+/// The step budget for an input of that size.
 pub fn step_budget(code_points: int, tokens: int) -> int {
-    64 * (tokens + code_points) + 5000
+    STEPS_PER_UNIT * (tokens + code_points) + STEP_SLACK
+}
+
+/// Steps above the fixed slack, per input unit and rounded up: the measure that known.txt ceilings bound.
+pub fn steps_per_unit(steps: int, code_points: int, tokens: int) -> int {
+    let units = if tokens + code_points < 1 { 1 } else { tokens + code_points }
+    if steps <= STEP_SLACK { return 0 }
+    (steps - STEP_SLACK + units - 1) / units
+}
+
+/// One finding per scan site that is over budget, named by the site (kind tree-steps-<site>). Work that no site
+/// reported shows up as the site "unattributed", which no known.txt line may legitimately cover. When no single site is
+/// over budget but the total is, the finding is tree-steps-total.
+pub fn step_violations(r: crate::html::parse::ParseResult, n: int) -> Vec<Violation> {
+    let mut out: Vec<Violation> = []
+    let mut attributed = 0
+    let mut site = 1
+    while site < tree_sites::COUNT {
+        attributed += r.site_steps[site]
+        site += 1
+    }
+    site = 0
+    while site < tree_sites::COUNT {
+        let steps = if site == 0 { r.scan_steps - attributed } else { r.site_steps[site] }
+        let v = steps_per_unit(steps, n, r.tokens)
+        if v > STEPS_PER_UNIT {
+            out.push(violation_with("tree-steps-${tree_sites::name(site)}", v, "${steps} steps at ${tree_sites::name(site)} for ${n} code points and ${r.tokens} tokens (${v} per unit)"))
+        }
+        site += 1
+    }
+    if out.len() == 0 && r.scan_steps > step_budget(n, r.tokens) {
+        let v = steps_per_unit(r.scan_steps, n, r.tokens)
+        out.push(violation_with("tree-steps-total", v, "${r.scan_steps} steps in total for ${n} code points and ${r.tokens} tokens (${v} per unit)"))
+    }
+    out
 }
 
 fn code_points(s: string) -> int {
@@ -85,22 +125,19 @@ fn check_parse(c: Case, fragment: bool) -> Vec<Violation> {
     let tree = oracle_tree::check_tree(r.dom, r.root, fragment)
     for v in tree { out.push(v) }
     if tree.len() > 0 { return out }
-    if r.scan_steps > step_budget(n, r.tokens) {
-        out.push(violation("tree-steps", "${r.scan_steps} stack steps for ${n} code points and ${r.tokens} tokens"))
-    }
+    for v in step_violations(r, n) { out.push(v) }
     for v in round_trip(c, r.dom, r.root, fragment) { out.push(v) }
     out
 }
 
-// Serialize, parse, serialize again: stable for the subset of trees the standard guarantees survive.
-fn round_trip(c: Case, d: crate::dom::document::Document, root: NodeId, fragment: bool) -> Vec<Violation> {
-    let mut out: Vec<Violation> = []
-    if c.scripting { return out }
-    // The part of the tree under test: the body of a document, or the fragment itself when its context is a body-like element.
+// The part of the tree the round trip compares, or none when this case is outside it: the body of a document, or the
+// fragment itself when its context is a body-like element.
+fn round_trip_subject(c: Case, d: crate::dom::document::Document, root: NodeId, fragment: bool) -> NodeId {
+    if c.scripting { return NodeId::none() }
     let mut under = root
     if fragment {
         let ctx = context_parts(c.context)
-        if ctx.0 != HTML_NS || (ctx.1 != "div" && ctx.1 != "body" && ctx.1 != "span") { return out }
+        if ctx.0 != HTML_NS || (ctx.1 != "div" && ctx.1 != "body" && ctx.1 != "span") { return NodeId::none() }
     } else {
         under = NodeId::none()
         for h in d.children(root) {
@@ -110,16 +147,39 @@ fn round_trip(c: Case, d: crate::dom::document::Document, root: NodeId, fragment
                 }
             }
         }
-        if under.is_none() { return out }
+        if under.is_none() { return NodeId::none() }
     }
-    if !oracle_html::round_trip_applies(d, under) { return out }
+    if !oracle_html::round_trip_applies(d, under) { return NodeId::none() }
+    under
+}
+
+// Serialize, parse, serialize again: stable for the subset of trees the standard guarantees survive.
+fn round_trip(c: Case, d: crate::dom::document::Document, root: NodeId, fragment: bool) -> Vec<Violation> {
+    let mut out: Vec<Violation> = []
+    let under = round_trip_subject(c, d, root, fragment)
+    if under.is_none() { return out }
     let s1 = oracle_html::serialize_children_html(d, under)
     let r2 = parse::parse_fragment(s1, HTML_NS, "body")
     let s2 = oracle_html::serialize_children_html(r2.dom, r2.root)
     if s1 != s2 {
         out.push(violation("serialize-stable", "serialize, parse, serialize changed the text: ${brief(s1)} then ${brief(s2)}"))
+    } else if oracle_html::node_count(d, under) != oracle_html::node_count(r2.dom, r2.root) {
+        out.push(violation("serialize-shape", "the tree had ${oracle_html::node_count(d, under)} nodes and its serialization parses to ${oracle_html::node_count(r2.dom, r2.root)}: ${brief(s1)}"))
     }
     out
+}
+
+/// How a tree case exercises the round trip: [1 if the case is in the compared subset else 0, void elements written,
+/// raw-text strings written unescaped, template contents serialized]. For tests that prove the oracle's branches are
+/// reached; the counts of a case outside the subset are zero.
+pub fn round_trip_coverage(c: Case) -> Vec<int> {
+    let fragment = c.target == "tree-fragment"
+    let ctx = context_parts(c.context)
+    let r = if fragment { parse::parse_fragment_scripting(c.input, ctx.0, ctx.1, c.scripting) } else { parse::parse_document_scripting(c.input, c.scripting) }
+    let under = round_trip_subject(c, r.dom, r.root, fragment)
+    if under.is_none() { return [0, 0, 0, 0] }
+    let s = oracle_html::serialize_counted(r.dom, under)
+    [1, s.voids, s.raws, s.templates]
 }
 
 // ---- url ----

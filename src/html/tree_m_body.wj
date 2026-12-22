@@ -1,6 +1,7 @@
 // The "in body" insertion mode (WHATWG HTML 13.2.6.4.7): character, comment and start tag rules. End tag rules
 // live in tree_m_body_end.
 use crate::dom::html_ops
+use crate::html::tree_sites
 use crate::dom::node::*
 use crate::html::state::State
 use crate::html::tree_adoption
@@ -92,7 +93,7 @@ fn start_list_item(tb: TreeBuilder, t: TbToken) {
     let is_li = t.name == "li"
     let mut i = tb.keys.len() as int - 1
     while i >= 0 {
-        tb.scan_steps += 1
+        tb.step(tree_sites::LIST_ITEM)
         let k = tb.keys[i]
         let closes = if is_li { k == "li" } else { k == "dd" || k == "dt" }
         if closes {
@@ -112,7 +113,7 @@ fn start_a(tb: TreeBuilder, t: TbToken) {
     let mut i = tb.fmt.len() as int - 1
     let mut existing = NodeId::none()
     while i >= 0 {
-        tb.scan_steps += 1
+        tb.step(tree_sites::START_A)
         let e = tb.fmt[i]
         if e.is_none() { break }
         if tb.dom.local_name(e) == "a" {

@@ -2,6 +2,7 @@
 // creation from a token, character, comment and processing instruction insertion. Foster parenting only scans the
 // stack when the current node is a table part, so ordinary insertion stays O(1).
 use crate::dom::html_ops
+use crate::html::tree_sites
 use crate::dom::node::*
 use crate::html::state::State
 use crate::html::token::Attribute
@@ -16,7 +17,7 @@ fn is_table_part_key(k: string) -> bool {
 fn last_key_index(tb: TreeBuilder, key: string) -> int {
     let mut i = tb.keys.len() as int - 1
     while i >= 0 {
-        tb.scan_steps += 1
+        tb.step(tree_sites::INSERT_LAST_KEY)
         if tb.keys[i] == key { return i }
         i -= 1
     }
