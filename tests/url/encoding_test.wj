@@ -21,7 +21,7 @@ fn windows_1252_queries_use_single_bytes() {
 
 @test
 fn unmappable_characters_become_numeric_references() {
-    assert_eq(query_of("http://h/?\u{6C34}", "windows-1252"), "&%2327700;")
+    assert_eq(query_of("http://h/?\u{6C34}", "windows-1252"), "%26%2327700%3B")
 }
 
 @test
@@ -35,4 +35,21 @@ fn the_path_is_always_utf8() {
         Ok(u) => assert_eq(u.serialize_path(), "/%C3%A9"),
         Err(e) => assert(false, e),
     }
+}
+
+@test
+fn numeric_reference_ignores_the_percent_encode_set() {
+    assert_eq(query_of("http://h/?a\u{6C34}b", "windows-1252"), "a%26%2327700%3Bb")
+}
+
+@test
+fn non_special_urls_use_utf8_for_the_query() {
+    assert_eq(query_of("foo://h/?\u{E9}", "windows-1252"), "%C3%A9")
+}
+
+@test
+fn ws_and_wss_use_utf8_for_the_query() {
+    assert_eq(query_of("ws://h/?\u{E9}", "windows-1252"), "%C3%A9")
+    assert_eq(query_of("wss://h/?\u{E9}", "windows-1252"), "%C3%A9")
+    assert_eq(query_of("https://h/?\u{E9}", "windows-1252"), "%E9")
 }

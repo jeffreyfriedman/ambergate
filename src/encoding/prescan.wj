@@ -15,6 +15,8 @@ pub struct Attr {
     pub value: string,
     // Where the next read starts; -1 when there was no attribute (a ">" or the end of the bytes).
     pub next: int,
+    // True when the input (or the prescan's byte limit) ended in the middle of the attribute: the prescan aborts.
+    pub ran_out: bool,
 }
 
 fn at(bytes: Vec<int>, i: int) -> int {
@@ -30,11 +32,12 @@ pub fn get_attribute(bytes: Vec<int>, pos0: int) -> Attr {
     let n = bytes.len() as int
     let mut pos = pos0
     while pos < n && is_space_or_slash(bytes[pos]) { pos += 1 }
-    if pos >= n || bytes[pos] == 62 { return Attr { name: "", value: "", next: -1 } }
+    if pos >= n || bytes[pos] == 62 { return Attr { name: "", value: "", next: -1, ran_out: pos >= n } }
     let mut name: Vec<int> = []
     let mut value: Vec<int> = []
     // Name: up to "=", whitespace, "/" or ">".
     let mut has_value = false
+    let mut ran_out = false
     while pos < n {
         let c = bytes[pos]
         if c == 61 && name.len() > 0 {
@@ -45,6 +48,7 @@ pub fn get_attribute(bytes: Vec<int>, pos0: int) -> Attr {
         if is_ascii_ws(c) {
             // Whitespace after the name: a value follows only when the next non-space byte is "=".
             while pos < n && is_ascii_ws(bytes[pos]) { pos += 1 }
+            if pos >= n { ran_out = true }
             if at(bytes, pos) == 61 {
                 pos += 1
                 has_value = true
@@ -55,8 +59,10 @@ pub fn get_attribute(bytes: Vec<int>, pos0: int) -> Attr {
         name.push(ascii_lower(c))
         pos += 1
     }
+    if pos >= n && !has_value { ran_out = true }
     if has_value {
         while pos < n && is_ascii_ws(bytes[pos]) { pos += 1 }
+        if pos >= n { ran_out = true }
         if pos < n {
             let q = bytes[pos]
             if q == 34 || q == 39 {
@@ -65,16 +71,17 @@ pub fn get_attribute(bytes: Vec<int>, pos0: int) -> Attr {
                     value.push(ascii_lower(bytes[pos]))
                     pos += 1
                 }
-                if pos < n { pos += 1 }
+                if pos < n { pos += 1 } else { ran_out = true }
             } else if q != 62 {
                 while pos < n && !is_ascii_ws(bytes[pos]) && bytes[pos] != 62 {
                     value.push(ascii_lower(bytes[pos]))
                     pos += 1
                 }
+                if pos >= n { ran_out = true }
             }
         }
     }
-    Attr { name: from_cps(name), value: from_cps(value), next: pos }
+    Attr { name: from_cps(name), value: from_cps(value), next: pos, ran_out: ran_out }
 }
 
 fn matches_ci(bytes: Vec<int>, pos: int, word: string) -> bool {
@@ -179,6 +186,69 @@ fn prescan_result(charset: string) -> string {
     charset
 }
 
+fn matches_bytes(bytes: Vec<int>, want: Vec<int>) -> bool {
+    let mut i = 0
+    while i < want.len() as int {
+        if at(bytes, i) != want[i] { return false }
+        i += 1
+    }
+    true
+}
+
+fn find_byte(bytes: Vec<int>, from: int, b: int) -> int {
+    let mut i = from
+    while i < bytes.len() as int {
+        if bytes[i] == b { return i }
+        i += 1
+    }
+    -1
+}
+
+/// get an XML encoding: the encoding named by an `<?xml ... encoding="..."?>` declaration at the very start of the
+/// bytes, or "" when there is none. UTF-16 becomes UTF-8.
+pub fn get_xml_encoding(bytes: Vec<int>) -> string {
+    if !matches_bytes(bytes, [0x3C, 0x3F, 0x78, 0x6D, 0x6C]) { return "" }
+    let end = find_byte(bytes, 0, 62)
+    if end < 0 { return "" }
+    let word = to_cps("encoding")
+    let mut p = -1
+    let mut i = 0
+    while i + 8 <= end && p < 0 {
+        if matches_bytes_at(bytes, i, word) { p = i }
+        i += 1
+    }
+    if p < 0 { return "" }
+    p += 8
+    while p < bytes.len() as int && bytes[p] <= 32 { p += 1 }
+    if at(bytes, p) != 61 { return "" }
+    p += 1
+    while p < bytes.len() as int && bytes[p] <= 32 { p += 1 }
+    let q = at(bytes, p)
+    if q != 34 && q != 39 { return "" }
+    p += 1
+    let e = find_byte(bytes, p, q)
+    if e < 0 { return "" }
+    let mut label: Vec<int> = []
+    let mut j = p
+    while j < e {
+        if bytes[j] <= 32 { return "" }
+        label.push(bytes[j])
+        j += 1
+    }
+    let enc = get_encoding(from_cps(label))
+    if enc == "UTF-16LE" || enc == "UTF-16BE" { return "UTF-8" }
+    enc
+}
+
+fn matches_bytes_at(bytes: Vec<int>, pos: int, want: Vec<int>) -> bool {
+    let mut i = 0
+    while i < want.len() as int {
+        if at(bytes, pos + i) != want[i] { return false }
+        i += 1
+    }
+    true
+}
+
 /// prescan a byte stream to determine its encoding: looks at the first `PRESCAN_LIMIT` bytes and returns the
 /// encoding name a `<meta>` declares, or "" when there is none.
 pub fn prescan(all: Vec<int>) -> string {
@@ -189,6 +259,9 @@ pub fn prescan(all: Vec<int>) -> string {
         k += 1
     }
     let n = bytes.len() as int
+    // Prescan for UTF-16 XML declarations: "<?x" in either byte order.
+    if matches_bytes(bytes, [0x3C, 0x00, 0x3F, 0x00, 0x78, 0x00]) { return "UTF-16LE" }
+    if matches_bytes(bytes, [0x00, 0x3C, 0x00, 0x3F, 0x00, 0x78]) { return "UTF-16BE" }
     let mut pos = 0
     while pos < n {
         let c = bytes[pos]
@@ -207,10 +280,12 @@ pub fn prescan(all: Vec<int>) -> string {
             let mut got_pragma = false
             let mut need_pragma = -1
             let mut charset = ""
-            let mut have_charset = false
+            // The three states of the spec's charset: 0 null, 1 failure (an unknown label), 2 an encoding.
+            let mut charset_state = 0
             let mut more = true
             while more {
                 let a = get_attribute(bytes, pos)
+                if a.ran_out { return get_xml_encoding(bytes) }
                 if a.next < 0 {
                     more = false
                     pos = if pos < n { pos } else { n }
@@ -223,22 +298,22 @@ pub fn prescan(all: Vec<int>) -> string {
                     if a.name == "http-equiv" {
                         if a.value == "content-type" { got_pragma = true }
                     } else if a.name == "content" {
-                        if !have_charset {
+                        if charset_state == 0 {
                             let e = extract_from_content(a.value)
                             if e != "" {
                                 charset = e
-                                have_charset = true
+                                charset_state = 2
                                 need_pragma = 1
                             }
                         }
                     } else if a.name == "charset" {
                         charset = get_encoding(a.value)
-                        have_charset = charset != ""
+                        charset_state = if charset != "" { 2 } else { 1 }
                         need_pragma = 0
                     }
                 }
             }
-            if need_pragma >= 0 && have_charset && !(need_pragma == 1 && !got_pragma) {
+            if need_pragma >= 0 && charset_state == 2 && !(need_pragma == 1 && !got_pragma) {
                 return prescan_result(charset)
             }
         } else if (c == 60 && is_ascii_alpha(at(bytes, pos + 1)))
@@ -249,6 +324,7 @@ pub fn prescan(all: Vec<int>) -> string {
             let mut more = true
             while more {
                 let a = get_attribute(bytes, pos)
+                if a.ran_out { return get_xml_encoding(bytes) }
                 if a.next < 0 { more = false } else { pos = a.next }
             }
         } else if at(bytes, pos + 1) == 33 || at(bytes, pos + 1) == 47 || at(bytes, pos + 1) == 63 {
@@ -257,5 +333,5 @@ pub fn prescan(all: Vec<int>) -> string {
             pos += 1
         }
     }
-    ""
+    get_xml_encoding(bytes)
 }

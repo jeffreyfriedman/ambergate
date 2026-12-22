@@ -617,7 +617,10 @@ impl Parser {
             if self.url.is_special() {
                 set = EncodeSet::SpecialQuery
             }
-            self.url.query += percent_encode_after_encoding(self.buffer, self.query_encoding, set)
+            // The query state: a non-UTF-8 encoding applies only to special URLs other than ws and wss.
+            let mut enc = self.query_encoding
+            if !self.url.is_special() || self.url.scheme == "ws" || self.url.scheme == "wss" { enc = "UTF-8" }
+            self.url.query += percent_encode_after_encoding(self.buffer, enc, set)
             self.buffer = []
             if c == 35 {
                 self.url.has_fragment = true

@@ -97,3 +97,13 @@ run_mutant src/encoding/encoder.wj 'push_text(out, "&#${cp};")' 'push_text(out, 
 run_mutant src/html/parse_bytes.wj "if !s.is_certain() {" "if false {" encoding-html-never-reparses tests/html/parse_bytes_test.wj
 if [ "$FAIL" -ne 0 ]; then echo "must-fail gate: FAILED"; exit 1; fi
 echo "must-fail gate: ok"
+run_mutant src/encoding/prescan.wj "if a.ran_out { return get_xml_encoding(bytes) }
+                if a.next < 0 {" "if a.next < 0 {" encoding-prescan-accepts-cut-off-attribute tests/encoding
+run_mutant src/encoding/prescan.wj "if charset_state == 0 {" "if charset_state != 2 {" encoding-prescan-content-after-failed-charset tests/encoding
+run_mutant src/url/encode.wj 'Err(c) => { out += "%26%23${c}%3B" },' 'Err(c) => { out += "&%23${c};" },' url-numeric-reference-shape tests/url/encoding_test.wj
+run_mutant src/url/parser.wj 'if !self.url.is_special() || self.url.scheme == "ws" || self.url.scheme == "wss" { enc = "UTF-8" }' '' url-query-encoding-always-document tests/url/encoding_test.wj
+run_mutant src/url/parser.wj 'if !self.url.is_special() || self.url.scheme == "ws" || self.url.scheme == "wss" { enc = "UTF-8" }' 'if !self.url.is_special() { enc = "UTF-8" }' url-query-ws-uses-document-encoding tests/url/encoding_test.wj
+run_mutant src/encoding/prescan.wj "    get_xml_encoding(bytes)
+}" '    ""
+}' encoding-prescan-no-xml-fallback tests/encoding
+run_mutant src/encoding/decoder.wj "self.bom_seen = seen" "" encoding-bom-seen-lost-after-fatal tests/encoding

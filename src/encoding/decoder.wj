@@ -123,7 +123,14 @@ impl Decoder {
                 out = rest
             }
         }
-        if self.failed || !stream { self.reset() }
+        if !stream {
+            self.reset()
+        } else if self.failed {
+            // A fatal error while streaming leaves the standard's do-not-flush flag set, so the BOM decision stands.
+            let seen = self.bom_seen
+            self.reset()
+            self.bom_seen = seen
+        }
         out
     }
 }

@@ -1,5 +1,5 @@
 // Percent-encode sets, percent-encode and percent-decode (WHATWG URL Standard section 1.3).
-use crate::encoding::encoder::encode_html
+use crate::encoding::encoder::encode_fatal
 use crate::url::codepoints::utf8_encode
 use crate::url::codepoints::utf8_decode
 use crate::url::codepoints::pct_byte
@@ -87,11 +87,19 @@ pub fn percent_encode_cp(c: int, set: EncodeSet) -> string {
 /// the set, is percent-encoded. "UTF-8" gives the same result as `percent_encode_cps`.
 pub fn percent_encode_after_encoding(cps: Vec<int>, encoding: string, set: EncodeSet) -> string {
     let mut out = ""
-    for b in encode_html(encoding, cps) {
-        if b < 128 && !in_set(set, b) {
-            out += cp_str(b)
-        } else {
-            out += pct_byte(b)
+    for cp in cps {
+        match encode_fatal(encoding, [cp]) {
+            Ok(bytes) => {
+                for b in bytes {
+                    if b < 128 && !in_set(set, b) {
+                        out += cp_str(b)
+                    } else {
+                        out += pct_byte(b)
+                    }
+                }
+            },
+            // Step 7.4: the numeric reference is appended as "%26%23", the decimal value and "%3B", whatever the set.
+            Err(c) => { out += "%26%23${c}%3B" },
         }
     }
     out

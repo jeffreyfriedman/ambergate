@@ -140,3 +140,57 @@ fn change_the_encoding_rules() {
     let ud = change_encoding("UTF-8", "x-user-defined")
     assert_eq(ud.encoding, "windows-1252")
 }
+
+fn padded(prefix_len: int, tail: string) -> string {
+    let mut s = "<!DOCTYPE html><title>"
+    while s.len() < prefix_len { s += "x" }
+    s + tail
+}
+
+@test
+fn attribute_cut_off_by_the_1024_byte_limit_gives_nothing() {
+    // The value "iso-8859-15" would be read as "iso-8859-1" if the limit were taken as its end.
+    assert_eq(pre(padded(1024 - 25, "<meta charset=\"iso-8859-15\">")), "")
+    // Unquoted value cut by the limit.
+    assert_eq(pre(padded(1024 - 22, "<meta charset=iso-8859-15>")), "")
+}
+
+@test
+fn attribute_cut_off_by_the_end_of_input_gives_nothing() {
+    assert_eq(pre("<meta charset=koi8-r"), "")
+    assert_eq(pre("<meta charset=\"koi8-r"), "")
+    assert_eq(pre("<meta charset"), "")
+    assert_eq(pre("<meta charset="), "")
+    assert_eq(pre("<p class=a"), "")
+}
+
+@test
+fn a_complete_attribute_before_the_limit_still_counts() {
+    assert_eq(pre(padded(1024 - 40, "<meta charset=\"koi8-r\">")), "KOI8-R")
+}
+
+@test
+fn unknown_charset_label_blocks_a_later_content() {
+    assert_eq(pre("<meta charset=bogus http-equiv=content-type content=\"text/html;charset=koi8-r\">"), "")
+    // A content that came first is replaced by the failing charset attribute.
+    assert_eq(pre("<meta http-equiv=content-type content=\"text/html;charset=koi8-r\" charset=bogus>"), "")
+    // Without a charset attribute the content still applies.
+    assert_eq(pre("<meta http-equiv=content-type content=\"text/html;charset=koi8-r\">"), "KOI8-R")
+}
+
+@test
+fn utf16_xml_declarations_are_recognised() {
+    assert_eq(prescan([0x3C, 0x00, 0x3F, 0x00, 0x78, 0x00, 0x6D, 0x00]), "UTF-16LE")
+    assert_eq(prescan([0x00, 0x3C, 0x00, 0x3F, 0x00, 0x78, 0x00, 0x6D]), "UTF-16BE")
+}
+
+@test
+fn xml_encoding_is_the_fallback_when_no_meta_decides() {
+    assert_eq(pre("<?xml version=\"1.0\" encoding=\"koi8-r\"?><p>x"), "KOI8-R")
+    assert_eq(pre("<?xml encoding='UTF-16'?>"), "UTF-8")
+    assert_eq(pre("<?xml version=\"1.0\"?>"), "")
+    assert_eq(pre("<?xml encoding=\"bogus\"?>"), "")
+    assert_eq(pre("<p>no declaration encoding=\"koi8-r\""), "")
+    // A meta still wins over the declaration.
+    assert_eq(pre("<?xml encoding=\"koi8-r\"?><meta charset=iso-8859-2>"), "ISO-8859-2")
+}

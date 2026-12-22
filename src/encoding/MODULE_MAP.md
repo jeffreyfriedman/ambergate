@@ -12,7 +12,7 @@ and code points are `Vec<int>`.
 | `decoder.wj` | the streaming `Decoder` (options fatal and ignore_bom, BOM rule, reset), `decode_all` |
 | `dec_utf8.wj`, `dec_utf16.wj`, `dec_single.wj` | the per-encoding decode steps (UTF-8, UTF-16LE/BE, single-byte, x-user-defined, replacement) |
 | `encoder.wj` | UTF-8 and single-byte encoders, HTML numeric-reference mode, fatal mode, `output_encoding` |
-| `prescan.wj` | meta prescan of the first 1024 bytes, attribute reading, extract-from-content |
+| `prescan.wj` | meta prescan of the first 1024 bytes (UTF-16 `<?x` check, abort on a cut-off attribute, XML-encoding fallback), attribute reading, extract-from-content |
 | `sniff.wj` | `sniff` (BOM, transport, prescan, default windows-1252) with `Confidence`, `change_encoding`, `decode_text` |
 | `text.wj` | small string and code point helpers |
 | `conformance.wj` | the WPT `encoding/` data-driven runner behind `scripts/encoding_report.wj` |
