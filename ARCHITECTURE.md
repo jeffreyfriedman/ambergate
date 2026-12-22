@@ -1,6 +1,6 @@
 # Architecture
 
-Amberlit is **hexagonal at the edges and a staged pipeline in the core.** Ports and adapters sit wherever the engine
+Ambergate is **hexagonal at the edges and a staged pipeline in the core.** Ports and adapters sit wherever the engine
 meets the outside world or a swappable engine; inside, a page load is a sequence of stages, each a pure function of its
 inputs and the ports it is handed.
 
@@ -87,7 +87,7 @@ are naturally parallel over subtrees) where it does not change results.
 
 ## Building on Windjammer packages
 
-Amberlit uses Windjammer's own libraries wherever they fit, and improves them when they do not:
+Ambergate uses Windjammer's own libraries wherever they fit, and improves them when they do not:
 
 - **windjammer-ui**: its layout engine for flex and grid containers (block and inline flow are ours), its text shaping
   and line layout, its paint backends (CPU for headless screenshots, GPU for windows) and its accessibility tree

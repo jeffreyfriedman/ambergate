@@ -1,4 +1,4 @@
-//! Front ends for people: today the `amberlit` command line, later a windowed browser shell on windjammer-ui.
+//! Front ends for people: today the `ambergate` command line, later a windowed browser shell on windjammer-ui.
 //! A shell only parses its input and calls the engine; it holds no engine state of its own.
 
 pub mod cli

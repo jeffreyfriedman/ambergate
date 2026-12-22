@@ -1,4 +1,4 @@
-# Contributing to Amberlit
+# Contributing to Ambergate
 
 Thank you for helping build an engine. A few rules keep it fast to review and safe to depend on.
 

@@ -1,4 +1,4 @@
-//! The `amberlit` command line. `run_cli` takes the arguments after the program name and returns what to print and
+//! The `ambergate` command line. `run_cli` takes the arguments after the program name and returns what to print and
 //! the exit status, so every command is testable without starting a process.
 
 use std::fs
@@ -11,7 +11,7 @@ pub struct CliOutcome {
 
 pub const VERSION: string = "0.1.0"
 
-pub const USAGE: string = "usage: amberlit <command>\n\ncommands:\n  version            print the engine version\n  parse-html <file>  parse an HTML file (the parser lands in milestone M0)"
+pub const USAGE: string = "usage: ambergate <command>\n\ncommands:\n  version            print the engine version\n  parse-html <file>  parse an HTML file (the parser lands in milestone M0)"
 
 fn ok(text: string) -> CliOutcome {
     CliOutcome { stdout: text, stderr: "", status: 0 }
@@ -27,24 +27,24 @@ pub fn run_cli(args: Vec<string>) -> CliOutcome {
     }
     let cmd = args[0]
     if cmd == "version" || cmd == "--version" {
-        return ok("amberlit ${VERSION}")
+        return ok("ambergate ${VERSION}")
     }
     if cmd == "help" || cmd == "--help" {
         return ok(USAGE)
     }
     if cmd == "parse-html" {
         if args.len() != 2 {
-            return fail("usage: amberlit parse-html <file>", 2)
+            return fail("usage: ambergate parse-html <file>", 2)
         }
         return parse_html(args[1])
     }
-    fail("amberlit: unknown command `${cmd}`\n${USAGE}", 2)
+    fail("ambergate: unknown command `${cmd}`\n${USAGE}", 2)
 }
 
 // Stub until the tokenizer and tree builder land: reads the file and reports its size.
 fn parse_html(path: string) -> CliOutcome {
     match fs.read_bytes(path) {
         Ok(bytes) => ok("parse-html: read ${bytes.len()} bytes from ${path}; the HTML parser is not wired in yet"),
-        Err(e) => fail("amberlit: cannot read ${path}: ${e}", 1),
+        Err(e) => fail("ambergate: cannot read ${path}: ${e}", 1),
     }
 }
