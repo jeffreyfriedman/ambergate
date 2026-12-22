@@ -3,7 +3,12 @@ name = "amberlit"
 version = "0.1.0"
 edition = "2025"
 
+# The library (src/lib.wj) is the engine; the `amberlit` program is its command-line front end.
 [lib]
+
+[[bin]]
+name = "amberlit"
+path = "src/main.wj"
 
 [dependencies]
 
@@ -12,3 +17,18 @@ edition = "2025"
 [profile.release]
 opt-level = 3
 lto = true
+
+# Files are read only inside the project for now; network access will go through the Fetcher port, never std.
+[capabilities]
+fs.read = ["./**"]
+
+# Windjammer compiler pin (see README.md, "Toolchain").
+# `wj` is the compiler's source key: the ten hex digits after `+` in `wj --version`. CI builds the public commit named
+# by WINDJAMMER_REF in .github/workflows/ci.yml and fails when the built wj does not report this key.
+[toolchain]
+wj = "0d4b42e052"
+repo = "https://github.com/jeffreyfriedman/windjammer.git"
+
+# tools/ is a project of its own (tools/wj.toml) with its own grants; it is checked when its scripts run.
+[check]
+exclude = ["tools"]

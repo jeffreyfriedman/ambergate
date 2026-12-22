@@ -1,0 +1,53 @@
+//! FontSource port: where font data comes from (system fonts, bundled fonts, web fonts already fetched).
+
+use std::strings
+
+pub struct FontFace {
+    pub family: string,
+    /// CSS weight, 1 to 1000 (400 normal, 700 bold).
+    pub weight: int,
+    pub italic: bool,
+    pub data: Vec<u8>,
+}
+
+pub trait FontSource {
+    /// The best face of `family` for the requested weight and style, or None when the family is unknown.
+    fn find(&mut self, family: string, weight: int, italic: bool) -> Option<FontFace>
+}
+
+/// A fixed set of faces held in memory: the source for tests and replays.
+pub struct MemoryFontSource {
+    pub faces: Vec<FontFace>,
+}
+
+pub fn memory_font_source(faces: Vec<FontFace>) -> MemoryFontSource {
+    MemoryFontSource { faces: faces }
+}
+
+fn distance(a: int, b: int) -> int {
+    if a > b { a - b } else { b - a }
+}
+
+impl FontSource for MemoryFontSource {
+    // Family names compare case-insensitively; a matching style beats a closer weight; among equals the first wins.
+    // The full CSS font matching algorithm belongs to `style` and will replace this rule.
+    fn find(self, family: string, weight: int, italic: bool) -> Option<FontFace> {
+        let want = strings.to_lower(family)
+        let mut best: Option<FontFace> = None
+        let mut best_score = 0
+        for face in self.faces {
+            if strings.to_lower(face.family) != want {
+                continue
+            }
+            let mut score = distance(face.weight, weight)
+            if face.italic != italic {
+                score = score + 10000
+            }
+            if best.is_none() || score < best_score {
+                best_score = score
+                best = Some(face)
+            }
+        }
+        best
+    }
+}

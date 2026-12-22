@@ -1,0 +1,54 @@
+use crate::ports::FontSource
+use crate::ports::JsEngine
+use crate::ports::RenderSurface
+use crate::ports::font_source::FontFace
+use crate::ports::font_source::memory_font_source
+use crate::ports::js_engine::no_script
+use crate::ports::render_surface::Frame
+use crate::ports::render_surface::capture_surface
+
+fn face(family: string, weight: int, italic: bool) -> FontFace {
+    FontFace { family: family, weight: weight, italic: italic, data: Vec::new() }
+}
+
+@test
+fn test_no_script_refuses_every_evaluation() {
+    let mut js = no_script()
+    match js.evaluate("1 + 1") {
+        Ok(_) => assert(false, "a no-script session must not run script"),
+        Err(e) => assert_eq(e, "scripting is disabled for this session"),
+    }
+    assert_eq(js.refused, 1)
+}
+
+@test
+fn test_font_source_matches_family_style_then_weight() {
+    let mut fonts = memory_font_source([face("Inter", 400, false), face("Inter", 700, false), face("Inter", 400, true)])
+    match fonts.find("inter", 600, false) {
+        Some(f) => {
+            assert_eq(f.weight, 700)
+            assert(!f.italic, "upright requested")
+        },
+        None => assert(false, "family is known"),
+    }
+    match fonts.find("Inter", 700, true) {
+        Some(f) => assert(f.italic, "style beats weight"),
+        None => assert(false, "family is known"),
+    }
+    assert(fonts.find("Missing Sans", 400, false).is_none(), "unknown family")
+}
+
+@test
+fn test_capture_surface_keeps_valid_frames_and_rejects_bad_sizes() {
+    let mut s = capture_surface()
+    let mut px: Vec<u8> = Vec::new()
+    let mut i = 0
+    while i < 2 * 3 * 4 {
+        px.push(255)
+        i = i + 1
+    }
+    assert(s.present(Frame { width: 2, height: 3, rgba: px }).is_ok(), "2x3 frame with 24 bytes")
+    assert(s.present(Frame { width: 2, height: 2, rgba: Vec::new() }).is_err(), "byte count must match")
+    assert(s.present(Frame { width: -1, height: 0, rgba: Vec::new() }).is_err(), "negative size")
+    assert_eq(s.frames.len(), 1)
+}

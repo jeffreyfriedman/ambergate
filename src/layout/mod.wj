@@ -1,0 +1,3 @@
+//! Layout: builds the box tree from the DOM and computed styles, then runs block and inline flow (line breaking,
+//! floats) here, and hands flex and grid containers to the layout engine of windjammer-ui where it fits. Output is a
+//! fragment tree with geometry for every box.

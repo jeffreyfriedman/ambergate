@@ -1,1 +1,18 @@
+//! Amberlit: an agent-first web browser engine.
+//!
+//! The core is a staged pipeline (bytes, tokens, DOM, style, layout, display list, pixels); the edges are ports.
+//! Each stage is a function of its inputs plus the ports it is handed, so a page load is deterministic and can be
+//! recorded and replayed. ARCHITECTURE.md describes the stages; MODULE_MAP.md lists every module.
+
+pub mod ports
 pub mod url
+pub mod html
+pub mod dom
+pub mod css
+pub mod style
+pub mod layout
+pub mod paint
+pub mod net
+pub mod js
+pub mod agent
+pub mod shell
