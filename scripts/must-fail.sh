@@ -98,7 +98,7 @@ run_mutant src/html/parse_bytes.wj "if !s.is_certain() {" "if false {" encoding-
 run_mutant src/encoding/prescan.wj "if a.ran_out { return get_xml_encoding(bytes) }
                 if a.next < 0 {" "if a.next < 0 {" encoding-prescan-accepts-cut-off-attribute tests/encoding
 run_mutant src/encoding/prescan.wj "if charset_state == 0 {" "if charset_state != 2 {" encoding-prescan-content-after-failed-charset tests/encoding
-run_mutant src/url/encode.wj 'Err(c) => { out += "%26%23${c}%3B" },' 'Err(c) => { out += "&%23${c};" },' url-numeric-reference-shape tests/url/encoding_test.wj
+run_mutant src/url/encode.wj 'out += "%26%23${cps[i]}%3B"' 'out += "&%23${cps[i]};"' url-numeric-reference-shape tests/url/encoding_test.wj
 run_mutant src/url/parser.wj 'if !self.url.is_special() || self.url.scheme == "ws" || self.url.scheme == "wss" { enc = "UTF-8" }' '' url-query-encoding-always-document tests/url/encoding_test.wj
 run_mutant src/url/parser.wj 'if !self.url.is_special() || self.url.scheme == "ws" || self.url.scheme == "wss" { enc = "UTF-8" }' 'if !self.url.is_special() { enc = "UTF-8" }' url-query-ws-uses-document-encoding tests/url/encoding_test.wj
 run_mutant src/encoding/prescan.wj "    get_xml_encoding(bytes)
