@@ -5,7 +5,7 @@ use crate::html::core::Tokenizer
 use crate::html::input::{is_alpha, is_upper, is_lower, is_ws, to_lower}
 use crate::html::state::State
 
-// Named data_state, not data: the checker links `doc.data(node)` calls to a same-named free fn (tracker t-2e48ea).
+// Named data_state, not data: the checker links `doc.data(node)` calls to a same-named free fn.
 pub fn data_state(t: Tokenizer) {
     let c = t.consume()
     if c == 38 {
