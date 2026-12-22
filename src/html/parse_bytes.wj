@@ -1,0 +1,57 @@
+// Parsing a document from bytes (WHATWG HTML 13.2.3): sniff the encoding, decode, parse. When the encoding was only
+// tentative and a meta element in the head names a different one, the "change the encoding" rule applies: the bytes
+// are decoded again with the new encoding, now certain, and parsed again from the start.
+use crate::encoding::decoder::Decoder
+use crate::encoding::sniff
+use crate::encoding::sniff::Confidence
+use crate::html::parse
+use crate::html::parse::ParseResult
+
+pub struct BytesParse {
+    pub result: ParseResult,
+    // The encoding the document was finally read as, and whether that was certain.
+    pub encoding: string,
+    pub certain: bool,
+    // Which sniffing step decided the first guess: "bom", "transport", "prescan" or "default".
+    pub source: string,
+    // True when a meta element changed the encoding and the document was parsed a second time.
+    pub reparsed: bool,
+    // False when no decoder exists for the encoding (a multi-byte legacy encoding): the bytes were read as
+    // windows-1252 instead.
+    pub decoded: bool,
+}
+
+// Decodes with the named encoding after dropping a BOM that names it; windows-1252 stands in for an encoding
+// without a decoder.
+fn decode_as(bytes: Vec<int>, name: string) -> Vec<int> {
+    match Decoder::try_new(name, false, false) {
+        Some(d) => d.decode(bytes, false),
+        None => crate::encoding::decoder::decode_all("windows-1252", bytes),
+    }
+}
+
+/// Parses `bytes` as an HTML document. `transport` is the charset parameter of the Content-Type header ("" if none).
+pub fn parse_document_bytes(bytes: Vec<int>, transport: string) -> BytesParse {
+    let s = sniff::sniff(bytes, transport)
+    let first = parse::parse_document_code_points(decode_as(bytes, s.encoding))
+    let can = Decoder::supports(s.encoding)
+    if !s.is_certain() {
+        // The first meta that names an encoding decides, as the standard's tree builder stops at it.
+        let mut found = ""
+        for e in first.meta_encodings {
+            if found == "" && e != "" { found = e }
+        }
+        if found != "" {
+            let c = sniff::change_encoding(s.encoding, found)
+            if c.reparse {
+                let second = parse::parse_document_code_points(decode_as(bytes, c.encoding))
+                return BytesParse {
+                    result: second, encoding: c.encoding, certain: true, source: s.source, reparsed: true,
+                    decoded: Decoder::supports(c.encoding),
+                }
+            }
+            return BytesParse { result: first, encoding: s.encoding, certain: true, source: s.source, reparsed: false, decoded: can }
+        }
+    }
+    BytesParse { result: first, encoding: s.encoding, certain: s.is_certain(), source: s.source, reparsed: false, decoded: can }
+}

@@ -1,0 +1,33 @@
+// Single-byte indexes (Encoding Standard section 9): for each legacy single-byte encoding, the code points of the
+// bytes 0x80..0xFF. The data is generated into single_byte_table.wj from the standard's indexes.json.
+use crate::encoding::single_byte_table::single_byte_blob
+use crate::encoding::text::ascii_lowercase
+use crate::encoding::text::hex_value
+
+/// The 128 code points for bytes 0x80..0xFF of the named encoding, -1 where a byte has none. Empty when the name is
+/// not a single-byte encoding. ISO-8859-8-I shares the index of ISO-8859-8.
+pub fn index_for(name: string) -> Vec<int> {
+    let mut key = ascii_lowercase(name)
+    if key == "iso-8859-8-i" { key = "iso-8859-8" }
+    let needle = "\n${key}="
+    let hay = "\n${single_byte_blob()}"
+    let mut out: Vec<int> = []
+    match hay.find(needle) {
+        Some(at) => {
+            let rest = hay[at + needle.len()..hay.len()]
+            let line = match rest.find("\n") {
+                Some(end) => rest[0..end],
+                None => rest,
+            }
+            for h in line.split(" ") {
+                if h == "-" { out.push(-1) } else { out.push(hex_value(h)) }
+            }
+        },
+        None => {},
+    }
+    out
+}
+
+pub fn is_single_byte(name: string) -> bool {
+    index_for(name).len() == 128
+}

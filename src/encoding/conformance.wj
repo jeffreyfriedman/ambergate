@@ -1,0 +1,410 @@
+// Runs the data-driven tests of the WPT `encoding/` directory against this module, with no JS engine.
+//
+// What is counted (and why): the pinned WPT checkout holds `encoding/resources` (the label table `encodings.js` and
+// the single-byte index data `single-byte-decoder.js`) but the `*.any.js` test files themselves are JS programs for
+// the TextDecoder API. Each test below is the same check those files make, driven by the same WPT data, with the
+// JS API layer (constructing a TextDecoder, throwing RangeError or TypeError) replaced by its Encoding Standard
+// equivalent (get an encoding, the decoder's fatal flag). The WPT single-byte indexes are an independent source from
+// the whatwg/encoding indexes.json our tables are generated from, so the check can fail.
+//
+// Not counted: tests of the JS API surface (TextDecoder/TextEncoder properties, streaming options on views and
+// buffers, `encoding/streams`), HTML and reftest files that need a browser, and the legacy multi-byte suites
+// (`legacy-mb-*`, gb18030, Big5, EUC-JP, ISO-2022-JP, Shift_JIS, EUC-KR) which need decoders that are follow-ups.
+use std::fs
+use std::json
+use crate::conformance::cache::suite_dir
+use crate::encoding::decoder::Decoder
+use crate::encoding::decoder::decode_all
+use crate::encoding::labels::get_encoding
+use crate::encoding::sniff::decode_text
+use crate::encoding::text::ascii_lowercase
+
+pub struct EncResult {
+    pub file: string,
+    pub cases: int,
+    pub passed: int,
+    pub failures: Vec<string>,
+}
+
+fn new_result(file: string) -> EncResult {
+    EncResult { file: file, cases: 0, passed: 0, failures: [] }
+}
+
+fn record(r: EncResult, ok: bool, what: string) {
+    r.cases += 1
+    if ok { r.passed += 1 } else { r.failures.push(what) }
+}
+
+pub fn all_files() -> Vec<string> {
+    [
+        "textdecoder-labels.any.js", "api-replacement-encodings.any.js", "replacement-encodings.any.js",
+        "single-byte-decoder.any.js", "textdecoder-fatal-single-byte.any.js", "textdecoder-byte-order-marks.any.js",
+        "textdecoder-utf16-surrogates.any.js", "textdecoder-ignorebom.any.js", "unsupported-encodings.any.js",
+    ]
+}
+
+pub fn report_line(r: EncResult) -> string { "${r.file}: ${r.passed}/${r.cases}" }
+
+// ---- WPT data ----
+
+fn resources_dir() -> Result<string, string> {
+    let dir = suite_dir("wpt")?
+    Ok("${dir}/encoding/resources")
+}
+
+// One encoding of the table: its name, labels and the group heading it sits under.
+struct Entry {
+    name: string,
+    labels: Vec<string>,
+    heading: string,
+}
+
+fn load_table(dir: string) -> Result<Vec<Entry>, string> {
+    let text = match fs::read_to_string("${dir}/encodings.js") {
+        Ok(t) => t,
+        Err(e) => return Err("cannot read ${dir}/encodings.js: ${e}"),
+    }
+    let start = match text.find("\n[") {
+        Some(i) => i + 1,
+        None => return Err("encodings.js has no table"),
+    }
+    let stop = match text.rfind("]") {
+        Some(i) => i + 1,
+        None => return Err("encodings.js has no end of table"),
+    }
+    let doc = match json.parse(text[start..stop]) {
+        Ok(v) => v,
+        Err(e) => return Err("bad table json: ${e}"),
+    }
+    let mut out: Vec<Entry> = []
+    let ng = json.len(doc) as int
+    let mut g = 0
+    while g < ng {
+        let group = json.get_index(doc, g).unwrap_or(json.null())
+        let heading = json.as_str(json.get(group, "heading").unwrap_or(json.null())).unwrap_or("")
+        let list = json.get(group, "encodings").unwrap_or(json.null())
+        let ne = json.len(list) as int
+        let mut e = 0
+        while e < ne {
+            let enc = json.get_index(list, e).unwrap_or(json.null())
+            let name = json.as_str(json.get(enc, "name").unwrap_or(json.null())).unwrap_or("")
+            let ls = json.get(enc, "labels").unwrap_or(json.null())
+            let mut labels: Vec<string> = []
+            let nl = json.len(ls) as int
+            let mut l = 0
+            while l < nl {
+                labels.push(json.as_str(json.get_index(ls, l).unwrap_or(json.null())).unwrap_or(""))
+                l += 1
+            }
+            out.push(Entry { name: name, labels: labels, heading: heading })
+            e += 1
+        }
+        g += 1
+    }
+    Ok(out)
+}
+
+// The WPT single-byte indexes: encoding name to 128 code points, -1 for null.
+fn load_indexes(dir: string, names: Vec<string>) -> Result<Vec<Vec<int>>, string> {
+    let text = match fs::read_to_string("${dir}/single-byte-decoder.js") {
+        Ok(t) => t,
+        Err(e) => return Err("cannot read ${dir}/single-byte-decoder.js: ${e}"),
+    }
+    let at = match text.find("singleByteIndexes = {") {
+        Some(i) => i + "singleByteIndexes = ".len(),
+        None => return Err("single-byte-decoder.js has no index table"),
+    }
+    let rest = text[at..text.len()]
+    let end = match rest.find("\n}") {
+        Some(i) => i + 2,
+        None => return Err("single-byte-decoder.js index table does not end"),
+    }
+    let doc = match json.parse(rest[0..end]) {
+        Ok(v) => v,
+        Err(e) => return Err("bad index json: ${e}"),
+    }
+    let mut out: Vec<Vec<int>> = []
+    for name in names {
+        let key = if name == "ISO-8859-8-I" { "ISO-8859-8" } else { name }
+        let table = match json.get(doc, key) {
+            Some(t) => t,
+            None => return Err("no WPT index for ${key}"),
+        }
+        let mut row: Vec<int> = []
+        let n = json.len(table) as int
+        let mut i = 0
+        while i < n {
+            let v = json.get_index(table, i).unwrap_or(json.null())
+            if json.is_null(v) { row.push(-1) } else { row.push(json.as_i64(v).unwrap_or(-1) as int) }
+            i += 1
+        }
+        out.push(row)
+    }
+    Ok(out)
+}
+
+fn single_byte_entries(table: Vec<Entry>) -> Vec<Entry> {
+    let mut out: Vec<Entry> = []
+    for e in table {
+        if e.heading == "Legacy single-byte encodings" { out.push(e) }
+    }
+    out
+}
+
+fn bytes_upto(n: int) -> Vec<int> {
+    let mut out: Vec<int> = []
+    let mut i = 0
+    while i < n {
+        out.push(i)
+        i += 1
+    }
+    out
+}
+
+fn ws_chars() -> Vec<string> { [" ", "\t", "\n", "\u{0C}", "\r"] }
+
+// ---- the files ----
+
+fn labels_file(r: EncResult, table: Vec<Entry>) {
+    for e in table {
+        if e.name == "replacement" { continue }
+        for label in e.labels {
+            let mut ok = get_encoding(label) == e.name && get_encoding(label.to_uppercase()) == e.name
+            for ws in ws_chars() {
+                if get_encoding(ws + label) != e.name { ok = false }
+                if get_encoding(label + ws) != e.name { ok = false }
+                if get_encoding(ws + label + ws) != e.name { ok = false }
+            }
+            record(r, ok, "${label} => ${e.name}, got ${get_encoding(label)}")
+        }
+    }
+}
+
+fn replacement_labels(table: Vec<Entry>) -> Vec<string> {
+    let mut out: Vec<string> = []
+    for e in table {
+        if e.name == "replacement" {
+            for l in e.labels { out.push(l) }
+        }
+    }
+    out
+}
+
+// The API rejects a label whose encoding is "replacement"; the standard-level fact is that the label resolves to it.
+fn api_replacement_file(r: EncResult, table: Vec<Entry>) {
+    for label in replacement_labels(table) {
+        record(r, get_encoding(label) == "replacement", "${label} is not the replacement encoding")
+    }
+}
+
+fn replacement_file(r: EncResult, table: Vec<Entry>) {
+    for label in replacement_labels(table) {
+        let name = get_encoding(label)
+        let some = decode_all(name, [0x41, 0x42, 0x43, 0x61, 0x62, 0x63, 0x31, 0x32, 0x33, 0xA0])
+        record(r, some == [0xFFFD], "${label}: non-empty input did not decode to one U+FFFD")
+        let none = decode_all(name, [])
+        record(r, none.len() == 0, "${label}: empty input did not decode to empty")
+    }
+}
+
+fn single_byte_file(r: EncResult, singles: Vec<Entry>, indexes: Vec<Vec<int>>) {
+    let input = bytes_upto(255)
+    let mut k = 0
+    while k < singles.len() as int {
+        let e = singles[k]
+        let index = indexes[k]
+        for label in e.labels {
+            let name = get_encoding(label)
+            let mut ok = ascii_lowercase(name) == ascii_lowercase(e.name)
+            let got = if Decoder::supports(name) { decode_all(name, input) } else { [] }
+            if got.len() != 255 { ok = false }
+            let mut i = 0
+            while ok && i < 255 {
+                let mut want = i
+                if i >= 128 {
+                    want = index[i - 128]
+                    if want < 0 { want = 0xFFFD }
+                }
+                if got[i] != want { ok = false }
+                i += 1
+            }
+            record(r, ok, "${e.name}: ${label} (TextDecoder)")
+        }
+        k += 1
+    }
+}
+
+fn fatal_single_byte_file(r: EncResult, singles: Vec<Entry>, indexes: Vec<Vec<int>>) {
+    let mut k = 0
+    while k < singles.len() as int {
+        let e = singles[k]
+        let index = indexes[k]
+        let mut d = match Decoder::try_new(e.name, true, false) {
+            Some(x) => x,
+            None => {
+                record(r, false, "${e.name}: no decoder")
+                k += 1
+                continue
+            },
+        }
+        let mut b = 0
+        while b < 256 {
+            let out = d.decode([b], false)
+            let bad = b >= 128 && index[b - 128] < 0
+            let ok = d.failed == bad && (bad || out.len() == 1)
+            record(r, ok, "${e.name}: byte ${b} fatal=${d.failed}, expected ${bad}")
+            b += 1
+        }
+        k += 1
+    }
+}
+
+// The decoded text of a WPT inline vector, with the given decoder options.
+fn run_decoder(name: string, ignore_bom: bool, fatal: bool, bytes: Vec<int>) -> Vec<int> {
+    match Decoder::try_new(name, fatal, ignore_bom) {
+        Some(mut d) => d.decode(bytes, false),
+        None => [],
+    }
+}
+
+fn concat(a: Vec<int>, b: Vec<int>) -> Vec<int> {
+    let mut out: Vec<int> = []
+    for x in a { out.push(x) }
+    for x in b { out.push(x) }
+    out
+}
+
+fn bom_file(r: EncResult) {
+    let names = ["UTF-8", "UTF-16LE", "UTF-16BE"]
+    let boms = [[0xEF, 0xBB, 0xBF], [0xFF, 0xFE], [0xFE, 0xFF]]
+    let bodies = [
+        [0x7A, 0xC2, 0xA2, 0xE6, 0xB0, 0xB4, 0xF0, 0x9D, 0x84, 0x9E, 0xF4, 0x8F, 0xBF, 0xBD],
+        [0x7A, 0x00, 0xA2, 0x00, 0x34, 0x6C, 0x34, 0xD8, 0x1E, 0xDD, 0xFF, 0xDB, 0xFD, 0xDF],
+        [0x00, 0x7A, 0x00, 0xA2, 0x6C, 0x34, 0xD8, 0x34, 0xDD, 0x1E, 0xDB, 0xFF, 0xDF, 0xFD],
+    ]
+    let want = [0x7A, 0xA2, 0x6C34, 0x1D11E, 0x10FFFD]
+    let mut t = 0
+    while t < 3 {
+        let mut ok = run_decoder(names[t], false, false, bodies[t]) == want
+        if run_decoder(names[t], false, false, concat(boms[t], bodies[t])) != want { ok = false }
+        let mut o = 0
+        while o < 3 {
+            if o != t && run_decoder(names[t], false, false, concat(boms[o], bodies[t])) == want { ok = false }
+            o += 1
+        }
+        record(r, ok, "Byte-order marks: ${names[t]}")
+        t += 1
+    }
+}
+
+fn surrogates_file(r: EncResult) {
+    let inputs = [[0x00, 0xD8], [0x00, 0xDC], [0x00, 0xD8, 0x00, 0x00], [0x00, 0xDC, 0x00, 0x00], [0x00, 0xDC, 0x00, 0xD8]]
+    let wants = [[0xFFFD], [0xFFFD], [0xFFFD, 0], [0xFFFD, 0], [0xFFFD, 0xFFFD]]
+    let mut i = 0
+    while i < 5 {
+        record(r, run_decoder("UTF-16LE", false, false, inputs[i]) == wants[i], "utf-16le case ${i}")
+        let mut d = match Decoder::try_new("UTF-16LE", true, false) {
+            Some(x) => x,
+            None => return,
+        }
+        let _ = d.decode(inputs[i], false)
+        record(r, d.failed, "utf-16le case ${i} (fatal flag set)")
+        i += 1
+    }
+}
+
+fn ignorebom_file(r: EncResult) {
+    let names = ["UTF-8", "UTF-16LE", "UTF-16BE"]
+    let inputs = [
+        [0xEF, 0xBB, 0xBF, 0x61, 0x62, 0x63],
+        [0xFF, 0xFE, 0x61, 0x00, 0x62, 0x00, 0x63, 0x00],
+        [0xFE, 0xFF, 0x00, 0x61, 0x00, 0x62, 0x00, 0x63],
+    ]
+    let mut i = 0
+    while i < 3 {
+        let mut keep = match Decoder::try_new(names[i], false, true) {
+            Some(x) => x,
+            None => return,
+        }
+        let mut drop = match Decoder::try_new(names[i], false, false) {
+            Some(x) => x,
+            None => return,
+        }
+        let with_bom = [0xFEFF, 0x61, 0x62, 0x63]
+        let without = [0x61, 0x62, 0x63]
+        let mut ok = keep.decode(inputs[i], false) == with_bom
+        // A reused decoder behaves the same the second time.
+        if keep.decode(inputs[i], false) != with_bom { ok = false }
+        if drop.decode(inputs[i], false) != without { ok = false }
+        if drop.decode(inputs[i], false) != without { ok = false }
+        record(r, ok, "BOM is ignored if ignoreBOM option is specified: ${names[i]}")
+        i += 1
+    }
+}
+
+fn unsupported_file(r: EncResult) {
+    let utf7 = [0x2B, 0x41, 0x44, 0x34]
+    for label in ["UTF-7", "utf-7"] {
+        record(r, decode_text(utf7, label) == utf7, "${label} should not be supported")
+    }
+    let le_bom = [0xFF, 0xFE, 0x00, 0x00, 0x41, 0x00, 0x00, 0x00, 0x42, 0x00, 0x00, 0x00]
+    let le_bom_want = [0, 0x41, 0, 0x42, 0]
+    let le_plain = [0x41, 0x00, 0x00, 0x00, 0x42, 0x00, 0x00, 0xC2, 0x80]
+    let le_plain_want = [0x41, 0, 0, 0, 0x42, 0, 0, 0x80]
+    for label in ["UTF-32", "utf-32", "UTF-32LE", "utf-32le"] {
+        record(r, decode_text(le_bom, label) == le_bom_want, "${label} with BOM should decode as UTF-16LE")
+        record(r, decode_text(le_plain, label) == le_plain_want, "${label} with no BOM should decode as UTF-8")
+    }
+    let be_plain = [0x00, 0x00, 0x00, 0x41, 0x00, 0x00, 0x00, 0x42, 0xC2, 0x80]
+    let be_plain_want = [0, 0, 0, 0x41, 0, 0, 0, 0x42, 0x80]
+    let be_bom = [0x00, 0x00, 0xFE, 0xFF, 0x00, 0x00, 0x00, 0x41, 0x00, 0xC2, 0x80, 0x42]
+    let be_bom_want = [0, 0, 0xFFFD, 0xFFFD, 0, 0, 0, 0x41, 0, 0x80, 0x42]
+    for label in ["UTF-32be", "utf-32be"] {
+        record(r, decode_text(be_plain, label) == be_plain_want, "${label} with no BOM should decode as UTF-8")
+        record(r, decode_text(be_bom, label) == be_bom_want, "${label} with BOM should decode as UTF-8")
+    }
+}
+
+/// Runs one file's tests. Errors loading the pinned data come back as a failure with zero cases.
+pub fn run_file(file: string) -> EncResult {
+    let mut r = new_result(file)
+    let dir = match resources_dir() {
+        Ok(d) => d,
+        Err(e) => {
+            r.failures.push(e)
+            return r
+        },
+    }
+    let table = match load_table(dir) {
+        Ok(t) => t,
+        Err(e) => {
+            r.failures.push(e)
+            return r
+        },
+    }
+    let singles = single_byte_entries(table)
+    let mut names: Vec<string> = []
+    for s in singles { names.push(s.name) }
+    let needs_index = file == "single-byte-decoder.any.js" || file == "textdecoder-fatal-single-byte.any.js"
+    let mut indexes: Vec<Vec<int>> = []
+    if needs_index {
+        indexes = match load_indexes(dir, names) {
+            Ok(x) => x,
+            Err(e) => {
+                r.failures.push(e)
+                return r
+            },
+        }
+    }
+    if file == "textdecoder-labels.any.js" { labels_file(r, table) }
+    else if file == "api-replacement-encodings.any.js" { api_replacement_file(r, table) }
+    else if file == "replacement-encodings.any.js" { replacement_file(r, table) }
+    else if file == "single-byte-decoder.any.js" { single_byte_file(r, singles, indexes) }
+    else if file == "textdecoder-fatal-single-byte.any.js" { fatal_single_byte_file(r, singles, indexes) }
+    else if file == "textdecoder-byte-order-marks.any.js" { bom_file(r) }
+    else if file == "textdecoder-utf16-surrogates.any.js" { surrogates_file(r) }
+    else if file == "textdecoder-ignorebom.any.js" { ignorebom_file(r) }
+    else if file == "unsupported-encodings.any.js" { unsupported_file(r) }
+    else { r.failures.push("unknown file ${file}") }
+    r
+}
