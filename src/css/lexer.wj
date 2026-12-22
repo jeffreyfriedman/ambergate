@@ -1,6 +1,6 @@
 // The tokenizer (CSS Syntax Level 3, section 4.3). `tokenize` turns text into
 // tokens; the end of input is not emitted (streams return Eof past the end).
-use crate::css::chars::{is_digit, is_hex, is_ident_char, is_ident_start, is_whitespace, push_cp, eq_ascii_ci}
+use crate::css::chars::{is_digit, is_hex, is_ident_char, is_ident_start, is_whitespace, eq_ascii_ci}
 use crate::css::input
 use crate::css::lex_name
 use crate::css::lex_num

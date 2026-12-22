@@ -6,6 +6,7 @@ tokenizer in `lexer.wj`. No global state. Conformance gate: the css-parsing-test
 
 | Module | Role |
 |---|---|
+| `conformance.wj` | The css-parsing-tests runner: canonical JSON rendering of results and per-file pass counts (used by `tests/css/`) |
 | `token.wj` | `Token` enum (all token types, match tokens, unicode-range, `ParseError` markers) |
 | `chars.wj` | Code point classes, escapes helpers, `hex_string`, ASCII case helpers |
 | `input.wj` | Preprocessing: CR/FF/CRLF to LF, NUL and surrogates to U+FFFD |
@@ -30,9 +31,17 @@ tokenizer in `lexer.wj`. No global state. Conformance gate: the css-parsing-test
 - Block contents (nesting): a declaration is tried first; if it fails, the input is re-read as a
   qualified rule ending at `;`. A `{}` block in a value next to other tokens is not a declaration
   (`a:hover {c:1}`) unless the name is a custom property. Nested blocks are parsed by calling
-  `parse_block_contents_of` on a block's values.
+  `parse_block_contents_of` on a block's values. The rule applies to `parse_declaration` too, and a
+  declaration attempt is abandoned as soon as its value holds a `{}` block and anything else, so a long
+  run of such attempts is linear.
+- Nesting is unbounded: component value consumption and `flatten` use an explicit stack, so a million
+  open `(` parse and serialize without recursion (`tests/css/depth_test.wj`).
 
 ## Known gaps
+
+Follow-ups (tracker epic t-35319e): unicode-range before selectors, the `@charset` 1024-byte limit,
+ASCII-only label trimming, An+B overflow, and the style-engine API (source positions, error classes,
+original custom-property text).
 
 - Only the encodings listed above are decoded; other labels are treated as unknown.
 - Number values use the standard decimal-to-float conversion of the representation.

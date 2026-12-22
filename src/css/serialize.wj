@@ -160,6 +160,10 @@ fn is_name_start_token(t: Token) -> bool {
     }
 }
 
+fn is_cdc(t: Token) -> bool {
+    match t { Token::Cdc => true, _ => false }
+}
+
 fn is_number(t: Token) -> bool {
     match t { Token::Number { repr, value, is_int } => true, _ => false }
 }
@@ -181,7 +185,7 @@ fn needs_separator(a: Token, b: Token) -> bool {
         return b_id || b_dash || b_num || match b { Token::Cdc => true, _ => false }
     }
     if is_number(a) {
-        return b_id || b_num || b.is_delim(37)
+        return b_id || b_num || b.is_delim(37) || is_cdc(b)
     }
     match a {
         Token::UnicodeRange { start, end } => {
@@ -190,9 +194,9 @@ fn needs_separator(a: Token, b: Token) -> bool {
         _ => {},
     }
     if a.is_delim(35) || a.is_delim(45) {
-        return b_id || b_dash || b_num
+        return b_id || b_dash || b_num || is_cdc(b)
     }
-    if a.is_delim(64) { return b_id || b_dash }
+    if a.is_delim(64) { return b_id || b_dash || is_cdc(b) }
     if a.is_delim(46) || a.is_delim(43) { return b_num }
     if a.is_delim(47) { return b.is_delim(42) || match b { Token::SubstringMatch => true, _ => false } }
     if a.is_delim(124) { return b.is_delim(124) || b.is_delim(61) || match b { Token::DashMatch => true, Token::Column => true, _ => false } }

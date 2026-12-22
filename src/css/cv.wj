@@ -32,27 +32,53 @@ pub fn closer_of(open: int) -> Token {
     if open == 123 { Token::RBrace } else if open == 91 { Token::RBracket } else { Token::RParen }
 }
 
-// Flattens component values back to the token sequence they came from.
-pub fn flatten(values: Vec<CV>) -> Vec<Token> {
-    let mut out: Vec<Token> = []
-    for v in values { flatten_one(v, out) }
-    out
+// Flattens component values back to the token sequence they came from. Iterative: a work stack holds what is
+// still to be emitted, so deeply nested values do not recurse.
+enum Work {
+    Value(CV),
+    Emit(Token),
 }
 
-fn flatten_one(v: CV, out: Vec<Token>) {
-    match v {
-        CV::Tok(t) => out.push(t),
-        CV::Func { name, args } => {
-            out.push(Token::Function(name))
-            for a in args { flatten_one(a, out) }
-            out.push(Token::RParen)
-        },
-        CV::Block { open, items } => {
-            if open == 123 { out.push(Token::LBrace) }
-            else if open == 91 { out.push(Token::LBracket) }
-            else { out.push(Token::LParen) }
-            for a in items { flatten_one(a, out) }
-            out.push(closer_of(open))
-        },
+fn opener_of(open: int) -> Token {
+    if open == 123 { Token::LBrace } else if open == 91 { Token::LBracket } else { Token::LParen }
+}
+
+pub fn flatten(values: Vec<CV>) -> Vec<Token> {
+    let mut out: Vec<Token> = []
+    let mut stack: Vec<Work> = []
+    let mut i = values.len() as int - 1
+    while i >= 0 {
+        stack.push(Work::Value(values[i]))
+        i -= 1
     }
+    loop {
+        match stack.pop() {
+            None => { break },
+            Some(w) => match w {
+                Work::Emit(t) => out.push(t),
+                Work::Value(v) => match v {
+                    CV::Tok(t) => out.push(t),
+                    CV::Func { name, args } => {
+                        out.push(Token::Function(name))
+                        stack.push(Work::Emit(Token::RParen))
+                        let mut j = args.len() as int - 1
+                        while j >= 0 {
+                            stack.push(Work::Value(args[j]))
+                            j -= 1
+                        }
+                    },
+                    CV::Block { open, items } => {
+                        out.push(opener_of(open))
+                        stack.push(Work::Emit(closer_of(open)))
+                        let mut j = items.len() as int - 1
+                        while j >= 0 {
+                            stack.push(Work::Value(items[j]))
+                            j -= 1
+                        }
+                    },
+                },
+            },
+        }
+    }
+    out
 }

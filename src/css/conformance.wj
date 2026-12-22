@@ -28,7 +28,7 @@ fn num(f: float) -> string { "${f}" }
 
 fn type_name(is_int: bool) -> string { if is_int { "integer" } else { "number" } }
 
-fn token_repr(t: Token) -> string {
+pub fn token_repr(t: Token) -> string {
     match t {
         Token::Ident(s) => list([q("ident"), q(s)]),
         Token::Function(s) => list([q("function"), q(s)]),

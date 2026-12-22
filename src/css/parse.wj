@@ -53,7 +53,7 @@ pub fn parse_rule(text: string) -> Item { rule_of(stream_of(text)) }
 fn declaration_of(s: Stream) -> Item {
     s.skip_whitespace()
     if s.peek().is_eof() { return Item::Error("empty") }
-    match parse_decl::consume_declaration(s, false, false) {
+    match parse_decl::consume_declaration(s, false, true) {
         Some(d) => {
             s.skip_whitespace()
             if s.peek().is_eof() { d } else { Item::Error("invalid") }

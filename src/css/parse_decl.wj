@@ -4,7 +4,7 @@
 // "!important" pair (and whitespace after the "!") is removed from the end.
 use crate::css::chars::eq_ascii_ci
 use crate::css::cv::{CV, Item}
-use crate::css::stream::{Stream, consume_component_value, consume_list}
+use crate::css::stream::{Stream, consume_component_value}
 use crate::css::token::Token
 
 fn is_bang(v: CV) -> bool {
@@ -38,20 +38,9 @@ fn important_index(value: Vec<CV>) -> int {
     if prev >= 0 && is_bang(value[prev]) && is_important_ident(value[last]) { prev } else { -1 }
 }
 
-// A top-level {} block in a value is only allowed as the whole value (nested
-// rules versus declarations, "a:hover {c:1}").
-fn has_block_with_company(value: Vec<CV>) -> bool {
-    let mut blocks = 0
-    let mut others = 0
-    for v in value {
-        match v {
-            CV::Block { open, items } => {
-                if open == 123 { blocks += 1 } else { others += 1 }
-            },
-            _ => { if !v.is_whitespace() { others += 1 } },
-        }
-    }
-    blocks > 0 && others > 0
+// True when v is a top-level {} block.
+fn is_brace_block(v: CV) -> bool {
+    match v { CV::Block { open, items } => open == 123, _ => false }
 }
 
 // Consumes a declaration whose name (an ident) is next. Returns None when the
@@ -66,14 +55,30 @@ pub fn consume_declaration(s: Stream, stop_semicolon: bool, block_mode: bool) ->
     s.skip_whitespace()
     if !s.peek().is_colon() { return None }
     s.pos += 1
-    let mut value = consume_list(s, stop_semicolon)
+    // A top-level {} block next to other values can only be a nested rule ("a:hover {c:1}"), never a declaration
+    // (custom properties excepted). The value is abandoned as soon as both are seen, so a long run of such
+    // attempts stays linear (the draft's note on early exits).
+    let check = block_mode && !name.starts_with("--")
+    let mut blocks = 0
+    let mut others = 0
+    let mut value: Vec<CV> = []
+    loop {
+        let t = s.peek()
+        if t.is_eof() { break }
+        if stop_semicolon && t.is_semicolon() { break }
+        let v = consume_component_value(s)
+        if check && !v.is_whitespace() {
+            if is_brace_block(v) { blocks += 1 } else { others += 1 }
+            if blocks > 0 && others > 0 { return None }
+        }
+        value.push(v)
+    }
     let bang = important_index(value)
     let mut important = false
     if bang >= 0 {
         important = true
         value = value[0..bang].to_vec()
     }
-    if block_mode && !name.starts_with("--") && has_block_with_company(value) { return None }
     Some(Item::Declaration { name: name, value: value, important: important })
 }
 

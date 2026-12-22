@@ -265,3 +265,85 @@ fn serialization_inserts_empty_comment_between_mergeable_tokens() {
     for t in lexer::tokenize("b") { all.push(t) }
     assert_eq(serialize::serialize_tokens(all), "a/**/b")
 }
+
+// ---- tokenizer corners ----
+@test
+fn sign_dot_without_a_digit_does_not_start_a_number() {
+    assert_eq(v("+.a"), "[\"+\",\".\",[\"ident\",\"a\"]]")
+    assert_eq(v("-.a"), "[\"-\",\".\",[\"ident\",\"a\"]]")
+    assert_eq(v("+.5"), "[[\"number\",\"+.5\",0.5,\"number\"]]")
+    assert_eq(v("-.5"), "[[\"number\",\"-.5\",-0.5,\"number\"]]")
+}
+
+@test
+fn adjacent_comments_are_all_skipped_before_a_token() {
+    assert_eq(v("a/**//**//**/b"), "[[\"ident\",\"a\"],[\"ident\",\"b\"]]")
+    assert_eq(v("/**//**/a"), "[[\"ident\",\"a\"]]")
+}
+
+// ---- parser corners ----
+@test
+fn custom_property_may_hold_a_block_next_to_other_values_in_block_contents() {
+    let custom = parse::parse_block_contents("--x: a {} b")
+    assert_eq(custom.len() as int, 1)
+    match custom[0] {
+        Item::Declaration { name, value, important } => assert_eq(name, "--x"),
+        _ => assert(false, "expected a declaration"),
+    }
+    // An ordinary name with the same value is a qualified rule, not a declaration.
+    let plain = parse::parse_block_contents("x: a {} b")
+    match plain[0] {
+        Item::QualifiedRule { prelude, block } => {},
+        _ => assert(false, "expected a qualified rule"),
+    }
+}
+
+@test
+fn declaration_with_a_block_and_other_values_is_invalid_outside_nesting_too() {
+    match parse::parse_declaration("color: red {x}") {
+        Item::Error(e) => assert_eq(e, "invalid"),
+        _ => assert(false, "expected an error"),
+    }
+    match parse::parse_declaration("--x: red {x}") {
+        Item::Declaration { name, value, important } => assert_eq(name, "--x"),
+        _ => assert(false, "expected a declaration"),
+    }
+    match parse::parse_declaration("color: {x}") {
+        Item::Declaration { name, value, important } => assert_eq(name, "color"),
+        _ => assert(false, "expected a declaration"),
+    }
+}
+
+// ---- An+B corners ----
+fn anb_is_none(text: string) -> bool {
+    match anb::parse_anb(text) { Some(r) => false, None => true }
+}
+
+@test
+fn anb_rejects_a_sign_after_n_minus_and_a_sign_before_a_plus_n() {
+    assert(anb_is_none("n- + 1"))
+    assert(anb_is_none("n- +1"))
+    assert(anb_is_none("+-n"))
+    assert(anb_is_none("+ n"))
+    assert(!anb_is_none("n + 1"))
+    assert(!anb_is_none("+n"))
+    assert(!anb_is_none("n- 1"))
+}
+
+// ---- encoding corners ----
+@test
+fn iso_8859_1_is_a_windows_1252_label() {
+    assert_eq(encoding::lookup_label("iso-8859-1"), "windows-1252")
+    assert_eq(encoding::lookup_label("iso8859-1"), "windows-1252")
+}
+
+@test
+fn utf16_lone_lead_surrogate_at_the_end_is_replaced() {
+    let r = encoding::decode_utf16([65, 0, 61, 216], false)
+    assert_eq(r.len() as int, 2)
+    assert_eq(r[0], 65)
+    assert_eq(r[1], 65533)
+    let be = encoding::decode_utf16([216, 61], true)
+    assert_eq(be.len() as int, 1)
+    assert_eq(be[0], 65533)
+}

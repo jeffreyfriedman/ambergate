@@ -1,5 +1,5 @@
 // A token stream and the component value consumers (Syntax Level 3, 5.2, 5.4.8-5.4.10).
-use crate::css::cv::{CV, closer_of}
+use crate::css::cv::CV
 use crate::css::token::Token
 
 pub struct Stream {
@@ -34,46 +34,68 @@ fn is_closer(t: Token, open: int) -> bool {
     }
 }
 
-fn consume_block(s: Stream, open: int) -> CV {
-    let mut items: Vec<CV> = []
-    loop {
-        let t = s.peek()
-        if t.is_eof() { break }
-        if is_closer(t, open) {
-            s.pos += 1
-            break
-        }
-        items.push(consume_component_value(s))
-    }
-    CV::Block { open: open, items: items }
+// An open simple block or function whose items are still being collected. A function is a Frame with is_func
+// set; its closer is ")" and `open` is 40.
+struct Frame {
+    open: int,
+    is_func: bool,
+    name: string,
+    items: Vec<CV>,
 }
 
-fn consume_function(s: Stream, name: string) -> CV {
-    let mut args: Vec<CV> = []
-    loop {
-        let t = s.peek()
-        if t.is_eof() { break }
-        match t {
-            Token::RParen => {
-                s.pos += 1
-                break
-            },
-            _ => {},
-        }
-        args.push(consume_component_value(s))
-    }
-    CV::Func { name: name, args: args }
+fn frame_value(f: Frame) -> CV {
+    if f.is_func { CV::Func { name: f.name, args: f.items } } else { CV::Block { open: f.open, items: f.items } }
 }
 
-// Consumes one component value; the next token must not be Eof.
+fn open_frame(t: Token) -> Option<Frame> {
+    match t {
+        Token::LBrace => Some(Frame { open: 123, is_func: false, name: "", items: [] }),
+        Token::LBracket => Some(Frame { open: 91, is_func: false, name: "", items: [] }),
+        Token::LParen => Some(Frame { open: 40, is_func: false, name: "", items: [] }),
+        Token::Function(name) => Some(Frame { open: 40, is_func: true, name: name, items: [] }),
+        _ => None,
+    }
+}
+
+// Consumes one component value; the next token must not be Eof. Nesting is handled with an explicit stack of open
+// frames, not recursion, so the nesting depth is limited only by memory (a million "(" parse fine).
 pub fn consume_component_value(s: Stream) -> CV {
     let t = s.next()
-    match t {
-        Token::LBrace => consume_block(s, 123),
-        Token::LBracket => consume_block(s, 91),
-        Token::LParen => consume_block(s, 40),
-        Token::Function(name) => consume_function(s, name),
-        _ => CV::Tok(t),
+    let first = match open_frame(t) {
+        Some(f) => f,
+        None => { return CV::Tok(t) },
+    }
+    let mut stack: Vec<Frame> = []
+    let mut cur = first
+    loop {
+        let t = s.peek()
+        let mut done = false
+        if t.is_eof() {
+            done = true
+        } else if is_closer(t, cur.open) {
+            // A function ends only at ")"; any other closer inside it is an ordinary token.
+            s.pos += 1
+            done = true
+        }
+        if done {
+            let v = frame_value(cur)
+            match stack.pop() {
+                Some(parent) => {
+                    cur = parent
+                    cur.items.push(v)
+                },
+                None => { return v },
+            }
+        } else {
+            s.pos += 1
+            match open_frame(t) {
+                Some(f) => {
+                    stack.push(cur)
+                    cur = f
+                },
+                None => cur.items.push(CV::Tok(t)),
+            }
+        }
     }
 }
 
