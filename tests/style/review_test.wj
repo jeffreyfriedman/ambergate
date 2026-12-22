@@ -262,6 +262,20 @@ fn descendant_and_sibling_mixes() {
     assert_eq(qa(h, "xa ~ xb xb xd"), "d2")
 }
 
+// A `~` step that runs out after a resume of an outer descendant step must not end the match.
+@test
+fn subsequent_step_exhausted_after_resume_still_matches() {
+    let h = "<!DOCTYPE html><div class=x><p class=a></p><div class=b><div class=y><p class=a></p><div class=b><i class=c id=t></i></div></div></div></div>"
+    assert_eq(qa(h, ".x > .a ~ .b .c"), "t")
+}
+
+// A failed `+` step must keep the earlier `~` choice points: the later sibling `.b` can still be preceded by `.a`.
+@test
+fn failed_next_step_keeps_subsequent_sibling_choice_points() {
+    let h = "<!DOCTYPE html><i class=a></i><i class=b></i><i></i><i class=b></i><i class=c id=t></i>"
+    assert_eq(qa(h, ".a + .b ~ .c"), "t")
+}
+
 // Only the selector side is lowercased for HTML elements in an HTML document.
 @test
 fn element_name_case_only_lowercases_the_selector() {

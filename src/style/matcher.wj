@@ -53,7 +53,7 @@ fn rel_holds(doc: Document, rel: int, cur: NodeId, anchor: NodeId) -> bool {
     false
 }
 
-// True when a combinator list holds a sibling combinator (+ or ~) at an index above `j`.
+// True when a combinator list holds a sibling combinator (+ or ~) at an index above `j`; the `:has()` scan uses it.
 fn sibling_comb_after(cx: Complex, j: int) -> bool {
     let mut k = j + 1
     while k < cx.combs.len() as int {
@@ -73,8 +73,10 @@ fn sibling_comb_after(cx: Complex, j: int) -> bool {
 //     from. Choice points to its right move that element to a sibling of the same parent, which has the same
 //     ancestors, or to a higher ancestor, whose ancestors are a subset. So sibling choice points are skipped and
 //     only a descendant choice point is worth resuming.
-//   - If that exhausted step is a descendant step with no sibling combinator to its right, even a higher ancestor
-//     only offers a subset of the ancestors already tried, so the whole match fails at once.
+//   - If that exhausted step is a descendant step, the whole match fails at once. Every combinator moves to an
+//     ancestor or to an earlier sibling, and siblings share their ancestors, so any alternative to the right of the
+//     exhausted step reaches an element whose ancestors are a subset of those already tried. This holds with sibling
+//     combinators to the right too.
 // A failed child or next-sibling step carries no such proof and resumes the nearest choice point of any kind.
 fn chain_run(ctx: MatchCtx, cx: Complex, el: NodeId, anchor: NodeId) -> (bool, int) {
     let doc = ctx.doc
@@ -110,7 +112,7 @@ fn chain_run(ctx: MatchCtx, cx: Complex, el: NodeId, anchor: NodeId) -> (bool, i
                 cand = next_candidate(doc, comb, cand)
             }
             if !advanced && (comb == COMB_DESCENDANT || comb == COMB_SUBSEQUENT) {
-                if comb == COMB_DESCENDANT && !sibling_comb_after(cx, i - 1) { return (false, steps) }
+                if comb == COMB_DESCENDANT { return (false, steps) }
                 skip_siblings = true
             }
         }
@@ -135,7 +137,7 @@ fn chain_run(ctx: MatchCtx, cx: Complex, el: NodeId, anchor: NodeId) -> (bool, i
                     cand = next_candidate(doc, comb, cand)
                 }
                 if !resumed {
-                    if comb == COMB_DESCENDANT && !sibling_comb_after(cx, j) { return (false, steps) }
+                    if comb == COMB_DESCENDANT { return (false, steps) }
                     skip_siblings = true
                 }
             }

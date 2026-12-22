@@ -37,6 +37,10 @@ fn descendant_steps_are_linear_per_element_at_depth_100() {
     // A failed child step resumes a descendant choice point; running it out must end the match too.
     assert(chain_steps(100, "p > div div div") <= bound(100))
     assert(chain_steps(100, "p > div div div div") <= bound(100))
+    // A sibling combinator to the right of the descendant steps must not bring back the retries.
+    assert(chain_steps(100, "p div div div + div") <= bound(100))
+    assert(chain_steps(100, "p div div div ~ div") <= bound(100))
+    assert(chain_steps(100, "p div div ~ div") <= bound(100))
 }
 
 // Doubling the depth at most quadruples the total (linear per element); a cubic or worse cost would be x8 or more.
