@@ -1,0 +1,51 @@
+use crate::url::parser::parse
+use crate::url::parser::parse_relative
+use crate::url::origin::origin
+use crate::url::setters::set_host
+use crate::url::setters::set_port
+use crate::url::setters::set_protocol
+use crate::url::setters::set_search
+use crate::url::setters::set_hash
+use crate::url::setters::set_pathname
+use crate::url::setters::set_username
+use crate::url::record::Url
+
+fn must(s: string) -> Url {
+    match parse(s) {
+        Ok(u) => u,
+        Err(e) => {
+            assert(false, "parse failed: ${s}")
+            panic("unreachable")
+        },
+    }
+}
+
+@test
+fn test_origin() {
+    assert_eq(origin(must("https://example.com:8443/x")), "https://example.com:8443")
+    assert_eq(origin(must("http://example.com:80/x")), "http://example.com")
+    assert_eq(origin(must("blob:https://example.com/uuid")), "https://example.com")
+    assert_eq(origin(must("file:///x")), "null")
+    assert_eq(origin(must("data:text/plain,hi")), "null")
+}
+
+@test
+fn test_serializer_special_cases() {
+    assert_eq(must("web+demo:/.//not-a-host/").href(), "web+demo:/.//not-a-host/")
+    assert_eq(must("http://[1:0::]/").href(), "http://[1::]/")
+    assert_eq(must("http://0x7f.1/").href(), "http://127.0.0.1/")
+    assert_eq(must("https://faß.de/").href(), "https://xn--fa-hia.de/")
+}
+
+@test
+fn test_setters() {
+    let u = must("http://example.com/a?b#c")
+    assert_eq(set_host(u, "other.org:81").href(), "http://other.org:81/a?b#c")
+    assert_eq(set_port(u, "443").href(), "http://example.com:443/a?b#c")
+    assert_eq(set_port(u, "80").href(), "http://example.com/a?b#c")
+    assert_eq(set_protocol(u, "https").href(), "https://example.com/a?b#c")
+    assert_eq(set_search(u, "x y").href(), "http://example.com/a?x%20y#c")
+    assert_eq(set_hash(u, "").href(), "http://example.com/a?b")
+    assert_eq(set_pathname(u, "/p q").href(), "http://example.com/p%20q?b#c")
+    assert_eq(set_username(u, "us er").href(), "http://us%20er@example.com/a?b#c")
+}

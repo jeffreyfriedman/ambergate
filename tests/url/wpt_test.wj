@@ -1,0 +1,27 @@
+// Conformance gates. The data is a gitignored cache: run scripts/fetch-wpt-url.sh first.
+use crate::url::conformance::run_urltestdata
+use crate::url::conformance::run_setters
+use crate::url::conformance::DATA
+use crate::url::conformance::SETTERS
+
+@test
+fn test_wpt_urltestdata() {
+    match run_urltestdata(DATA) {
+        Ok(r) => {
+            assert(r.total > 900, "urltestdata.json parsed too few cases")
+            assert(r.passed * 100 >= r.total * 98, "urltestdata below the 98% gate: ${r.passed}/${r.total}, first failure ${r.failures[0]}")
+        },
+        Err(e) => assert(false, "cannot run WPT (run scripts/fetch-wpt-url.sh): ${e}"),
+    }
+}
+
+@test
+fn test_wpt_setters() {
+    match run_setters(SETTERS) {
+        Ok(r) => {
+            assert(r.total > 250, "setters_tests.json parsed too few cases")
+            assert(r.passed * 100 >= r.total * 98, "setters below the 98% gate: ${r.passed}/${r.total}, first failure ${r.failures[0]}")
+        },
+        Err(e) => assert(false, "cannot run WPT (run scripts/fetch-wpt-url.sh): ${e}"),
+    }
+}

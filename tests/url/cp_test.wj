@@ -1,0 +1,11 @@
+use crate::url::codepoints::to_cps
+use crate::url::codepoints::from_cps
+
+@test
+fn test_roundtrip() {
+    let v = to_cps("aé😀")
+    assert_eq(v.len(), 3)
+    assert_eq(v[1], 233)
+    assert_eq(v[2], 128512)
+    assert_eq(from_cps(v), "aé😀")
+}

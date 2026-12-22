@@ -1,0 +1,38 @@
+// Prints every failing WPT URL case and the pass/total lines.
+// Run from the repo root after scripts/fetch-wpt-url.sh: wj run --interpret scripts/wpt_url.wj
+use crate::url::conformance::run_urltestdata
+use crate::url::conformance::run_setters
+use crate::url::conformance::run_toascii
+use crate::url::conformance::TOASCII
+use crate::url::conformance::DATA
+use crate::url::conformance::SETTERS
+
+fn main() {
+    match run_urltestdata(DATA) {
+        Ok(r) => {
+            for f in r.failures {
+                println("FAIL ${f}")
+            }
+            println("WPT urltestdata: ${r.passed}/${r.total}")
+        },
+        Err(e) => println("error: ${e}"),
+    }
+    match run_setters(SETTERS) {
+        Ok(r) => {
+            for f in r.failures {
+                println("FAIL ${f}")
+            }
+            println("WPT setters_tests: ${r.passed}/${r.total}")
+        },
+        Err(e) => println("error: ${e}"),
+    }
+    match run_toascii(TOASCII) {
+        Ok(r) => {
+            for f in r.failures {
+                println("FAIL ${f}")
+            }
+            println("WPT toascii: ${r.passed}/${r.total}")
+        },
+        Err(e) => println("error: ${e}"),
+    }
+}

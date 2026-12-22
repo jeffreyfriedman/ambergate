@@ -1,0 +1,763 @@
+// The basic URL parser state machine (WHATWG URL Standard section 4.4).
+use crate::url::codepoints::to_cps
+use crate::url::codepoints::from_cps
+use crate::url::codepoints::is_alpha
+use crate::url::codepoints::is_alnum
+use crate::url::codepoints::is_digit
+use crate::url::codepoints::ascii_lower
+use crate::url::codepoints::lower_cps
+use crate::url::encode::EncodeSet
+use crate::url::encode::percent_encode_cp
+use crate::url::encode::percent_encode_cps
+use crate::url::host::parse_host
+use crate::url::record::Url
+use crate::url::record::new_url
+use crate::url::record::is_special_scheme
+use crate::url::record::default_port
+
+pub enum State {
+    SchemeStart,
+    Scheme,
+    NoScheme,
+    SpecialRelativeOrAuthority,
+    PathOrAuthority,
+    Relative,
+    RelativeSlash,
+    SpecialAuthoritySlashes,
+    SpecialAuthorityIgnoreSlashes,
+    Authority,
+    Host,
+    Hostname,
+    Port,
+    File,
+    FileSlash,
+    FileHost,
+    PathStart,
+    Path,
+    OpaquePath,
+    Query,
+    Fragment,
+}
+
+// Step outcomes.
+const CONTINUE: int = 0
+const DONE: int = 1
+const FAILURE: int = 2
+
+// ---------------------------------------------------------------- helpers
+
+pub fn is_windows_drive_letter(cps: Vec<int>) -> bool {
+    cps.len() == 2 && is_alpha(cps[0]) && (cps[1] == 58 || cps[1] == 124)
+}
+
+pub fn is_normalized_windows_drive_letter(cps: Vec<int>) -> bool {
+    cps.len() == 2 && is_alpha(cps[0]) && cps[1] == 58
+}
+
+fn is_normalized_drive_str(s: string) -> bool {
+    is_normalized_windows_drive_letter(to_cps(s))
+}
+
+fn starts_with_windows_drive_letter(input: Vec<int>, from: int) -> bool {
+    let n = input.len() - from
+    if n < 2 {
+        return false
+    }
+    if !is_alpha(input[from]) || (input[from + 1] != 58 && input[from + 1] != 124) {
+        return false
+    }
+    if n == 2 {
+        return true
+    }
+    let c = input[from + 2]
+    c == 47 || c == 92 || c == 63 || c == 35
+}
+
+fn is_single_dot(cps: Vec<int>) -> bool {
+    let s = from_cps(lower_cps(cps))
+    s == "." || s == "%2e"
+}
+
+fn is_double_dot(cps: Vec<int>) -> bool {
+    let s = from_cps(lower_cps(cps))
+    s == ".." || s == ".%2e" || s == "%2e." || s == "%2e%2e"
+}
+
+pub fn shorten_path(u: Url) {
+    if u.scheme == "file" && u.path.len() == 1 && is_normalized_drive_str(u.path[0]) {
+        return
+    }
+    if u.path.len() > 0 {
+        u.path.pop()
+    }
+}
+
+pub struct Parser {
+    pub input: Vec<int>,
+    pub pointer: int,
+    pub buffer: Vec<int>,
+    pub state: State,
+    pub has_override: bool,
+    pub override_state: State,
+    pub at_sign_seen: bool,
+    pub inside_brackets: bool,
+    pub password_token_seen: bool,
+    pub url: Url,
+    pub has_base: bool,
+    pub base: Url,
+}
+
+impl Parser {
+    fn c(self) -> int {
+        if self.pointer >= 0 && self.pointer < self.input.len() {
+            return self.input[self.pointer]
+        }
+        -1
+    }
+
+    fn remaining_first(self) -> int {
+        let i = self.pointer + 1
+        if i >= 0 && i < self.input.len() {
+            return self.input[i]
+        }
+        -1
+    }
+
+    fn is_special_c_slash(self, c: int) -> bool {
+        c == 47 || (self.url.is_special() && c == 92)
+    }
+
+    fn buffer_str(self) -> string {
+        from_cps(self.buffer)
+    }
+
+    // ------------------------------------------------------------ states
+
+    fn do_scheme_start(self, c: int) -> int {
+        if is_alpha(c) {
+            self.buffer.push(ascii_lower(c))
+            self.state = State::Scheme
+        } else if !self.has_override {
+            self.state = State::NoScheme
+            self.pointer -= 1
+        } else {
+            return FAILURE
+        }
+        CONTINUE
+    }
+
+    fn do_scheme(self, c: int) -> int {
+        if is_alnum(c) || c == 43 || c == 45 || c == 46 {
+            self.buffer.push(ascii_lower(c))
+        } else if c == 58 {
+            let buf = self.buffer_str()
+            if self.has_override {
+                if is_special_scheme(self.url.scheme) != is_special_scheme(buf) {
+                    return DONE
+                }
+                if (self.url.includes_credentials() || self.url.port >= 0) && buf == "file" {
+                    return DONE
+                }
+                if self.url.scheme == "file" && self.url.has_host && self.url.host == "" {
+                    return DONE
+                }
+            }
+            self.url.scheme = buf
+            if self.has_override {
+                if self.url.port == default_port(self.url.scheme) {
+                    self.url.port = -1
+                }
+                return DONE
+            }
+            self.buffer = []
+            if self.url.scheme == "file" {
+                self.state = State::File
+            } else if self.url.is_special() && self.has_base && self.base.scheme == self.url.scheme {
+                self.state = State::SpecialRelativeOrAuthority
+            } else if self.url.is_special() {
+                self.state = State::SpecialAuthoritySlashes
+            } else if self.remaining_first() == 47 {
+                self.state = State::PathOrAuthority
+                self.pointer += 1
+            } else {
+                self.url.opaque_path = true
+                self.url.path_str = ""
+                self.state = State::OpaquePath
+            }
+        } else if !self.has_override {
+            self.buffer = []
+            self.state = State::NoScheme
+            self.pointer = -1
+        } else {
+            return FAILURE
+        }
+        CONTINUE
+    }
+
+    fn do_no_scheme(self, c: int) -> int {
+        if !self.has_base || (self.base.opaque_path && c != 35) {
+            return FAILURE
+        }
+        if self.base.opaque_path && c == 35 {
+            self.url.scheme = self.base.scheme
+            self.url.opaque_path = true
+            self.url.path_str = self.base.path_str
+            self.url.has_query = self.base.has_query
+            self.url.query = self.base.query
+            self.url.has_fragment = true
+            self.url.fragment = ""
+            self.state = State::Fragment
+        } else if self.base.scheme != "file" {
+            self.state = State::Relative
+            self.pointer -= 1
+        } else {
+            self.state = State::File
+            self.pointer -= 1
+        }
+        CONTINUE
+    }
+
+    fn do_special_relative_or_authority(self, c: int) -> int {
+        if c == 47 && self.remaining_first() == 47 {
+            self.state = State::SpecialAuthorityIgnoreSlashes
+            self.pointer += 1
+        } else {
+            self.state = State::Relative
+            self.pointer -= 1
+        }
+        CONTINUE
+    }
+
+    fn do_path_or_authority(self, c: int) -> int {
+        if c == 47 {
+            self.state = State::Authority
+        } else {
+            self.state = State::Path
+            self.pointer -= 1
+        }
+        CONTINUE
+    }
+
+    fn copy_base_authority(self) {
+        self.url.username = self.base.username
+        self.url.password = self.base.password
+        self.url.has_host = self.base.has_host
+        self.url.host = self.base.host
+        self.url.port = self.base.port
+    }
+
+    fn do_relative(self, c: int) -> int {
+        self.url.scheme = self.base.scheme
+        if c == 47 {
+            self.state = State::RelativeSlash
+        } else if self.url.is_special() && c == 92 {
+            self.state = State::RelativeSlash
+        } else {
+            self.copy_base_authority()
+            self.url.path = self.base.path.clone()
+            self.url.has_query = self.base.has_query
+            self.url.query = self.base.query
+            if c == 63 {
+                self.url.has_query = true
+                self.url.query = ""
+                self.state = State::Query
+            } else if c == 35 {
+                self.url.has_fragment = true
+                self.url.fragment = ""
+                self.state = State::Fragment
+            } else if c != -1 {
+                self.url.has_query = false
+                self.url.query = ""
+                shorten_path(self.url)
+                self.state = State::Path
+                self.pointer -= 1
+            }
+        }
+        CONTINUE
+    }
+
+    fn do_relative_slash(self, c: int) -> int {
+        if self.url.is_special() && (c == 47 || c == 92) {
+            self.state = State::SpecialAuthorityIgnoreSlashes
+        } else if c == 47 {
+            self.state = State::Authority
+        } else {
+            self.copy_base_authority()
+            self.state = State::Path
+            self.pointer -= 1
+        }
+        CONTINUE
+    }
+
+    fn do_special_authority_slashes(self, c: int) -> int {
+        if c == 47 && self.remaining_first() == 47 {
+            self.state = State::SpecialAuthorityIgnoreSlashes
+            self.pointer += 1
+        } else {
+            self.state = State::SpecialAuthorityIgnoreSlashes
+            self.pointer -= 1
+        }
+        CONTINUE
+    }
+
+    fn do_special_authority_ignore_slashes(self, c: int) -> int {
+        if c != 47 && c != 92 {
+            self.state = State::Authority
+            self.pointer -= 1
+        }
+        CONTINUE
+    }
+
+    fn do_authority(self, c: int) -> int {
+        if c == 64 {
+            if self.at_sign_seen {
+                let mut nb: Vec<int> = [37, 52, 48]
+                for b in self.buffer {
+                    nb.push(b)
+                }
+                self.buffer = nb
+            }
+            self.at_sign_seen = true
+            for cp in self.buffer {
+                if cp == 58 && !self.password_token_seen {
+                    self.password_token_seen = true
+                    continue
+                }
+                let enc = percent_encode_cp(cp, EncodeSet::Userinfo)
+                if self.password_token_seen {
+                    self.url.password += enc
+                } else {
+                    self.url.username += enc
+                }
+            }
+            self.buffer = []
+        } else if c == -1 || c == 47 || c == 63 || c == 35 || (self.url.is_special() && c == 92) {
+            if self.at_sign_seen && self.buffer.len() == 0 {
+                return FAILURE
+            }
+            self.pointer -= self.buffer.len() + 1
+            self.buffer = []
+            self.state = State::Host
+        } else {
+            self.buffer.push(c)
+        }
+        CONTINUE
+    }
+
+    fn do_host(self, c: int) -> int {
+        if self.has_override && self.url.scheme == "file" {
+            self.pointer -= 1
+            self.state = State::FileHost
+        } else if c == 58 && !self.inside_brackets {
+            if self.buffer.len() == 0 {
+                return FAILURE
+            }
+            if self.has_override && self.override_state == State::Hostname {
+                return FAILURE
+            }
+            match parse_host(self.buffer, !self.url.is_special()) {
+                Ok(h) => {
+                    self.url.has_host = true
+                    self.url.host = h
+                },
+                Err(_) => return FAILURE,
+            }
+            self.buffer = []
+            self.state = State::Port
+        } else if c == -1 || c == 47 || c == 63 || c == 35 || (self.url.is_special() && c == 92) {
+            self.pointer -= 1
+            if self.url.is_special() && self.buffer.len() == 0 {
+                return FAILURE
+            } else if self.has_override && self.buffer.len() == 0 && (self.url.includes_credentials() || self.url.port >= 0) {
+                return DONE
+            }
+            match parse_host(self.buffer, !self.url.is_special()) {
+                Ok(h) => {
+                    self.url.has_host = true
+                    self.url.host = h
+                },
+                Err(_) => return FAILURE,
+            }
+            self.buffer = []
+            self.state = State::PathStart
+            if self.has_override {
+                return DONE
+            }
+        } else {
+            if c == 91 {
+                self.inside_brackets = true
+            }
+            if c == 93 {
+                self.inside_brackets = false
+            }
+            self.buffer.push(c)
+        }
+        CONTINUE
+    }
+
+    fn do_port(self, c: int) -> int {
+        if is_digit(c) {
+            self.buffer.push(c)
+        } else if c == -1 || c == 47 || c == 63 || c == 35 || (self.url.is_special() && c == 92) || self.has_override {
+            if self.buffer.len() != 0 {
+                let mut port = 0
+                for d in self.buffer {
+                    port = port * 10 + (d - 48)
+                    if port > 65535 {
+                        return FAILURE
+                    }
+                }
+                if port == default_port(self.url.scheme) {
+                    self.url.port = -1
+                } else {
+                    self.url.port = port
+                }
+                self.buffer = []
+                if self.has_override {
+                    return DONE
+                }
+            }
+            if self.has_override {
+                return FAILURE
+            }
+            self.state = State::PathStart
+            self.pointer -= 1
+        } else {
+            return FAILURE
+        }
+        CONTINUE
+    }
+
+    fn do_file(self, c: int) -> int {
+        self.url.scheme = "file"
+        self.url.has_host = true
+        self.url.host = ""
+        if c == 47 || c == 92 {
+            self.state = State::FileSlash
+        } else if self.has_base && self.base.scheme == "file" {
+            self.url.has_host = self.base.has_host
+            self.url.host = self.base.host
+            self.url.path = self.base.path.clone()
+            self.url.has_query = self.base.has_query
+            self.url.query = self.base.query
+            if c == 63 {
+                self.url.has_query = true
+                self.url.query = ""
+                self.state = State::Query
+            } else if c == 35 {
+                self.url.has_fragment = true
+                self.url.fragment = ""
+                self.state = State::Fragment
+            } else if c != -1 {
+                self.url.has_query = false
+                self.url.query = ""
+                if !starts_with_windows_drive_letter(self.input, self.pointer) {
+                    shorten_path(self.url)
+                } else {
+                    self.url.path = []
+                }
+                self.state = State::Path
+                self.pointer -= 1
+            }
+        } else {
+            self.state = State::Path
+            self.pointer -= 1
+        }
+        CONTINUE
+    }
+
+    fn do_file_slash(self, c: int) -> int {
+        if c == 47 || c == 92 {
+            self.state = State::FileHost
+        } else {
+            if self.has_base && self.base.scheme == "file" {
+                self.url.has_host = self.base.has_host
+                self.url.host = self.base.host
+                if !starts_with_windows_drive_letter(self.input, self.pointer) && self.base.path.len() > 0 && is_normalized_drive_str(self.base.path[0]) {
+                    self.url.path.push(self.base.path[0])
+                }
+            }
+            self.state = State::Path
+            self.pointer -= 1
+        }
+        CONTINUE
+    }
+
+    fn do_file_host(self, c: int) -> int {
+        if c == -1 || c == 47 || c == 92 || c == 63 || c == 35 {
+            self.pointer -= 1
+            if !self.has_override && is_windows_drive_letter(self.buffer) {
+                self.state = State::Path
+            } else if self.buffer.len() == 0 {
+                self.url.has_host = true
+                self.url.host = ""
+                if self.has_override {
+                    return DONE
+                }
+                self.state = State::PathStart
+            } else {
+                match parse_host(self.buffer, !self.url.is_special()) {
+                    Ok(h) => {
+                        self.url.has_host = true
+                        if h == "localhost" {
+                            self.url.host = ""
+                        } else {
+                            self.url.host = h
+                        }
+                    },
+                    Err(_) => return FAILURE,
+                }
+                if self.has_override {
+                    return DONE
+                }
+                self.buffer = []
+                self.state = State::PathStart
+            }
+        } else {
+            self.buffer.push(c)
+        }
+        CONTINUE
+    }
+
+    fn do_path_start(self, c: int) -> int {
+        if self.url.is_special() {
+            self.state = State::Path
+            if c != 47 && c != 92 {
+                self.pointer -= 1
+            }
+        } else if !self.has_override && c == 63 {
+            self.url.has_query = true
+            self.url.query = ""
+            self.state = State::Query
+        } else if !self.has_override && c == 35 {
+            self.url.has_fragment = true
+            self.url.fragment = ""
+            self.state = State::Fragment
+        } else if c != -1 {
+            self.state = State::Path
+            if c != 47 {
+                self.pointer -= 1
+            }
+        } else if self.has_override && !self.url.has_host {
+            self.url.path.push("")
+        }
+        CONTINUE
+    }
+
+    fn do_path(self, c: int) -> int {
+        let special = self.url.is_special()
+        if c == -1 || c == 47 || (special && c == 92) || (!self.has_override && (c == 63 || c == 35)) {
+            let slash = c == 47 || (special && c == 92)
+            if is_double_dot(self.buffer) {
+                shorten_path(self.url)
+                if !slash {
+                    self.url.path.push("")
+                }
+            } else if is_single_dot(self.buffer) && !slash {
+                self.url.path.push("")
+            } else if !is_single_dot(self.buffer) {
+                if self.url.scheme == "file" && self.url.path.len() == 0 && is_windows_drive_letter(self.buffer) {
+                    self.buffer[1] = 58
+                }
+                self.url.path.push(self.buffer_str())
+            }
+            self.buffer = []
+            if c == 63 {
+                self.url.has_query = true
+                self.url.query = ""
+                self.state = State::Query
+            }
+            if c == 35 {
+                self.url.has_fragment = true
+                self.url.fragment = ""
+                self.state = State::Fragment
+            }
+        } else {
+            self.buffer.push(c)
+            // Percent-encode lazily: keep the raw code point, encode when the segment is complete.
+            let last = self.buffer.len() - 1
+            let enc = percent_encode_cp(c, EncodeSet::Path)
+            if enc.len() > 1 || c == 37 {
+                // Replace the raw code point with its encoded code points so the buffer always
+                // holds the encoded form (needed for the dot-segment checks).
+                self.buffer.pop()
+                for e in to_cps(enc) {
+                    self.buffer.push(e)
+                }
+            }
+        }
+        CONTINUE
+    }
+
+    fn do_opaque_path(self, c: int) -> int {
+        if c == 63 {
+            self.url.has_query = true
+            self.url.query = ""
+            self.state = State::Query
+        } else if c == 35 {
+            self.url.has_fragment = true
+            self.url.fragment = ""
+            self.state = State::Fragment
+        } else if c != -1 {
+            if c == 32 && (self.remaining_first() == 63 || self.remaining_first() == 35) {
+                self.url.path_str += "%20"
+            } else {
+                self.url.path_str += percent_encode_cp(c, EncodeSet::C0Control)
+            }
+        }
+        CONTINUE
+    }
+
+    fn do_query(self, c: int) -> int {
+        if (!self.has_override && c == 35) || c == -1 {
+            let mut set = EncodeSet::Query
+            if self.url.is_special() {
+                set = EncodeSet::SpecialQuery
+            }
+            self.url.query += percent_encode_cps(self.buffer, set)
+            self.buffer = []
+            if c == 35 {
+                self.url.has_fragment = true
+                self.url.fragment = ""
+                self.state = State::Fragment
+            }
+        } else if c != -1 {
+            self.buffer.push(c)
+        }
+        CONTINUE
+    }
+
+    fn do_fragment(self, c: int) -> int {
+        if c != -1 {
+            self.url.fragment += percent_encode_cp(c, EncodeSet::Fragment)
+        }
+        CONTINUE
+    }
+
+    fn step(self) -> int {
+        let c = self.c()
+        match self.state {
+            State::SchemeStart => self.do_scheme_start(c),
+            State::Scheme => self.do_scheme(c),
+            State::NoScheme => self.do_no_scheme(c),
+            State::SpecialRelativeOrAuthority => self.do_special_relative_or_authority(c),
+            State::PathOrAuthority => self.do_path_or_authority(c),
+            State::Relative => self.do_relative(c),
+            State::RelativeSlash => self.do_relative_slash(c),
+            State::SpecialAuthoritySlashes => self.do_special_authority_slashes(c),
+            State::SpecialAuthorityIgnoreSlashes => self.do_special_authority_ignore_slashes(c),
+            State::Authority => self.do_authority(c),
+            State::Host => self.do_host(c),
+            State::Hostname => self.do_host(c),
+            State::Port => self.do_port(c),
+            State::File => self.do_file(c),
+            State::FileSlash => self.do_file_slash(c),
+            State::FileHost => self.do_file_host(c),
+            State::PathStart => self.do_path_start(c),
+            State::Path => self.do_path(c),
+            State::OpaquePath => self.do_opaque_path(c),
+            State::Query => self.do_query(c),
+            State::Fragment => self.do_fragment(c),
+        }
+    }
+
+    fn run(self) -> bool {
+        loop {
+            let r = self.step()
+            if r == FAILURE {
+                return false
+            }
+            if r == DONE {
+                return true
+            }
+            if self.pointer >= self.input.len() {
+                return true
+            }
+            self.pointer += 1
+        }
+        true
+    }
+}
+
+fn is_c0_or_space(c: int) -> bool {
+    c <= 32
+}
+
+fn preprocess(cps: Vec<int>, trim: bool) -> Vec<int> {
+    let mut start = 0
+    let mut end = cps.len()
+    if trim {
+        while start < end && is_c0_or_space(cps[start]) {
+            start += 1
+        }
+        while end > start && is_c0_or_space(cps[end - 1]) {
+            end -= 1
+        }
+    }
+    let mut out: Vec<int> = []
+    let mut i = start
+    while i < end {
+        let c = cps[i]
+        if c != 9 && c != 10 && c != 13 {
+            out.push(c)
+        }
+        i += 1
+    }
+    out
+}
+
+fn make_parser(input: Vec<int>, base: Option<Url>, url: Url, has_override: bool, st: State) -> Parser {
+    let mut has_base = false
+    let mut b = new_url()
+    match base {
+        Some(bu) => {
+            has_base = true
+            b = bu
+        },
+        None => {},
+    }
+    Parser {
+        input: input,
+        pointer: 0,
+        buffer: [],
+        state: st,
+        has_override: has_override,
+        override_state: st,
+        at_sign_seen: false,
+        inside_brackets: false,
+        password_token_seen: false,
+        url: url,
+        has_base: has_base,
+        base: b,
+    }
+}
+
+/// The basic URL parser without a state override.
+pub fn parse_with_base(input: string, base: Option<Url>) -> Result<Url, string> {
+    let cps = preprocess(to_cps(input), true)
+    let mut p = make_parser(cps, base, new_url(), false, State::SchemeStart)
+    if p.run() {
+        return Ok(p.url)
+    }
+    Err("failure")
+}
+
+pub fn parse(input: string) -> Result<Url, string> {
+    parse_with_base(input, None)
+}
+
+/// Parse `input` relative to a base given as text; a base that fails to parse fails the whole parse.
+pub fn parse_relative(input: string, base: string) -> Result<Url, string> {
+    match parse(base) {
+        Ok(b) => parse_with_base(input, Some(b)),
+        Err(e) => Err(e),
+    }
+}
+
+/// The basic URL parser with a state override; returns the updated record (used by the URL API setters). A failure keeps whatever the algorithm had already changed, as the standard does.
+pub fn parse_into(input: string, url: Url, st: State) -> Url {
+    let cps = preprocess(to_cps(input), false)
+    let mut p = make_parser(cps, None, url, true, st)
+    let _ = p.run()
+    p.url
+}

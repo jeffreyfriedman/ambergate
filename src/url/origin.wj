@@ -1,0 +1,23 @@
+// Origin of a URL (WHATWG URL Standard section 4.5), serialized as an ASCII string.
+use crate::url::record::Url
+use crate::url::record::is_tuple_origin_scheme
+use crate::url::parser::parse
+
+/// ASCII serialization of the origin; "null" for opaque origins.
+pub fn origin(u: Url) -> string {
+    if u.scheme == "blob" {
+        match parse(u.serialize_path()) {
+            Ok(inner) => {
+                if inner.scheme == "http" || inner.scheme == "https" {
+                    return "${inner.scheme}://${inner.serialize_host_port()}"
+                }
+                return "null"
+            },
+            Err(_) => return "null",
+        }
+    }
+    if is_tuple_origin_scheme(u.scheme) {
+        return "${u.scheme}://${u.serialize_host_port()}"
+    }
+    "null"
+}
