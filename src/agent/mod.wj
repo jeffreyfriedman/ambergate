@@ -1,0 +1,2 @@
+//! Automation front ends for agents: the Chrome DevTools Protocol subset and WebDriver BiDi, semantic page snapshots
+//! with geometry, and session recording and replay. Sessions are created here with their capability grants.

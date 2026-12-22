@@ -1,11 +1,13 @@
 // Unit tests per token family and parser entry point. Results use the canonical
 // compact JSON form of tests/css/runner.wj.
-use runner
-use css::anb
-use css::encoding
-use css::input
-use css::parse
-use css::serialize
+use crate::css::conformance as runner
+use crate::css::anb
+use crate::css::encoding
+use crate::css::input
+use crate::css::lexer
+use crate::css::cv::Item
+use crate::css::parse
+use crate::css::serialize
 
 fn v(text: string) -> string { runner::cvs_repr(parse::parse_component_value_list(text)) }
 
@@ -173,7 +175,7 @@ fn block_contents_nesting() {
 fn block_contents_of_component_values() {
     let rules = parse::parse_stylesheet("a { x: 1; b { y: 2 } }")
     match rules[0] {
-        css::cv::Item::QualifiedRule { prelude, block } => {
+        Item::QualifiedRule { prelude, block } => {
             let inner = parse::parse_block_contents_of(block)
             assert_eq(inner.len() as int, 2)
         },
@@ -258,8 +260,8 @@ fn serialization_escapes_and_separators() {
 
 @test
 fn serialization_inserts_empty_comment_between_mergeable_tokens() {
-    let toks = css::lexer::tokenize("a")
+    let toks = lexer::tokenize("a")
     let mut all = toks
-    for t in css::lexer::tokenize("b") { all.push(t) }
+    for t in lexer::tokenize("b") { all.push(t) }
     assert_eq(serialize::serialize_tokens(all), "a/**/b")
 }

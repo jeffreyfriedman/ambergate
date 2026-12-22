@@ -1,0 +1,23 @@
+# Module map
+
+One line per module: what it owns, where its tests live. Read the module's own doc comment (`src/<module>/mod.wj`)
+for the detail. Keep this file in step with the code: a new module or a moved responsibility updates it in the same
+change.
+
+| Module | Owns | Status | Tests |
+|---|---|---|---|
+| `src/lib.wj` | the library root: declares the modules | in place | |
+| `src/main.wj` | the `amberlit` program: hands its arguments to `shell::run_cli` | in place | `tests/shell/` |
+| `src/ports/` | the interfaces to the world and to swappable engines (Fetcher, Storage, JsEngine, FontSource, RenderSurface, Clock, Entropy, Trace), capability grants, and the in-memory adapters | in place | `tests/ports/` |
+| `src/url/` | WHATWG URL parsing and serialization, hosts, origins, percent-encoding | under way | `tests/url/` |
+| `src/html/` | encoding sniffing, the HTML tokenizer and the tree builder | under way | `tests/html/` |
+| `src/dom/` | the DOM arena (nodes addressed by ids), mutation, traversal, text and Markdown extraction | planned | `tests/dom/` |
+| `src/css/` | CSS syntax, rules, selectors and value grammars | under way | `tests/css/` |
+| `src/style/` | selector matching, the cascade, inheritance and computed values | planned | `tests/style/` |
+| `src/layout/` | the box tree, block and inline flow, flex and grid through windjammer-ui, fragments with geometry | planned | `tests/layout/` |
+| `src/paint/` | display lists, painting and compositing through windjammer-ui, the accessibility tree | planned | `tests/paint/` |
+| `src/net/` | the Fetch algorithm above the Fetcher port: redirects, CORS, caching, cookies, MIME sniffing | planned | `tests/net/` |
+| `src/js/` | DOM bindings, the event loop, timers and microtasks over the JsEngine port | planned | `tests/js/` |
+| `src/agent/` | DevTools Protocol and WebDriver BiDi, semantic snapshots, session record and replay, session grants | planned | `tests/agent/` |
+| `src/shell/` | front ends for people: the command line today (`cli.wj`), a windowed browser later | in place (CLI) | `tests/shell/` |
+| `tools/` | repository tools, a project of their own: the spelling gate, the private-names gate, the conformance fetcher | in place | self-tests in CI |

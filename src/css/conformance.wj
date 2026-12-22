@@ -1,13 +1,13 @@
 // css-parsing-tests conformance runner. Data comes from the gitignored cache
-// filled by scripts/fetch-css-parsing-tests.sh. Actual and expected results are
+// filled by tools/fetch-conformance.sh css. Actual and expected results are
 // both rendered to one canonical compact JSON text and compared as strings.
 use std::fs
 use std::json
-use css::anb
-use css::chars
-use css::cv::{CV, Item}
-use css::parse
-use css::token::Token
+use crate::css::anb
+use crate::css::chars
+use crate::css::cv::{CV, Item}
+use crate::css::parse
+use crate::css::token::Token
 
 pub struct FileResult {
     pub file: string,
@@ -16,7 +16,7 @@ pub struct FileResult {
     pub failures: Vec<string>,
 }
 
-pub fn cache_dir() -> string { ".cache/css-parsing-tests" }
+pub fn cache_dir() -> string { ".cache/conformance/css-parsing-tests" }
 
 fn q(s: string) -> string { "\"${s}\"" }
 

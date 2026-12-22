@@ -1,0 +1,3 @@
+//! Networking above the Fetcher port: the Fetch Standard algorithm (requests, responses, redirects, CORS, caching
+//! policy), cookies and MIME sniffing. Every outbound byte leaves through the session's Fetcher, which enforces its
+//! capability grants.

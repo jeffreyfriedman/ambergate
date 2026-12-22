@@ -1,7 +1,7 @@
 // Prints the css-parsing-tests conformance report.
 //   wj run --interpret tests/css/report.wj [file.json ...]
 use std::env
-use runner
+use crate::css::conformance as runner
 
 fn main() {
     let mut names: Vec<string> = []

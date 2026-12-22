@@ -1,0 +1,104 @@
+//! Storage port: everything a session keeps between page loads: cookies, localStorage and sessionStorage, IndexedDB,
+//! the HTTP cache and offline data that syncs later. Values live in named areas ("cookies", "local:https://a.example");
+//! a batch of writes applies atomically, which is the base that transactions and offline sync build on.
+//! Adapters: memory (tests, replays, private sessions), and an embedded database adapter for persistent profiles.
+
+
+pub enum StorageOp {
+    Put(string, string, Vec<u8>),
+    Delete(string, string),
+}
+
+pub trait Storage {
+    fn get(&mut self, area: string, key: string) -> Option<Vec<u8>>
+    fn put(&mut self, area: string, key: string, value: Vec<u8>)
+    /// True when the key existed.
+    fn delete(&mut self, area: string, key: string) -> bool
+    /// The keys of one area, sorted, so listings are deterministic.
+    fn keys(&mut self, area: string) -> Vec<string>
+    /// Applies every operation, in order, or none of them.
+    fn apply(&mut self, batch: Vec<StorageOp>) -> Result<(), string>
+}
+
+/// One stored value.
+pub struct StoredEntry {
+    pub area: string,
+    pub key: string,
+    pub value: Vec<u8>,
+}
+
+/// A storage held in memory: the adapter for tests, replays and private sessions. Entries stay in a list in insertion
+/// order; listings sort their keys, so nothing depends on hash order.
+pub struct MemoryStorage {
+    pub entries: Vec<StoredEntry>,
+}
+
+pub fn memory_storage() -> MemoryStorage {
+    MemoryStorage { entries: Vec::new() }
+}
+
+impl MemoryStorage {
+    fn index_of(self, area: string, key: string) -> int {
+        let mut i = 0
+        while i < self.entries.len() {
+            if self.entries[i].area == area && self.entries[i].key == key {
+                return i
+            }
+            i = i + 1
+        }
+        -1
+    }
+}
+
+impl Storage for MemoryStorage {
+    fn get(self, area: string, key: string) -> Option<Vec<u8>> {
+        let i = self.index_of(area, key)
+        if i < 0 {
+            return None
+        }
+        Some(self.entries[i].value)
+    }
+
+    fn put(self, area: string, key: string, value: Vec<u8>) {
+        let i = self.index_of(area, key)
+        if i < 0 {
+            self.entries.push(StoredEntry { area: area, key: key, value: value })
+        } else {
+            self.entries[i].value = value
+        }
+    }
+
+    fn delete(self, area: string, key: string) -> bool {
+        let i = self.index_of(area, key)
+        if i < 0 {
+            return false
+        }
+        self.entries.remove(i as usize)
+        true
+    }
+
+    fn keys(self, area: string) -> Vec<string> {
+        let mut out: Vec<string> = Vec::new()
+        for e in self.entries {
+            if e.area == area {
+                out.push(e.key)
+            }
+        }
+        out.sort()
+        out
+    }
+
+    // Memory writes cannot fail, so a batch is atomic by construction; a persistent adapter commits it as one
+    // transaction.
+    fn apply(self, batch: Vec<StorageOp>) -> Result<(), string> {
+        for op in batch {
+            match op {
+                StorageOp::Put(area, key, value) => self.put(area, key, value),
+                StorageOp::Delete(area, key) => {
+                    self.delete(area, key)
+                },
+            }
+        }
+        Ok(())
+    }
+}

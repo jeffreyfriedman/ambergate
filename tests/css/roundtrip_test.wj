@@ -2,10 +2,10 @@
 // parsed again, must give the same component values (parse-error markers aside).
 use std::fs
 use std::json
-use runner
-use css::cv::CV
-use css::parse
-use css::serialize
+use crate::css::conformance as runner
+use crate::css::cv::CV
+use crate::css::parse
+use crate::css::serialize
 
 fn without_errors(vs: Vec<CV>) -> string { runner::cvs_repr(vs) }
 

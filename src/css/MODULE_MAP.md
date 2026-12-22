@@ -2,7 +2,7 @@
 
 CSS Syntax Module Level 3, written from the spec. Entry points live in `parse.wj`; the
 tokenizer in `lexer.wj`. No global state. Conformance gate: the css-parsing-tests data
-(`scripts/fetch-css-parsing-tests.sh`, `tests/css/`).
+(`tools/fetch-conformance.sh css`, `tests/css/`).
 
 | Module | Role |
 |---|---|

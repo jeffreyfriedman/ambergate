@@ -1,0 +1,137 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The public Windjammer commit CI builds. wj.toml pins the same compiler by its source key ([toolchain] wj); the
+  # toolchain job fails when the built wj reports another key. Bump both together, in one commit.
+  WINDJAMMER_REF: 26c8162c93554f573564c6ffea55d086dd0a32b7
+
+jobs:
+  toolchain:
+    name: Pinned wj
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore wj from cache
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: wj-bin
+          key: wj-${{ runner.os }}-${{ env.WINDJAMMER_REF }}
+
+      - name: Check out Windjammer at the pinned commit
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: jeffreyfriedman/windjammer
+          ref: ${{ env.WINDJAMMER_REF }}
+          path: windjammer
+
+      - name: Install Rust
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build wj
+        if: steps.cache.outputs.cache-hit != 'true'
+        working-directory: windjammer
+        run: |
+          unset CARGO_TARGET_DIR
+          cargo build --release -p windjammer --bin wj
+          mkdir -p ../wj-bin
+          cp target/release/wj ../wj-bin/wj
+
+      - name: The built wj carries the wj.toml pin
+        run: |
+          pin=$(sed -n 's/^wj *= *"\([0-9a-f]*\)".*/\1/p' wj.toml | head -1)
+          version=$(wj-bin/wj --version)
+          echo "pin $pin, $version"
+          case "$version" in
+            *"+$pin "*|*"+$pin") ;;
+            *) echo "::error::wj.toml pins $pin but WINDJAMMER_REF builds: $version"; exit 1 ;;
+          esac
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wj
+          path: wj-bin/wj
+          retention-days: 3
+
+  test:
+    name: Tests (interpreted)
+    needs: toolchain
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: wj
+          path: wj-bin
+      - run: chmod +x wj-bin/wj && echo "$PWD/wj-bin" >> "$GITHUB_PATH"
+      - name: Fetch conformance data
+        run: tools/fetch-conformance.sh css
+      - name: wj check
+        run: wj check .
+      - name: wj test --interpret
+        run: wj test --interpret -j 2
+      - name: CLI smoke
+        run: |
+          wj run --interpret --bin amberlit . version | grep -qx 'amberlit 0.1.0'
+          wj run --interpret --bin amberlit . parse-html tests/shell/fixtures/hello.html | grep -q 'read 29 bytes'
+
+  gates:
+    name: Gates (spelling, private names, conformance fetch)
+    needs: toolchain
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: wj
+          path: wj-bin
+      - run: chmod +x wj-bin/wj && echo "$PWD/wj-bin" >> "$GITHUB_PATH"
+
+      - name: American English (self-test, then scan)
+        run: |
+          wj run --interpret tools/us_english_gate.wj --selftest
+          wj run --interpret tools/us_english_gate.wj .
+
+      # The terms live in the AMBERLIT_DENYLIST secret, never in this repository. Without it the gate fails closed,
+      # except on pull requests from forks, which receive no secrets: there it skips with a notice.
+      - name: Private names (self-test, scan, planted term must fail)
+        env:
+          AMBERLIT_DENYLIST: ${{ secrets.AMBERLIT_DENYLIST }}
+          AMBERLIT_FORK_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+        run: |
+          wj run --interpret tools/private_names_gate.wj --self-test
+          wj run --interpret tools/private_names_gate.wj .
+          if [ "$AMBERLIT_FORK_PR" = "true" ] && [ -z "$AMBERLIT_DENYLIST" ]; then exit 0; fi
+          # must-fail: the gate plants a term from the secret; the scan has to turn red, then pass once it is gone
+          wj run --interpret tools/private_names_gate.wj --plant planted-private-name.md
+          if wj run --interpret tools/private_names_gate.wj .; then
+            echo "::error::the private-names gate passed a planted private name"; exit 1
+          fi
+          rm planted-private-name.md
+          wj run --interpret tools/private_names_gate.wj .
+
+      - name: Conformance data fetch at the pins
+        run: |
+          tools/fetch-conformance.sh
+          test "$(ls .cache/conformance/wpt/*/html/syntax/parsing/resources/*.dat | wc -l)" -gt 20
+          test -f .cache/conformance/wpt/*/url/resources/urltestdata.json
+          test -d .cache/conformance/html5lib-tests/*/tokenizer
+          test "$(ls .cache/conformance/css-parsing-tests/*.json | wc -l)" -eq 10
+          git status --porcelain | grep -q . && { git status --porcelain; echo "::error::fetched data is not ignored"; exit 1; } || true

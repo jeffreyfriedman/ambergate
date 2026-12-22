@@ -1,0 +1,54 @@
+use crate::ports::Storage
+use crate::ports::storage::StorageOp
+use crate::ports::storage::memory_storage
+use std::encoding
+
+fn text(v: Option<Vec<u8>>) -> string {
+    match v {
+        Some(b) => encoding.utf8_decode(b).unwrap_or("<invalid utf-8>"),
+        None => "<none>",
+    }
+}
+
+@test
+fn test_put_get_overwrite_delete() {
+    let mut s = memory_storage()
+    s.put("local:https://a.example", "theme", "dark".as_bytes().to_vec())
+    assert_eq(text(s.get("local:https://a.example", "theme")), "dark")
+    s.put("local:https://a.example", "theme", "light".as_bytes().to_vec())
+    assert_eq(text(s.get("local:https://a.example", "theme")), "light")
+    assert_eq(text(s.get("local:https://b.example", "theme")), "<none>")
+    assert(s.delete("local:https://a.example", "theme"), "existing key")
+    assert(!s.delete("local:https://a.example", "theme"), "already gone")
+    assert_eq(text(s.get("local:https://a.example", "theme")), "<none>")
+}
+
+@test
+fn test_keys_are_sorted_and_scoped_to_their_area() {
+    let mut s = memory_storage()
+    s.put("cookies", "zeta", Vec::new())
+    s.put("cookies", "alpha", Vec::new())
+    s.put("other", "beta", Vec::new())
+    let k = s.keys("cookies")
+    assert_eq(k.len(), 2)
+    assert_eq(k[0], "alpha")
+    assert_eq(k[1], "zeta")
+    assert_eq(s.keys("missing").len(), 0)
+}
+
+@test
+fn test_apply_runs_a_batch_in_order() {
+    let mut s = memory_storage()
+    s.put("a", "old", Vec::new())
+    let batch = [
+        StorageOp::Put("a", "x", "1".as_bytes().to_vec()),
+        StorageOp::Delete("a", "old"),
+        StorageOp::Put("a", "x", "2".as_bytes().to_vec()),
+    ]
+    match s.apply(batch) {
+        Ok(_) => {},
+        Err(e) => assert(false, e),
+    }
+    assert_eq(text(s.get("a", "x")), "2")
+    assert_eq(s.keys("a").len(), 1)
+}

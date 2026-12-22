@@ -1,7 +1,7 @@
 // css-parsing-tests conformance, one @test per data file. Run
-// scripts/fetch-css-parsing-tests.sh first. Floors are ratchets: raise, never
+// tools/fetch-conformance.sh css first. Floors are ratchets: raise, never
 // lower. A missing or empty data file reports zero cases and fails the case-count check.
-use runner
+use crate::css::conformance as runner
 
 fn check(file: string, cases: int, floor: int) {
     let r = runner::run_file(file)
