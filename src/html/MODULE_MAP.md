@@ -19,7 +19,7 @@ No global state: one `Tokenizer` value owns everything.
 | `st_pi.wj` | Processing instruction states |
 | `st_doctype.wj` | DOCTYPE states |
 | `st_charref.wj` | Character reference states, numeric end, C1 replacements |
-| `conformance.wj` | html5lib-tests tokenizer runner (temporary under src/, t-39dcaa) (`run_file`, `actual_tokens`), imported by `tests/html/` and `scripts/html_report.wj` |
+| `conformance.wj` | html5lib-tests tokenizer runner (temporary under src/) (`run_file`, `actual_tokens`), imported by `tests/html/` and `scripts/html_report.wj` |
 | `entities.wj` | Longest-prefix named reference lookup |
 | `entities_table.wj` | GENERATED named reference table (do not edit) |
 
@@ -48,7 +48,7 @@ No global state: one `Tokenizer` value owns everything.
 | `tree_m_misc.wj` | text, in template, after body, frameset modes, after after modes |
 | `tree_driver.wj` | Mode dispatch, foreign-or-HTML routing, the token loop with tokenizer feedback |
 | `tree_select.wj` | selectedcontent mirrors the selected option after a parse |
-| `tree_conformance.wj` | WPT tree construction `.dat` runner (temporary under src/, t-39dcaa) imported by `tests/html/` and `scripts/html_tree_report.wj` |
+| `tree_conformance.wj` | WPT tree construction `.dat` runner (temporary under src/) imported by `tests/html/` and `scripts/html_tree_report.wj` |
 
 Tests: `tests/html/tree_*_test.wj`. `tree_conformance_test.wj` holds per-file floors and the 95% gate. The
 `scripted_*` files need page scripts to run, so the parser alone cannot pass them. The robustness tests assert

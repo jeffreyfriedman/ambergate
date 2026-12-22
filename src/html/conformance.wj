@@ -1,6 +1,6 @@
 // html5lib-tests tokenizer conformance runner, shared by tests/html/ and scripts/html_report.wj. Data comes from
 // the gitignored cache filled by tools/fetch-conformance.sh, never from the repository.
-// t-39dcaa: this runner lives under src/ because bare sibling test modules do not resolve with [lib]; it moves back
+// This runner lives under src/ because bare sibling test modules do not resolve with [lib]; it moves back
 // to tests/html/ when that gap is fixed.
 use std::fs
 use std::json
