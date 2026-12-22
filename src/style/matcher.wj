@@ -1,5 +1,6 @@
 // Selector matching (Selectors Level 4, section 18) over the DOM. A complex selector is matched right to left with an
 // explicit backtracking stack, so the work never recurses on the depth of the document: a 100,000-deep tree is fine.
+// The work per element is linear in the depth however many descendant combinators the selector has (see chain_run).
 // Recursion only follows the nesting of selector arguments, which the parser limits.
 use crate::css::chars::ascii_lower
 use crate::css::selector::*
@@ -52,26 +53,50 @@ fn rel_holds(doc: Document, rel: int, cur: NodeId, anchor: NodeId) -> bool {
     false
 }
 
+// True when a combinator list holds a sibling combinator (+ or ~) at an index above `j`.
+fn sibling_comb_after(cx: Complex, j: int) -> bool {
+    let mut k = j + 1
+    while k < cx.combs.len() as int {
+        if cx.combs[k] == COMB_NEXT || cx.combs[k] == COMB_SUBSEQUENT { return true }
+        k += 1
+    }
+    false
+}
+
 // Right-to-left match of `cx` with its last compound on `el`. With a relative selector the leftmost compound must also
-// stand in relation `cx.rel` to `anchor`. Choice points (descendant and subsequent-sibling steps) are kept on a stack
-// and retried with the next candidate when a later step fails.
-fn match_chain(ctx: MatchCtx, cx: Complex, el: NodeId, anchor: NodeId) -> bool {
+// stand in relation `cx.rel` to `anchor`. Returns the verdict and the number of compound evaluations it took.
+//
+// Descendant and subsequent-sibling steps are choice points: the nearest candidate is tried first and the next one
+// is kept on a stack. A failure resumes the nearest choice point, except where the failure proves that retrying
+// cannot help, which is what keeps the work linear in the depth for any number of descendant combinators:
+//   - A step that runs out of candidates has tried every ancestor (or earlier sibling) of the element it started
+//     from. Choice points to its right move that element to a sibling of the same parent, which has the same
+//     ancestors, or to a higher ancestor, whose ancestors are a subset. So sibling choice points are skipped and
+//     only a descendant choice point is worth resuming.
+//   - If that exhausted step is a descendant step with no sibling combinator to its right, even a higher ancestor
+//     only offers a subset of the ancestors already tried, so the whole match fails at once.
+// A failed child or next-sibling step carries no such proof and resumes the nearest choice point of any kind.
+fn chain_run(ctx: MatchCtx, cx: Complex, el: NodeId, anchor: NodeId) -> (bool, int) {
     let doc = ctx.doc
     let n = cx.compounds.len() as int
-    if n == 0 { return false }
-    if !match_compound(ctx, cx.compounds[n - 1], el) { return false }
+    if n == 0 { return (false, 0) }
+    let mut steps = 1
+    if !match_compound(ctx, cx.compounds[n - 1], el) { return (false, steps) }
     let mut stack_i: Vec<int> = []
     let mut stack_n: Vec<NodeId> = []
     let mut i = n - 1
     let mut cur = el
     loop {
         let mut advanced = false
+        // Whether the failure to come must skip sibling choice points (an exhausted step).
+        let mut skip_siblings = false
         if i == 0 {
-            if cx.rel == COMB_NONE || rel_holds(doc, cx.rel, cur, anchor) { return true }
+            if cx.rel == COMB_NONE || rel_holds(doc, cx.rel, cur, anchor) { return (true, steps) }
         } else {
             let comb = cx.combs[i - 1]
             let mut cand = first_candidate(doc, comb, cur)
             while cand.is_some() {
+                steps += 1
                 if match_compound(ctx, cx.compounds[i - 1], cand) {
                     if comb == COMB_DESCENDANT || comb == COMB_SUBSEQUENT {
                         stack_i.push(i - 1)
@@ -84,15 +109,21 @@ fn match_chain(ctx: MatchCtx, cx: Complex, el: NodeId, anchor: NodeId) -> bool {
                 }
                 cand = next_candidate(doc, comb, cand)
             }
+            if !advanced && (comb == COMB_DESCENDANT || comb == COMB_SUBSEQUENT) {
+                if comb == COMB_DESCENDANT && !sibling_comb_after(cx, i - 1) { return (false, steps) }
+                skip_siblings = true
+            }
         }
         if !advanced {
             let mut resumed = false
             while !resumed {
-                if stack_i.len() == 0 { return false }
+                if stack_i.len() == 0 { return (false, steps) }
                 let j = stack_i.pop() ?? 0
                 let mut cand = stack_n.pop() ?? NodeId::none()
                 let comb = cx.combs[j]
+                if skip_siblings && comb == COMB_SUBSEQUENT { continue }
                 while cand.is_some() {
+                    steps += 1
                     if match_compound(ctx, cx.compounds[j], cand) {
                         stack_i.push(j)
                         stack_n.push(next_candidate(doc, comb, cand))
@@ -103,10 +134,30 @@ fn match_chain(ctx: MatchCtx, cx: Complex, el: NodeId, anchor: NodeId) -> bool {
                     }
                     cand = next_candidate(doc, comb, cand)
                 }
+                if !resumed {
+                    if comb == COMB_DESCENDANT && !sibling_comb_after(cx, j) { return (false, steps) }
+                    skip_siblings = true
+                }
             }
         }
     }
-    false
+    (false, steps)
+}
+
+fn match_chain(ctx: MatchCtx, cx: Complex, el: NodeId, anchor: NodeId) -> bool { chain_run(ctx, cx, el, anchor).0 }
+
+// Compound evaluations spent matching `list` against every element of `els` (stopping at the first matching
+// complex selector of each). A deterministic cost measure, so tests bound the work without timing it.
+pub fn count_steps(ctx: MatchCtx, list: Vec<Complex>, els: Vec<NodeId>) -> int {
+    let mut total = 0
+    for el in els {
+        for cx in list {
+            let r = chain_run(ctx, cx, el, NodeId::none())
+            total += r.1
+            if r.0 { break }
+        }
+    }
+    total
 }
 
 fn match_compound(ctx: MatchCtx, c: Compound, el: NodeId) -> bool {
@@ -129,8 +180,11 @@ fn ns_matches(doc: Document, el: NodeId, ns: Ns) -> bool {
     doc.namespace(el) == ns.uri
 }
 
-fn names_equal(doc: Document, el: NodeId, a: string, b: string) -> bool {
-    if name_ci(doc, el) { ascii_lower(a) == ascii_lower(b) } else { a == b }
+// `have` is the name on the element or attribute, `want` the one in the selector. For an HTML element in an HTML
+// document only the selector's name is lowercased (Selectors 4, case sensitivity of names: "DIV" created with
+// createElementNS in the HTML namespace does not match `div`).
+fn names_equal(doc: Document, el: NodeId, have: string, want: string) -> bool {
+    if name_ci(doc, el) { have == ascii_lower(want) } else { have == want }
 }
 
 fn is_space(c: int) -> bool { c == 32 || c == 9 || c == 10 || c == 12 || c == 13 }
@@ -273,28 +327,47 @@ pub fn anb_matches(a: int, b: int, pos: int) -> bool {
     if a > 0 { d >= 0 && d % a == 0 } else { d <= 0 && d % a == 0 }
 }
 
-fn has_match(ctx: MatchCtx, cx: Complex, anchor: NodeId) -> bool {
+// Whether a :has() argument matches below or beside `anchor`, and the compound evaluations it took. A next-sibling
+// argument looks only at the sibling right after the anchor and its subtree, unless it has a sibling combinator of its
+// own (then the subject can be a later sibling); a subsequent-sibling one at all later siblings; the others at every
+// descendant.
+fn has_run(ctx: MatchCtx, cx: Complex, anchor: NodeId) -> (bool, int) {
     let doc = ctx.doc
+    let mut steps = 0
     if cx.rel == COMB_NEXT || cx.rel == COMB_SUBSEQUENT {
         let mut s = traverse::next_element_sibling(doc, anchor)
         while s.is_some() {
             let mut n = s
             while n.is_some() {
-                if doc.is_element(n) && match_chain(ctx, cx, n, anchor) { return true }
+                if doc.is_element(n) {
+                    let r = chain_run(ctx, cx, n, anchor)
+                    steps += r.1
+                    if r.0 { return (true, steps) }
+                }
                 n = traverse::following(doc, n, s)
             }
-            if cx.rel == COMB_NEXT { return false }
+            // The subject sits in the next sibling's subtree unless the argument has a sibling combinator of its own.
+            if cx.rel == COMB_NEXT && !sibling_comb_after(cx, -1) { return (false, steps) }
             s = traverse::next_element_sibling(doc, s)
         }
-        return false
+        return (false, steps)
     }
     let mut n = traverse::following(doc, anchor, anchor)
     while n.is_some() {
-        if doc.is_element(n) && match_chain(ctx, cx, n, anchor) { return true }
+        if doc.is_element(n) {
+            let r = chain_run(ctx, cx, n, anchor)
+            steps += r.1
+            if r.0 { return (true, steps) }
+        }
         n = traverse::following(doc, n, anchor)
     }
-    false
+    (false, steps)
 }
+
+fn has_match(ctx: MatchCtx, cx: Complex, anchor: NodeId) -> bool { has_run(ctx, cx, anchor).0 }
+
+// Compound evaluations spent on one :has() argument for `anchor`; a deterministic cost measure for tests.
+pub fn count_has_steps(ctx: MatchCtx, cx: Complex, anchor: NodeId) -> int { has_run(ctx, cx, anchor).1 }
 
 fn match_scope(ctx: MatchCtx, el: NodeId) -> bool {
     let doc = ctx.doc

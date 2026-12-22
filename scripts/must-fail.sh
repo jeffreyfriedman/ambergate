@@ -83,5 +83,11 @@ run_mutant src/style/matcher.wj "let mut pos = 1
 run_mutant src/css/sel_specificity.wj 'if name == "where" { Specificity::zero() }' 'if name == "where" { of_list(list) }' selector-where-specificity tests/css/selector_parse_test.wj
 run_mutant src/style/matcher.wj "let mut ci = mode == CASE_INSENSITIVE" "let mut ci = mode != CASE_SENSITIVE" selector-attr-value-case-sensitivity tests/style/attr_test.wj
 run_mutant src/style/matcher.wj "if rel == COMB_CHILD { return traverse::parent_element(doc, cur).same(anchor) }" "if rel == COMB_CHILD { return true }" selector-has-child-anchor tests/style/match_test.wj
+run_mutant src/style/matcher.wj "if cx.rel == COMB_NEXT && !sibling_comb_after(cx, -1) { return (false, steps) }" "" selector-has-next-sibling-reaches-all-siblings tests/style/review_test.wj
+run_mutant src/style/matcher.wj "if doc.is_document(ctx.scope) { return doc.parent(el).same(ctx.scope) }" "if doc.is_document(ctx.scope) { return false }" selector-scope-document-query tests/style/review_test.wj
+run_mutant src/style/matcher.wj "if comb == COMB_DESCENDANT && !sibling_comb_after(cx, i - 1) { return (false, steps) }" "" selector-descendant-exhaustion-not-global tests/style/steps_test.wj
+run_mutant src/style/matcher.wj "if comb == COMB_DESCENDANT && !sibling_comb_after(cx, j) { return (false, steps) }" "" selector-descendant-retry-exhaustion-not-global tests/style/steps_test.wj
+run_mutant src/style/matcher.wj "have == ascii_lower(want)" "ascii_lower(have) == ascii_lower(want)" selector-element-name-lowercases-both-sides tests/style/review_test.wj
+run_mutant src/style/sel_conformance.wj 'else if key == "unexpected" {' 'else if key == "unexpected-x" {' selector-table-reader-stops-at-unexpected-key tests/style/sel_conformance_test.wj
 if [ "$FAIL" -ne 0 ]; then echo "must-fail gate: FAILED"; exit 1; fi
 echo "must-fail gate: ok"

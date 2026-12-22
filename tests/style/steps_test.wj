@@ -1,0 +1,65 @@
+// Matching cost is counted in compound evaluations (MatchCtx.steps), never timed, so the bounds hold on any
+// machine. A selector with k descendant combinators costs O(depth) per element, not O(depth^k).
+use crate::css::sel_parse::parse_selector_list
+use crate::dom::document::Document
+use crate::dom::node::*
+use crate::dom::traverse
+use crate::style::matcher::{MatchCtx, count_steps}
+use crate::style::state::no_states
+use crate::style::testkit::deep_chain
+
+// Steps to run `sel` against every element of a chain of `depth` divs under html, where no selector can match.
+fn chain_steps(depth: int, sel: string) -> int {
+    let mut d = Document::new()
+    let t = deep_chain(d, depth)
+    let list = parse_selector_list(sel).unwrap_or([])
+    let mut els: Vec<NodeId> = []
+    let mut n = traverse::following(d, t[0], t[0])
+    while n.is_some() {
+        if d.is_element(n) { els.push(n) }
+        n = traverse::following(d, n, t[0])
+    }
+    count_steps(MatchCtx { doc: d, scope: t[0], states: Box::new(no_states()) }, list, els)
+}
+
+// Elements of a `depth`-deep chain, each run against `sel`; no element can match, so every one is a full failure.
+// The chain has depth + 1 elements below the document (html and the divs), and an element at height h has h
+// ancestors, so a single step up costs at most sum(h) = about depth^2 / 2 for the whole chain.
+fn bound(depth: int) -> int { (depth + 2) * (depth + 2) }
+
+@test
+fn descendant_steps_are_linear_per_element_at_depth_100() {
+    assert(chain_steps(100, "p div") <= bound(100))
+    assert(chain_steps(100, "p div div") <= bound(100))
+    assert(chain_steps(100, "p div div div") <= bound(100))
+    assert(chain_steps(100, "p div div div div") <= bound(100))
+    assert(chain_steps(100, "p html div div") <= bound(100))
+    // A failed child step resumes a descendant choice point; running it out must end the match too.
+    assert(chain_steps(100, "p > div div div") <= bound(100))
+    assert(chain_steps(100, "p > div div div div") <= bound(100))
+}
+
+// Doubling the depth at most quadruples the total (linear per element); a cubic or worse cost would be x8 or more.
+@test
+fn descendant_steps_double_depth_at_most_quadruples() {
+    let a = chain_steps(50, "p div div div")
+    let b = chain_steps(100, "p div div div")
+    let c = chain_steps(200, "p div div div")
+    assert(b <= 5 * a)
+    assert(c <= 5 * b)
+}
+
+// The same holds when a matching tail makes the early steps succeed and only the leftmost compound fails.
+@test
+fn descendant_steps_linear_when_only_the_leftmost_fails() {
+    assert(chain_steps(100, "section div div div") <= bound(100))
+    assert(chain_steps(100, "html section div") <= bound(100))
+}
+
+// Exact counts at depth 100 for the record (all elements, no match): the prior matcher spent 171801 steps on
+// `p div div` and 4254726 on `p div div div`.
+@test
+fn descendant_steps_exact_at_depth_100() {
+    assert_eq(chain_steps(100, "p div div"), 5151)
+    assert_eq(chain_steps(100, "p div div div"), 5151)
+}

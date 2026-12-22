@@ -1,0 +1,280 @@
+// Regression cases from the non-author review of the Selectors Level 4 work: specificity, An+B, forgiving and strict
+// lists, attribute rules, :has() combinators, :nth-*, :scope, closest and :has() nesting; plus the has-next-sibling
+// reach, the document-level :scope query, retries after a failed child step, and element-name case.
+use crate::css::sel_parse::parse_selector_list
+use crate::css::sel_serialize::serialize_list
+use crate::css::sel_specificity::of_list
+use crate::style::testkit::{qa, deep_chain}
+use crate::css::sel_parse::parse_relative_list
+use crate::dom::document::Document
+use crate::dom::node::*
+use crate::dom::tree
+use crate::style::matcher::{MatchCtx, count_has_steps}
+use crate::style::query
+use crate::style::state::no_states
+
+fn ser(s: string) -> string {
+    match parse_selector_list(s) { Some(l) => serialize_list(l), None => "INVALID" }
+}
+fn spec(s: string) -> string {
+    match parse_selector_list(s) { Some(l) => { let x = of_list(l); "${x.a},${x.b},${x.c}" }, None => "INVALID" }
+}
+
+@test
+fn adv_specificity() {
+    assert_eq(spec(":is(#a, .b, c)"), "1,0,0")
+    assert_eq(spec(":not(#a, .b)"), "1,0,0")
+    assert_eq(spec(":has(> #a, .b)"), "1,0,0")
+    assert_eq(spec(":where(#a)"), "0,0,0")
+    assert_eq(spec(":nth-child(2n of #a, .b)"), "1,1,0")
+    assert_eq(spec(":nth-child(2n)"), "0,1,0")
+    assert_eq(spec("a:is(.b .c, #d)"), "1,0,1")
+    assert_eq(spec(":is(.a, :foo)"), "0,1,0")
+    assert_eq(spec("*|*"), "0,0,0")
+    assert_eq(spec("::before"), "0,0,1")
+    assert_eq(spec(":is(a b c, .x)"), "0,1,0")
+    assert_eq(spec(":is(a b, .x)"), "0,1,0")
+}
+
+@test
+fn adv_anb() {
+    assert_eq(ser(":nth-child(+ n)"), "INVALID")
+    assert_eq(ser(":nth-child(-n-1)"), ":nth-child(-n-1)")
+    assert_eq(ser(":nth-child(n- 1)"), ":nth-child(n-1)")
+    assert_eq(ser(":nth-child(n -1)"), ":nth-child(n-1)")
+    assert_eq(ser(":nth-child(n - 1)"), ":nth-child(n-1)")
+    assert_eq(ser(":nth-child(- n)"), "INVALID")
+    assert_eq(ser(":nth-child(+5)"), ":nth-child(5)")
+    assert_eq(ser(":nth-child(-5)"), ":nth-child(-5)")
+    assert_eq(ser(":nth-child(+ 5)"), "INVALID")
+    assert_eq(ser(":nth-child(odd)"), ":nth-child(2n+1)")
+    assert_eq(ser(":nth-child(EVEN)"), ":nth-child(2n)")
+    assert_eq(ser(":nth-child(0n+0)"), ":nth-child(0)")
+    assert_eq(ser(":nth-child(-0n)"), ":nth-child(0)")
+    assert_eq(ser(":nth-child(3n - 0)"), ":nth-child(3n)")
+    assert_eq(ser(":nth-child(n-+1)"), "INVALID")
+    assert_eq(ser(":nth-child(1.0n)"), "INVALID")
+    assert_eq(ser(":nth-child(2n+1 of .a)"), ":nth-child(2n+1 of .a)")
+    assert_eq(ser(":nth-child(2n+1of .a)"), "INVALID")
+    assert_eq(ser(":nth-of-type(2n of .a)"), "INVALID")
+    assert_eq(ser(":nth-child(2n of)"), "INVALID")
+    assert_eq(ser(":nth-child(2n of .a, :foo)"), "INVALID")
+    assert_eq(ser(":nth-child(-n+3)"), ":nth-child(-n+3)")
+}
+
+@test
+fn adv_forgiving() {
+    assert_eq(ser(":is(a, :foo, b)"), ":is(a, :foo, b)")
+    assert_eq(ser(":where(:foo)"), ":where(:foo)")
+    assert_eq(ser(":is()"), ":is()")
+    assert_eq(ser(":not(a, :foo)"), "INVALID")
+    assert_eq(ser(":not()"), "INVALID")
+    assert_eq(ser(":has(a, :foo)"), "INVALID")
+    assert_eq(ser(":has()"), "INVALID")
+    assert_eq(ser(":has(:has(a))"), "INVALID")
+    assert_eq(ser(":has(:not(:has(a)))"), "INVALID")
+    assert_eq(ser(":has(:nth-child(2n of :has(a)))"), "INVALID")
+    assert_eq(ser(":has(::before)"), "INVALID")
+    assert_eq(ser(":is(:foo"), ":is(:foo)")
+    assert_eq(ser(":not(:is(:foo))"), ":not(:is(:foo))")
+    assert_eq(ser("a, :foo"), "INVALID")
+    assert_eq(ser(":is(a b, c > d)"), ":is(a b, c > d)")
+}
+
+@test
+fn adv_attr_parse() {
+    assert_eq(ser("[a=b i]"), "[a=\"b\" i]")
+    assert_eq(ser("[a=b S]"), "[a=\"b\" s]")
+    assert_eq(ser("[a=b x]"), "INVALID")
+    assert_eq(ser("[a i]"), "INVALID")
+    assert_eq(ser("[*|a]"), "[*|a]")
+    assert_eq(ser("[|a]"), "[a]")
+    assert_eq(ser("[foo|a]"), "INVALID")
+    assert_eq(ser("[a~='']"), "[a~=\"\"]")
+    assert_eq(ser("[a=1]"), "INVALID")
+}
+
+fn doc() -> string {
+    "<!DOCTYPE html><div id=d1 a='x y' b='' c='Hello' type='TEXT'><p id=p1></p><span id=s1><em id=e1></em></span><p id=p2></p><span id=s2></span></div><div id=d2><p id=p3></p></div>"
+}
+
+@test
+fn adv_attr_match() {
+    assert_eq(qa(doc(), "[a~=x]"), "d1")
+    assert_eq(qa(doc(), "[a~='']"), "")
+    assert_eq(qa(doc(), "[a~='x y']"), "")
+    assert_eq(qa(doc(), "[b^='']"), "")
+    assert_eq(qa(doc(), "[b$='']"), "")
+    assert_eq(qa(doc(), "[b*='']"), "")
+    assert_eq(qa(doc(), "[b='']"), "d1")
+    assert_eq(qa(doc(), "[b|='']"), "d1")
+    assert_eq(qa(doc(), "[c=hello]"), "")
+    assert_eq(qa(doc(), "[c=hello i]"), "d1")
+    assert_eq(qa(doc(), "[type=text]"), "d1")
+    assert_eq(qa(doc(), "[type=text s]"), "")
+    assert_eq(qa(doc(), "[C=Hello]"), "d1")
+}
+
+@test
+fn adv_has_combinators() {
+    assert_eq(qa(doc(), "div:has(p)"), "d1,d2")
+    assert_eq(qa(doc(), "div:has(> em)"), "")
+    assert_eq(qa(doc(), "span:has(> em)"), "s1")
+    assert_eq(qa(doc(), "p:has(+ span)"), "p1,p2")
+    assert_eq(qa(doc(), "p:has(+ span em)"), "p1")
+    assert_eq(qa(doc(), "p:has(~ p)"), "p1")
+    assert_eq(qa(doc(), "p:has(~ span > em)"), "p1")
+    assert_eq(qa(doc(), "div:has(span em)"), "d1")
+    assert_eq(qa(doc(), "div:has(+ div)"), "d1")
+    assert_eq(qa(doc(), ":has(> #p3)"), "d2")
+    assert_eq(qa(doc(), "body:has(> div > span > em)"), "body")
+    assert_eq(qa(doc(), "body:has(> span > em)"), "")
+    assert_eq(qa(doc(), "html:has(div > span > em)"), "html")
+}
+
+@test
+fn adv_has_combinators2() {
+    assert_eq(qa(doc(), ":is(body):has(div > span > em)"), "body")
+}
+
+@test
+fn adv_nth() {
+    let h = "<!DOCTYPE html><div id=r><p id=a></p><span id=b></span><p id=c class=x></p><span id=d class=x></span><p id=e></p></div>"
+    assert_eq(qa(h, "p:nth-last-of-type(1)"), "e")
+    assert_eq(qa(h, "p:nth-last-of-type(2)"), "c")
+    assert_eq(qa(h, "#r > :nth-last-of-type(2)"), "b,c")
+    assert_eq(qa(h, "#r > :nth-last-of-type(-n+2)"), "b,c,d,e")
+    assert_eq(qa(h, ":nth-child(2 of .x)"), "d")
+    assert_eq(qa(h, ":nth-last-child(1 of .x)"), "d")
+    assert_eq(qa(h, ":nth-child(odd)"), "html,head,r,a,c,e")
+    assert_eq(qa(h, "#r > :nth-child(-n+2)"), "a,b")
+    assert_eq(qa(h, "#r > :nth-child(0n+0)"), "")
+    assert_eq(qa(h, "#r > :nth-last-child(n+4)"), "a,b")
+}
+
+@test
+fn adv_scope() {
+    assert_eq(qa(doc(), ":scope"), "html")
+    assert_eq(qa(doc(), ":scope > body"), "body")
+}
+
+@test
+fn adv_closest_and_matches() {
+    let h = "<!DOCTYPE html><div id=o class=k><div id=i class=k><p id=t></p></div></div>"
+    let r = crate::html::parse::parse_document(h)
+    let t = crate::dom::traverse::get_element_by_id(r.dom, r.root, "t")
+    let c = crate::style::query::closest(r.dom, t, ".k") ?? crate::dom::node::NodeId::none()
+    assert_eq(crate::style::testkit::label(r.dom, c), "i")
+    let c2 = crate::style::query::closest(r.dom, t, ":scope") ?? crate::dom::node::NodeId::none()
+    assert_eq(crate::style::testkit::label(r.dom, c2), "t")
+    let c3 = crate::style::query::closest(r.dom, t, ".k > :scope") ?? crate::dom::node::NodeId::none()
+    assert_eq(crate::style::testkit::label(r.dom, c3), "t")
+    let c4 = crate::style::query::closest(r.dom, t, ":has(> :scope)") ?? crate::dom::node::NodeId::none()
+    assert_eq(crate::style::testkit::label(r.dom, c4), "i")
+    let m = crate::style::query::matches(r.dom, t, "#o :scope") ?? false
+    assert(m)
+    let i = crate::dom::traverse::get_element_by_id(r.dom, r.root, "i")
+    let qs = crate::style::query::query_selector_all(r.dom, i, ":scope > p") ?? []
+    assert_eq(crate::style::testkit::labels(r.dom, qs), "t")
+    let qs2 = crate::style::query::query_selector_all(r.dom, i, "#o p") ?? []
+    assert_eq(crate::style::testkit::labels(r.dom, qs2), "t")
+    let e = crate::style::query::closest(r.dom, t, ":foo")
+    assert(e.is_err())
+}
+
+@test
+fn adv_has_nesting_never_matches() {
+    let h = "<!DOCTYPE html><html><body><p></p><script></script></body></html>"
+    assert_eq(qa(h, ":has(:is(:has(*)))"), "")
+    assert_eq(qa(h, ":has(:where(:has(*)))"), "")
+    assert_eq(qa(h, "html:has(:is(:has(*), script))"), "html")
+}
+
+// `:has(+ x)` is the next sibling only; `:has(~ x)` is any later sibling.
+@test
+fn has_next_sibling_is_not_subsequent_sibling() {
+    let h = "<!DOCTYPE html><section id=s><p id=a></p><i id=m></i><x id=x></x></section><section id=t><p id=b></p><x id=y></x></section>"
+    assert_eq(qa(h, "p:has(+ x)"), "b")
+    assert_eq(qa(h, "p:has(~ x)"), "a,b")
+    assert_eq(qa(h, "p:has(+ i + x)"), "a")
+    assert_eq(qa(h, "p:has(+ i)"), "a")
+    assert_eq(qa(h, "p:has(+ i > x)"), "")
+}
+
+// A next-sibling :has() argument inspects only the sibling right after the anchor.
+@test
+fn has_next_sibling_stops_after_one_sibling() {
+    let mut d = Document::new()
+    let t = deep_chain(d, 1)
+    let parent = t[2]
+    let mut kids: Vec<NodeId> = []
+    let mut i = 0
+    while i < 40 {
+        let e = d.new_element(t[0], HTML_NS, "", "b")
+        tree::link_before(d, parent.index, e.index, -1)
+        kids.push(e)
+        i += 1
+    }
+    let next = parse_relative_list("+ p").unwrap_or([])
+    let later = parse_relative_list("~ b").unwrap_or([])
+    let ctx = MatchCtx { doc: d, scope: t[0], states: Box::new(no_states()) }
+    assert(count_has_steps(ctx, next[0], kids[0]) <= 2)
+    // 40 siblings, none matching `p`, are all inspected by the subsequent-sibling form.
+    let none = parse_relative_list("~ p").unwrap_or([])
+    assert(count_has_steps(ctx, none[0], kids[0]) >= 39)
+    // "~ b" matches the very next sibling, so it stops at once.
+    assert(count_has_steps(ctx, later[0], kids[0]) <= 2)
+}
+
+// :scope on a document-level query is the document's root element.
+@test
+fn scope_in_a_document_query() {
+    let h = "<!DOCTYPE html><div id=d><p id=p></p></div>"
+    assert_eq(qa(h, ":scope"), "html")
+    assert_eq(qa(h, ":scope > body > div"), "d")
+    assert_eq(qa(h, "p:scope"), "")
+}
+
+// A failed child step resumes the nearest descendant choice point with the next ancestor.
+@test
+fn descendant_retries_after_failed_child_step() {
+    let h = "<!DOCTYPE html><xa id=a1><xb id=b1><xa id=a2><xc id=c1><xb id=b2><xd id=d></xd></xb></xc></xa></xb></xa>"
+    assert_eq(qa(h, "xa > xb xd"), "d")
+    assert_eq(qa(h, "xc > xb xd"), "d")
+    assert_eq(qa(h, "xa > xc xd"), "d")
+    assert_eq(qa(h, "xa > xa xd"), "")
+    assert_eq(qa(h, "xb > xa > xc xb xd"), "d")
+    assert_eq(qa(h, "xa xa > xc > xb > xd"), "d")
+    assert_eq(qa(h, "x xa xb xd"), "")
+    assert_eq(qa(h, "xa xa xa xd"), "")
+    assert_eq(qa(h, "xa xb xa xc xb xd"), "d")
+}
+
+// Sibling combinators mixed with descendant ones, including a retry of an earlier ancestor.
+@test
+fn descendant_and_sibling_mixes() {
+    let h = "<!DOCTYPE html><xa id=a1><xe id=e1></xe><xb id=b1><xb id=b2><xd id=d></xd></xb></xb></xa><xz id=z><xa id=a3></xa><xe id=e3></xe><xb id=b3><xe id=e4></xe><xb id=b4><xd id=d2></xd></xb></xb></xz>"
+    assert_eq(qa(h, "xa xe + xb xd"), "d")
+    assert_eq(qa(h, "xa xe ~ xb xd"), "d")
+    assert_eq(qa(h, "xz xa ~ xb xd"), "d2")
+    assert_eq(qa(h, "xa + xe + xb xd"), "d2")
+    assert_eq(qa(h, "xe + xb > xd"), "d2")
+    assert_eq(qa(h, "xa ~ xb xb xd"), "d2")
+}
+
+// Only the selector side is lowercased for HTML elements in an HTML document.
+@test
+fn element_name_case_only_lowercases_the_selector() {
+    let mut d = Document::new()
+    let t = deep_chain(d, 0)
+    let up = d.new_element(t[0], HTML_NS, "", "DIV")
+    let low = d.new_element(t[0], HTML_NS, "", "div")
+    tree::link_before(d, t[1].index, up.index, -1)
+    tree::link_before(d, t[1].index, low.index, -1)
+    let all = query::query_selector_all(d, t[0], "div").unwrap_or([])
+    assert_eq(all.len() as int, 1)
+    assert(all[0].same(low))
+    let all_up = query::query_selector_all(d, t[0], "DIV").unwrap_or([])
+    assert_eq(all_up.len() as int, 1)
+    assert(all_up[0].same(low))
+}

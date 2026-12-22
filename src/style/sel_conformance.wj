@@ -13,6 +13,9 @@
 //!             document cases, so a
 //!             result outside the root fails
 //!   matches   each validSelectors entry flagged TEST_MATCH: matches() is true for every expected element
+//!   has-nesting  the matches() asserts of css/selectors/parsing/parse-has-disallow-nesting-has-inside-has.html, run
+//!             on the documentElement of that page parsed by our HTML parser: assert_true and assert_false of
+//!             `document.documentElement.matches("...")`, read line by line
 //! Entries whose `exclude` list names the context ("document", "element") or "html" are not counted, as in the
 //! WPT runner. The scopedSelectors table (find/matches with a context node) and the fragment, detached and XHTML
 //! contexts are not run.
@@ -75,43 +78,64 @@ fn seek_table(r: Reader, name: string) -> bool {
     false
 }
 
-fn read_entry(r: Reader) -> Option<Entry> {
+// Reads one entry after its `{`. Every key of the selectors.js format is handled: name, selector, ctx, expect,
+// unexpected, exclude, level and testType. A key outside that set, or a value that does not read, is an error that
+// names the key, never a silent end of the table.
+fn read_entry(r: Reader) -> Result<Entry, string> {
     let mut e = Entry { name: "", selector: "", expect: [], exclude: [], test_type: 0 }
     loop {
-        if r.eat(125) { return Some(e) }
+        if r.eat(125) { return Ok(e) }
         let key = r.word()
-        if key == "" || !r.eat(58) { return None }
-        if key == "name" { e.name = r.read_string() ?? "" }
-        else if key == "selector" { e.selector = r.read_string() ?? "" }
-        else if key == "expect" { e.expect = r.str_array() ?? [] }
-        else if key == "exclude" { e.exclude = r.str_array() ?? [] }
-        else if key == "level" { let n = r.number() }
+        if key == "" || !r.eat(58) { return Err("malformed entry near offset ${r.pos} (key '${key}')") }
+        if key == "name" { e.name = r.read_string().ok_or("bad name")? }
+        else if key == "selector" { e.selector = r.read_string().ok_or("bad selector in '${e.name}'")? }
+        else if key == "ctx" { let c = r.read_string().ok_or("bad ctx in '${e.name}'")? }
+        else if key == "expect" { e.expect = r.str_array().ok_or("bad expect in '${e.name}'")? }
+        else if key == "unexpected" { let u = r.str_array().ok_or("bad unexpected in '${e.name}'")? }
+        else if key == "exclude" { e.exclude = r.str_array().ok_or("bad exclude in '${e.name}'")? }
+        else if key == "level" { let n = r.number().ok_or("bad level in '${e.name}'")? }
         else if key == "testType" {
             e.test_type = flag_of(r.word())
             while r.eat(124) { e.test_type = e.test_type | flag_of(r.word()) }
         } else {
-            return None
+            return Err("unknown key '${key}' in entry '${e.name}'")
         }
         r.eat(44)
     }
-    None
+    Err("unreachable")
 }
 
-// The entries of the named table in selectors.js; empty when the table is missing.
-pub fn read_table(text: string, name: string) -> Vec<Entry> {
+// The entries of the named table in selectors.js. A missing table or a malformed entry is an Err.
+pub fn read_table(text: string, name: string) -> Result<Vec<Entry>, string> {
     let mut r = Reader::new(text)
     let mut out: Vec<Entry> = []
-    if !seek_table(r, name) { return out }
+    if !seek_table(r, name) { return Err("table ${name} not found") }
     loop {
-        if r.eat(93) { break }
-        if !r.eat(123) { break }
-        match read_entry(r) {
-            Some(e) => out.push(e),
-            None => break,
-        }
+        if r.eat(93) { return Ok(out) }
+        if !r.eat(123) { return Err("table ${name}: expected an entry or the end of the table at offset ${r.pos} after ${out.len()} entries") }
+        let e = read_entry(r)?
+        out.push(e)
         r.eat(44)
     }
-    out
+    Err("unreachable")
+}
+
+// An independent count of the entries of a table, by lines: a line whose first token is `{name:` between the
+// table's `var` line and the closing `];` at the start of a line. Commented-out entries do not count. It shares no
+// code with read_table, so a reader that stops early cannot agree with it.
+pub fn count_entries(text: string, name: string) -> int {
+    let mut inside = false
+    let mut n = 0
+    for line in text.split("\n") {
+        if !inside {
+            if line.starts_with("var ${name} = [") { inside = true }
+        } else if line.starts_with("];") {
+            return n
+        } else if line.trim_start().starts_with("{name:") {
+            n += 1
+        }
+    }
+    n
 }
 
 fn load(file: string) -> Result<string, string> {
@@ -223,6 +247,53 @@ fn check_matches(doc: Document, document: NodeId, e: Entry) -> Option<string> {
     None
 }
 
+// The `document.documentElement.matches("sel")` asserts of a WPT page: (selector, expected) pairs, by lines.
+pub fn element_asserts(page: string) -> Vec<(string, bool)> {
+    let mut out: Vec<(string, bool)> = []
+    for line in page.split("\n") {
+        let t = line.trim_start()
+        let want = t.starts_with("assert_true(document.documentElement.matches(")
+        if !want && !t.starts_with("assert_false(document.documentElement.matches(") { continue }
+        let mut r = Reader::new(t)
+        while !r.at_end() && r.peek() != 34 && r.peek() != 39 { r.pos += 1 }
+        match r.read_string() {
+            Some(sel) => out.push((sel, want)),
+            None => {},
+        }
+    }
+    out
+}
+
+// How many such asserts the page holds, by a plain substring count (independent of element_asserts).
+pub fn element_assert_count(page: string) -> int {
+    let mut n = 0
+    for line in page.split("\n") {
+        if line.contains("documentElement.matches(") { n += 1 }
+    }
+    n
+}
+
+fn run_has_nesting() -> GroupResult {
+    let mut g = new_group("has-nesting")
+    let dir = match cache_dir() {
+        Ok(d) => d,
+        Err(e) => { g.failures.push(e); return g },
+    }
+    let page = match fs::read_to_string("${dir}/css/selectors/parsing/parse-has-disallow-nesting-has-inside-has.html") {
+        Ok(t) => t,
+        Err(e) => { g.failures.push("cannot read the :has nesting page: ${e}"); return g },
+    }
+    let r = parse::parse_document(page)
+    let root = traverse::document_element(r.dom, r.root)
+    for a in element_asserts(page) {
+        match query::matches(r.dom, root, a.0) {
+            Ok(got) => record(g, if got == a.1 { None } else { Some("${a.0}: matches() gave ${got}, expected ${a.1}") }),
+            Err(err) => record(g, Some("${a.0}: ${err.name()}")),
+        }
+    }
+    g
+}
+
 // Runs every group; one error line (in `failures` of a group named "setup") when the data is missing.
 pub fn run() -> Vec<GroupResult> {
     let js = match load("selectors.js") {
@@ -230,6 +301,14 @@ pub fn run() -> Vec<GroupResult> {
         Err(e) => { let mut g = new_group("setup"); g.failures.push(e); return [g] },
     }
     let html = match load("ParentNode-querySelector-All-content.html") {
+        Ok(t) => t,
+        Err(e) => { let mut g = new_group("setup"); g.failures.push(e); return [g] },
+    }
+    let invalid_table = match read_table(js, "invalidSelectors") {
+        Ok(t) => t,
+        Err(e) => { let mut g = new_group("setup"); g.failures.push(e); return [g] },
+    }
+    let valid_table = match read_table(js, "validSelectors") {
         Ok(t) => t,
         Err(e) => { let mut g = new_group("setup"); g.failures.push(e); return [g] },
     }
@@ -242,7 +321,7 @@ pub fn run() -> Vec<GroupResult> {
     let mut in_doc = new_group("document")
     let mut in_el = new_group("element")
     let mut matched = new_group("matches")
-    for e in read_table(js, "invalidSelectors") {
+    for e in invalid_table {
         let mut why: Option<string> = None
         match query::query_selector_all(doc, document, e.selector) {
             Ok(_) => { why = Some("${e.selector}: no SyntaxError from querySelectorAll") },
@@ -254,7 +333,7 @@ pub fn run() -> Vec<GroupResult> {
         }
         record(invalid, why)
     }
-    for e in read_table(js, "validSelectors") {
+    for e in valid_table {
         if (e.test_type & TEST_QSA) != 0 {
             if !excluded(e, "document") { record(in_doc, check_query(doc, document, e)) }
         }
@@ -267,10 +346,10 @@ pub fn run() -> Vec<GroupResult> {
     let copy = clone::clone_node(doc, root, true).unwrap_or(NodeId::none())
     mark_clones(doc, copy)
     insert::append_child(doc, body, copy)
-    for e in read_table(js, "validSelectors") {
+    for e in valid_table {
         if (e.test_type & TEST_QSA) != 0 && !excluded(e, "element") { record(in_el, check_query(doc, root, e)) }
     }
-    [invalid, in_doc, in_el, matched]
+    [invalid, in_doc, in_el, matched, run_has_nesting()]
 }
 
 pub fn report_line(g: GroupResult) -> string { "${g.group}: ${g.passed}/${g.cases}" }
