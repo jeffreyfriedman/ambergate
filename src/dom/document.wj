@@ -17,7 +17,7 @@
 use crate::dom::node::*
 
 // Process-wide arena numbering: every Document::new() takes the next number, so a NodeId can tell
-// which arena issued it (tracker t-1a1f44 covers a thread-safe counter in compiled mode).
+// which arena issued it (a thread-safe counter for compiled mode is a planned follow-up).
 static mut NEXT_ARENA: int = 1
 
 fn next_arena_id() -> int {

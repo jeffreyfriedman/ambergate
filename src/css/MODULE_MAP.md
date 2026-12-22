@@ -39,7 +39,7 @@ tokenizer in `lexer.wj`. No global state. Conformance gate: the css-parsing-test
 
 ## Known gaps
 
-Follow-ups (tracker epic t-35319e): unicode-range before selectors, the `@charset` 1024-byte limit,
+Follow-ups: unicode-range before selectors, the `@charset` 1024-byte limit,
 ASCII-only label trimming, An+B overflow, and the style-engine API (source positions, error classes,
 original custom-property text).
 

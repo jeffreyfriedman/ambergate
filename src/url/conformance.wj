@@ -1,5 +1,5 @@
 // WPT url conformance runner logic: runs urltestdata.json entries through the parser.
-// t-39dcaa: this runner lives under src/ because bare sibling test modules do not resolve with [lib]; it moves to
+// This runner lives under src/ because bare sibling test modules do not resolve with [lib]; it moves to
 // tests/ when that gap is fixed.
 // Data comes from tools/fetch-conformance.sh (gitignored cache), never from the repo.
 use std::fs

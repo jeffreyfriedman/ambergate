@@ -23,7 +23,15 @@ PY
     if [ "$rc" -ne 0 ]; then
         mv "$file.orig" "$file"; echo "MUTANT $name: pattern not found"; FAIL=1; return
     fi
-    if "$WJ" test --interpret -j 2 --timeout 20 "$target" >/dev/null 2>&1; then
+    if [ "$target" = "tools/private_names_gate.wj" ]; then
+        # The gate's own self-test is its suite: killed only when it reports a self-test FAIL line.
+        out=$(AMBERGATE_FORK_PR=true AMBERGATE_DENYLIST= "$WJ" run --interpret "$target" --self-test 2>&1)
+        if echo "$out" | grep -q "self-test FAIL"; then
+            echo "MUTANT $name: killed"
+        else
+            echo "MUTANT $name: SURVIVED (self-test stayed green)"; FAIL=1
+        fi
+    elif "$WJ" test --interpret -j 2 --timeout 20 "$target" >/dev/null 2>&1; then
         echo "MUTANT $name: SURVIVED (suite stayed green)"; FAIL=1
     else
         echo "MUTANT $name: killed"
@@ -117,5 +125,9 @@ run_mutant src/fuzz/oracle_html.wj 'out += d.data(node)
                 raws += 1' 'out += escape(d.data(node), false)
                 raws += 1' fuzz-serializer-escapes-raw-text tests/fuzz
 run_mutant src/fuzz/oracle_html.wj 'from = d.template_contents(node)' 'from = node' fuzz-serializer-drops-template-contents tests/fuzz
+# Private-names gate: with the tracker-id check disabled, its self-test must go red.
+run_mutant tools/private_names_gate.wj "if tracker_at(c, i) {
+                return line_no" "if false && tracker_at(c, i) {
+                return line_no" tracker-id-check-disabled tools/private_names_gate.wj
 if [ "$FAIL" -ne 0 ]; then echo "must-fail gate: FAILED"; exit 1; fi
 echo "must-fail gate: ok"
