@@ -1,0 +1,106 @@
+// Parser state shared by the selector parser files: the token cursor, the namespace declarations in scope and the
+// context flags that change what is allowed.
+use crate::css::chars::ascii_lower
+use crate::css::lexer
+use crate::css::token::Token
+
+// Namespace prefixes declared with @namespace, and the default namespace if one was declared.
+pub struct NsMap {
+    pub prefixes: Vec<string>,
+    pub uris: Vec<string>,
+    pub has_default: bool,
+    pub default_uri: string,
+}
+
+impl NsMap {
+    pub fn empty() -> NsMap { NsMap { prefixes: [], uris: [], has_default: false, default_uri: "" } }
+
+    pub fn lookup(self, prefix: string) -> Option<string> {
+        let mut i = 0
+        while i < self.prefixes.len() as int {
+            if self.prefixes[i] == prefix { return Some(self.uris[i]) }
+            i += 1
+        }
+        None
+    }
+}
+
+// How a selector list treats an invalid item: Strict fails the whole list, Forgiving drops the item (:is(), :where()),
+// Relative is Strict with a leading combinator allowed on each item (:has()).
+pub const MODE_STRICT: int = 0
+pub const MODE_FORGIVING: int = 1
+pub const MODE_RELATIVE: int = 2
+
+// Deepest selector nesting accepted; deeper input is a syntax error, so parsing never exhausts the stack.
+pub const MAX_NESTING: int = 128
+
+pub struct P {
+    pub toks: Vec<Token>,
+    pub pos: int,
+    pub ns: NsMap,
+    // Nesting depth of selector arguments; 0 at the top. Pseudo-elements are only allowed at depth 0.
+    pub depth: int,
+    // Inside :host() or ::slotted(): each complex selector must be a single compound.
+    pub compound_only: bool,
+    // Inside :has(): another :has() is invalid.
+    pub in_has: bool,
+}
+
+impl P {
+    pub fn from_text(text: string, ns: NsMap) -> P {
+        let mut toks: Vec<Token> = []
+        for t in lexer::tokenize(text) {
+            match t {
+                Token::ParseError(_) => {},
+                _ => toks.push(t),
+            }
+        }
+        P { toks: toks, pos: 0, ns: ns, depth: 0, compound_only: false, in_has: false }
+    }
+
+    pub fn from_tokens(toks: Vec<Token>, ns: NsMap) -> P {
+        P { toks: toks, pos: 0, ns: ns, depth: 0, compound_only: false, in_has: false }
+    }
+
+    pub fn peek(self) -> Token { self.peek_at(0) }
+
+    pub fn peek_at(self, k: int) -> Token {
+        let i = self.pos + k
+        if i >= self.toks.len() as int { Token::Eof } else { self.toks[i] }
+    }
+
+    pub fn bump(self) { if self.pos < self.toks.len() as int { self.pos += 1 } }
+
+    pub fn skip_ws(self) { while self.peek().is_whitespace() { self.pos += 1 } }
+}
+
+// Index of the token that closes the function whose arguments start at `from`: the first unmatched ")", or the token
+// count when the input ends first.
+pub fn find_close(toks: Vec<Token>, from: int) -> int {
+    let mut depth = 0
+    let mut i = from
+    let n = toks.len() as int
+    while i < n {
+        match toks[i] {
+            Token::LParen => { depth += 1 },
+            Token::Function(_) => { depth += 1 },
+            Token::RParen => {
+                if depth == 0 { return i }
+                depth -= 1
+            },
+            _ => {},
+        }
+        i += 1
+    }
+    n
+}
+
+pub fn is_bad(t: Token) -> bool {
+    match t {
+        Token::BadString => true,
+        Token::BadUrl => true,
+        _ => false,
+    }
+}
+
+pub fn lower(s: string) -> string { ascii_lower(s) }

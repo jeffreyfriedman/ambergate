@@ -52,6 +52,9 @@ impl Token {
     pub fn is_colon(self) -> bool {
         match self { Token::Colon => true, _ => false }
     }
+    pub fn is_comma(self) -> bool {
+        match self { Token::Comma => true, _ => false }
+    }
     pub fn is_delim(self, cp: int) -> bool {
         match self { Token::Delim(c) => c == cp, _ => false }
     }

@@ -1,0 +1,347 @@
+// Selector grammar (Selectors Level 4, sections 3 and 4) over the CSS token stream: lists, complex selectors with
+// their combinators, compounds, type and universal selectors with namespaces, ids, classes and attributes. Pseudo-class
+// and pseudo-element syntax is in sel_pseudo.
+use crate::css::chars::ascii_lower
+use crate::css::sel_input::{P, NsMap, MODE_STRICT, MODE_FORGIVING, MODE_RELATIVE, MAX_NESTING, is_bad}
+use crate::css::sel_pseudo
+use crate::css::selector::*
+use crate::css::token::Token
+
+pub enum Step {
+    Done,
+    Fail,
+    Got(Simple),
+}
+
+// Parses a selector list from text: None is a syntax error. No namespace prefixes are declared.
+pub fn parse_selector_list(text: string) -> Option<Vec<Complex>> {
+    parse_selector_list_ns(text, NsMap::empty())
+}
+
+pub fn parse_selector_list_ns(text: string, ns: NsMap) -> Option<Vec<Complex>> {
+    let mut p = P::from_text(text, ns)
+    match parse_list(p, MODE_STRICT) {
+        Some(list) => {
+            if p.pos < p.toks.len() as int { None } else { Some(list) }
+        },
+        None => None,
+    }
+}
+
+// Parses a relative selector list (the argument of :has(), or a nested rule's selector).
+pub fn parse_relative_list(text: string) -> Option<Vec<Complex>> {
+    let mut p = P::from_text(text, NsMap::empty())
+    match parse_list(p, MODE_RELATIVE) {
+        Some(list) => {
+            if p.pos < p.toks.len() as int { None } else { Some(list) }
+        },
+        None => None,
+    }
+}
+
+// A comma-separated list up to ")" or the end of input (neither is consumed).
+pub fn parse_list(p: P, mode: int) -> Option<Vec<Complex>> {
+    if p.depth > MAX_NESTING { return None }
+    let mut out: Vec<Complex> = []
+    loop {
+        let start = p.pos
+        let mut got = parse_complex(p, mode == MODE_RELATIVE)
+        match got {
+            Some(_) => {
+                match p.peek() {
+                    Token::Comma => {},
+                    Token::RParen => {},
+                    Token::Eof => {},
+                    _ => { got = None },
+                }
+            },
+            None => {},
+        }
+        match got {
+            Some(cx) => { out.push(cx) },
+            None => {
+                if mode != MODE_FORGIVING { return None }
+                p.pos = start
+                if !skip_item(p) { return None }
+            },
+        }
+        match p.peek() {
+            Token::Comma => { p.bump() },
+            _ => { break },
+        }
+    }
+    Some(out)
+}
+
+// Skips to the next top-level comma or ")" (not consumed). False when a bad token makes the list unusable.
+fn skip_item(p: P) -> bool {
+    let mut depth = 0
+    loop {
+        let t = p.peek()
+        if is_bad(t) { return false }
+        match t {
+            Token::Eof => { return true },
+            Token::Comma => { if depth == 0 { return true } },
+            Token::RParen => {
+                if depth == 0 { return true }
+                depth -= 1
+            },
+            Token::LParen => { depth += 1 },
+            Token::Function(_) => { depth += 1 },
+            Token::LBracket => { depth += 1 },
+            Token::LBrace => { depth += 1 },
+            Token::RBracket => { if depth > 0 { depth -= 1 } },
+            Token::RBrace => { if depth > 0 { depth -= 1 } },
+            _ => {},
+        }
+        p.bump()
+    }
+    true
+}
+
+fn comb_of(t: Token) -> int {
+    if t.is_delim(62) { COMB_CHILD }
+    else if t.is_delim(43) { COMB_NEXT }
+    else if t.is_delim(126) { COMB_SUBSEQUENT }
+    else { COMB_NONE }
+}
+
+fn has_pseudo_element(c: Compound) -> bool {
+    for s in c.simples {
+        match s {
+            Simple::PseudoElement { name, has_args, args, list } => { return true },
+            _ => {},
+        }
+    }
+    false
+}
+
+pub fn parse_complex(p: P, relative: bool) -> Option<Complex> {
+    p.skip_ws()
+    let mut rel = COMB_NONE
+    if relative {
+        rel = comb_of(p.peek())
+        if rel == COMB_NONE {
+            rel = COMB_DESCENDANT
+        } else {
+            p.bump()
+            p.skip_ws()
+        }
+    }
+    let mut compounds: Vec<Compound> = []
+    let mut combs: Vec<int> = []
+    loop {
+        let c = match parse_compound(p) {
+            Some(c) => c,
+            None => { return None },
+        }
+        let pe = has_pseudo_element(c)
+        compounds.push(c)
+        let had_ws = p.peek().is_whitespace()
+        p.skip_ws()
+        let t = p.peek()
+        match t {
+            Token::Eof => { break },
+            Token::Comma => { break },
+            Token::RParen => { break },
+            _ => {},
+        }
+        let mut comb = comb_of(t)
+        if comb == COMB_NONE {
+            if !had_ws { return None }
+            comb = COMB_DESCENDANT
+        } else {
+            p.bump()
+            p.skip_ws()
+        }
+        if pe { return None }
+        combs.push(comb)
+    }
+    if p.compound_only && compounds.len() > 1 { return None }
+    Some(Complex { compounds: compounds, combs: combs, rel: rel })
+}
+
+fn parse_compound(p: P) -> Option<Compound> {
+    let mut simples: Vec<Simple> = []
+    loop {
+        match parse_simple(p, simples.len() == 0, simples) {
+            Step::Fail => { return None },
+            Step::Done => { break },
+            Step::Got(s) => { simples.push(s) },
+        }
+    }
+    if simples.len() == 0 { return None }
+    Some(Compound { simples: simples })
+}
+
+fn parse_simple(p: P, first: bool, so_far: Vec<Simple>) -> Step {
+    match p.peek() {
+        Token::Ident(_) => parse_type(p, first),
+        Token::Function(_) => Step::Done,
+        Token::Hash { value, is_id } => {
+            if !is_id || !sel_pseudo::may_follow_plain(so_far) { return Step::Fail }
+            p.bump()
+            Step::Got(Simple::Id(value))
+        },
+        Token::Delim(c) => {
+            if c == 42 || c == 124 { return parse_type(p, first) }
+            if !sel_pseudo::may_follow_plain(so_far) { return Step::Fail }
+            if c == 46 {
+                match p.peek_at(1) {
+                    Token::Ident(name) => {
+                        p.bump()
+                        p.bump()
+                        Step::Got(Simple::Class(name))
+                    },
+                    _ => Step::Fail,
+                }
+            } else if c == 38 {
+                p.bump()
+                Step::Got(Simple::PseudoClass("&"))
+            } else {
+                Step::Done
+            }
+        },
+        Token::LBracket => {
+            if !sel_pseudo::may_follow_plain(so_far) { return Step::Fail }
+            parse_attr(p)
+        },
+        Token::Colon => sel_pseudo::parse_pseudo(p, so_far),
+        Token::BadString => Step::Fail,
+        Token::BadUrl => Step::Fail,
+        _ => Step::Done,
+    }
+}
+
+// What follows a namespace prefix: the local name, or "*" for a universal selector.
+fn is_name_or_star(t: Token) -> bool {
+    match t {
+        Token::Ident(_) => true,
+        Token::Delim(c) => c == 42,
+        _ => false,
+    }
+}
+
+fn resolve_prefix(ns: NsMap, prefix: string) -> Option<Ns> {
+    match ns.lookup(prefix) {
+        Some(uri) => Some(Ns { kind: NS_NAMED, prefix: prefix, uri: uri }),
+        None => None,
+    }
+}
+
+// Reads an optional namespace prefix: `ns|`, `*|` or `|`. On success the cursor is at the local name and
+// `has_prefix` tells whether one was consumed. None for an undeclared prefix.
+fn parse_ns_prefix(p: P) -> Option<Ns> {
+    match p.peek() {
+        Token::Ident(n) => {
+            if p.peek_at(1).is_delim(124) && is_name_or_star(p.peek_at(2)) {
+                match resolve_prefix(p.ns, n) {
+                    Some(ns) => {
+                        p.bump()
+                        p.bump()
+                        return Some(ns)
+                    },
+                    None => { return None },
+                }
+            }
+        },
+        Token::Delim(c) => {
+            if c == 42 && p.peek_at(1).is_delim(124) && is_name_or_star(p.peek_at(2)) {
+                p.bump()
+                p.bump()
+                return Some(Ns { kind: NS_ANY, prefix: "*", uri: "" })
+            }
+            if c == 124 && is_name_or_star(p.peek_at(1)) {
+                p.bump()
+                return Some(Ns { kind: NS_NULL, prefix: "", uri: "" })
+            }
+        },
+        _ => {},
+    }
+    Some(Ns::none())
+}
+
+fn parse_type(p: P, first: bool) -> Step {
+    if !first { return Step::Fail }
+    let mut ns = match parse_ns_prefix(p) {
+        Some(ns) => ns,
+        None => { return Step::Fail },
+    }
+    let explicit = ns.kind != NS_NONE
+    if !explicit && p.ns.has_default {
+        ns = Ns { kind: NS_DEFAULT, prefix: "", uri: p.ns.default_uri }
+    }
+    match p.peek() {
+        Token::Ident(name) => {
+            p.bump()
+            Step::Got(Simple::Type { ns: ns, name: name })
+        },
+        Token::Delim(c) => {
+            if c != 42 { return Step::Fail }
+            p.bump()
+            Step::Got(Simple::Universal { ns: ns })
+        },
+        _ => Step::Fail,
+    }
+}
+
+fn op_of(t: Token) -> int {
+    match t {
+        Token::Delim(c) => if c == 61 { OP_EQ } else { -1 },
+        Token::IncludeMatch => OP_INCLUDES,
+        Token::DashMatch => OP_DASH,
+        Token::PrefixMatch => OP_PREFIX,
+        Token::SuffixMatch => OP_SUFFIX,
+        Token::SubstringMatch => OP_SUBSTRING,
+        _ => -1,
+    }
+}
+
+fn parse_attr(p: P) -> Step {
+    p.bump()
+    p.skip_ws()
+    let ns = match parse_ns_prefix(p) {
+        Some(ns) => ns,
+        None => { return Step::Fail },
+    }
+    let name = match p.peek() {
+        Token::Ident(n) => n,
+        _ => { return Step::Fail },
+    }
+    p.bump()
+    p.skip_ws()
+    let mut op = OP_EXISTS
+    let mut value = ""
+    let mut mode = CASE_DEFAULT
+    let t = p.peek()
+    let o = op_of(t)
+    if o >= 0 {
+        op = o
+        p.bump()
+        p.skip_ws()
+        match p.peek() {
+            Token::Ident(v) => { value = v },
+            Token::Str(v) => { value = v },
+            _ => { return Step::Fail },
+        }
+        p.bump()
+        p.skip_ws()
+        match p.peek() {
+            Token::Ident(f) => {
+                let fl = ascii_lower(f)
+                if fl == "i" { mode = CASE_INSENSITIVE }
+                else if fl == "s" { mode = CASE_SENSITIVE }
+                else { return Step::Fail }
+                p.bump()
+                p.skip_ws()
+            },
+            _ => {},
+        }
+    }
+    match p.peek() {
+        Token::RBracket => { p.bump() },
+        Token::Eof => {},
+        _ => { return Step::Fail },
+    }
+    Step::Got(Simple::Attr { ns: ns, name: name, op: op, value: value, mode: mode })
+}

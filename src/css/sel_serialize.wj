@@ -1,0 +1,123 @@
+// Selector serialization per the CSSOM "serialize a selector" algorithm: the canonical text of a parsed selector list.
+use crate::css::selector::*
+use crate::css::serialize::{serialize_ident, serialize_string}
+
+pub fn serialize_list(list: Vec<Complex>) -> string {
+    let mut parts: Vec<string> = []
+    for cx in list { parts.push(serialize_complex(cx)) }
+    parts.join(", ")
+}
+
+fn comb_text(c: int) -> string {
+    if c == COMB_CHILD { " > " }
+    else if c == COMB_NEXT { " + " }
+    else if c == COMB_SUBSEQUENT { " ~ " }
+    else { " " }
+}
+
+pub fn serialize_complex(cx: Complex) -> string {
+    let mut out = ""
+    if cx.rel != COMB_NONE && cx.rel != COMB_DESCENDANT {
+        out = comb_text(cx.rel).trim()
+        out = "${out} "
+    }
+    let mut i = 0
+    while i < cx.compounds.len() as int {
+        if i > 0 { out = "${out}${comb_text(cx.combs[i - 1])}" }
+        out = "${out}${serialize_compound(cx.compounds[i])}"
+        i += 1
+    }
+    out
+}
+
+fn ns_prefix(ns: Ns) -> string {
+    if ns.kind == NS_ANY { "*|" }
+    else if ns.kind == NS_NULL { "|" }
+    else if ns.kind == NS_NAMED { "${serialize_ident(ns.prefix)}|" }
+    else { "" }
+}
+
+// A universal selector is dropped when something else in the compound already says what it is.
+pub fn serialize_compound(c: Compound) -> string {
+    let mut out = ""
+    let n = c.simples.len() as int
+    for s in c.simples {
+        match s {
+            Simple::Universal { ns } => {
+                if n == 1 || ns.kind == NS_ANY || ns.kind == NS_NAMED || ns.kind == NS_NULL {
+                    out = "${out}${ns_prefix(ns)}*"
+                }
+            },
+            _ => { out = "${out}${serialize_simple(s)}" },
+        }
+    }
+    out
+}
+
+fn op_text(op: int) -> string {
+    if op == OP_EQ { "=" }
+    else if op == OP_INCLUDES { "~=" }
+    else if op == OP_DASH { "|=" }
+    else if op == OP_PREFIX { "^=" }
+    else if op == OP_SUFFIX { "$=" }
+    else if op == OP_SUBSTRING { "*=" }
+    else { "" }
+}
+
+pub fn nth_text(a: int, b: int) -> string {
+    if a == 0 { return "${b}" }
+    let mut out = ""
+    if a == 1 { out = "n" }
+    else if a == -1 { out = "-n" }
+    else { out = "${a}n" }
+    if b > 0 { out = "${out} + ${b}" }
+    else if b < 0 { out = "${out} - ${0 - b}" }
+    out
+}
+
+pub fn serialize_simple(s: Simple) -> string {
+    match s {
+        Simple::Type { ns, name } => "${ns_prefix(ns)}${serialize_ident(name)}",
+        Simple::Universal { ns } => "${ns_prefix(ns)}*",
+        Simple::Class(n) => ".${serialize_ident(n)}",
+        Simple::Id(n) => "#${serialize_ident(n)}",
+        Simple::Attr { ns, name, op, value, mode } => {
+            let mut out = "[${ns_prefix(ns)}${serialize_ident(name)}"
+            if op != OP_EXISTS {
+                out = "${out}${op_text(op)}${serialize_string(value)}"
+                if mode == CASE_INSENSITIVE { out = "${out} i" }
+                else if mode == CASE_SENSITIVE { out = "${out} s" }
+            }
+            "${out}]"
+        },
+        Simple::PseudoClass(n) => if n == "&" { "&" } else { ":${n}" },
+        Simple::Nth { kind, a, b, has_of, of } => {
+            let name = if kind == NTH_CHILD { "nth-child" }
+                else if kind == NTH_LAST_CHILD { "nth-last-child" }
+                else if kind == NTH_OF_TYPE { "nth-of-type" }
+                else { "nth-last-of-type" }
+            let mut out = ":${name}(${nth_text(a, b)}"
+            if has_of { out = "${out} of ${serialize_list(of)}" }
+            "${out})"
+        },
+        Simple::Logical { name, list } => ":${name}(${serialize_list(list)})",
+        Simple::Lang { ranges, quoted } => {
+            let mut parts: Vec<string> = []
+            let mut i = 0
+            while i < ranges.len() as int {
+                parts.push(if quoted[i] { serialize_string(ranges[i]) } else { serialize_ident(ranges[i]) })
+                i += 1
+            }
+            ":lang(${parts.join(", ")})"
+        },
+        Simple::Dir(v) => ":dir(${v})",
+        Simple::Functional { name, args } => ":${name}(${args})",
+        Simple::PseudoElement { name, has_args, args, list } => {
+            if has_args {
+                if list.len() > 0 { "::${name}(${serialize_list(list)})" } else { "::${name}(${args})" }
+            } else {
+                "::${name}"
+            }
+        },
+    }
+}

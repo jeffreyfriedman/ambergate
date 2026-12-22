@@ -1,0 +1,333 @@
+// Pseudo-class and pseudo-element syntax (Selectors Level 4, sections 3.6, 4 to 15). Pseudo-elements are parsed and
+// kept in the selector but never match an element. Unknown pseudo-classes and pseudo-elements are syntax errors.
+use crate::css::anb
+use crate::css::selector::*
+use crate::css::sel_input::{P, MODE_STRICT, MODE_FORGIVING, MODE_RELATIVE, find_close, lower}
+use crate::css::sel_parse::{Step, parse_list}
+use crate::css::serialize::serialize_ident
+use crate::css::token::Token
+
+// Pseudo-classes written without arguments.
+fn is_plain_class(n: string) -> bool {
+    match n {
+        "root" | "empty" | "first-child" | "last-child" | "only-child" | "first-of-type" | "last-of-type" => true,
+        "only-of-type" | "link" | "any-link" | "visited" | "local-link" | "target" | "target-within" | "scope" => true,
+        "current" | "past" | "future" | "hover" | "active" | "focus" | "focus-visible" | "focus-within" => true,
+        "enabled" | "disabled" | "checked" | "indeterminate" | "default" | "required" | "optional" => true,
+        "read-only" | "read-write" | "placeholder-shown" | "valid" | "invalid" | "in-range" | "out-of-range" => true,
+        "user-valid" | "user-invalid" | "blank" | "autofill" | "defined" | "host" | "fullscreen" | "modal" => true,
+        "picture-in-picture" | "popover-open" | "open" | "closed" | "playing" | "paused" | "seeking" => true,
+        "buffering" | "stalled" | "muted" | "volume-locked" | "heading" | "xr-overlay" | "autofill-previewed" => true,
+        _ => false,
+    }
+}
+
+// Pseudo-elements written without arguments.
+fn is_plain_element(n: string) -> bool {
+    match n {
+        "before" | "after" | "first-line" | "first-letter" | "marker" | "placeholder" | "selection" | "backdrop" => true,
+        "file-selector-button" | "cue" | "cue-region" | "grammar-error" | "spelling-error" | "target-text" => true,
+        "details-content" | "checkmark" | "picker-icon" | "scroll-marker" | "scroll-marker-group" | "view-transition" => true,
+        "slider-thumb" | "slider-track" | "slider-fill" | "search-text" | "column" => true,
+        _ => false,
+    }
+}
+
+// The four pseudo-elements that may also be written with one colon.
+fn is_legacy_element(n: string) -> bool {
+    n == "before" || n == "after" || n == "first-line" || n == "first-letter"
+}
+
+// Pseudo-classes about user interaction: the only ones allowed after an ordinary pseudo-element.
+fn is_user_action(n: string) -> bool {
+    n == "hover" || n == "active" || n == "focus" || n == "focus-visible" || n == "focus-within"
+}
+
+// Tree-structural pseudo-classes, which are not allowed after ::part().
+fn is_structural(n: string) -> bool {
+    match n {
+        "root" | "empty" | "first-child" | "last-child" | "only-child" | "first-of-type" | "last-of-type" => true,
+        "only-of-type" | "nth-child" | "nth-last-child" | "nth-of-type" | "nth-last-of-type" | "has" => true,
+        _ => false,
+    }
+}
+
+fn last_pseudo_element(so_far: Vec<Simple>) -> Option<string> {
+    let mut found: Option<string> = None
+    for s in so_far {
+        match s {
+            Simple::PseudoElement { name, has_args, args, list } => { found = Some(name) },
+            _ => {},
+        }
+    }
+    found
+}
+
+// Classes, ids and attribute selectors may not follow a pseudo-element.
+pub fn may_follow_plain(so_far: Vec<Simple>) -> bool {
+    match last_pseudo_element(so_far) {
+        Some(_) => false,
+        None => true,
+    }
+}
+
+// Whether a pseudo-class called `name` may be added after what is already in the compound.
+fn class_allowed(so_far: Vec<Simple>, name: string) -> bool {
+    match last_pseudo_element(so_far) {
+        None => true,
+        Some(pe) => {
+            if pe == "part" { !is_structural(name) }
+            else if pe == "slotted" { false }
+            else { is_user_action(name) }
+        },
+    }
+}
+
+// Whether a pseudo-element called `name` may be added: at the top level, and after another one only when that is
+// ::part() or ::slotted().
+fn element_allowed(depth: int, so_far: Vec<Simple>) -> bool {
+    if depth > 0 { return false }
+    match last_pseudo_element(so_far) {
+        None => true,
+        Some(pe) => pe == "part" || pe == "slotted",
+    }
+}
+
+fn expect_close(p: P) -> bool {
+    match p.peek() {
+        Token::RParen => { p.bump(); true },
+        Token::Eof => true,
+        _ => false,
+    }
+}
+
+// Parses the selector list argument of a functional pseudo with the given parser mode and flags.
+fn parse_args(p: P, mode: int, compound_only: bool, in_has: bool) -> Option<Vec<Complex>> {
+    let saved_compound = p.compound_only
+    let saved_has = p.in_has
+    if compound_only { p.compound_only = true }
+    if in_has { p.in_has = true }
+    p.depth += 1
+    let r = parse_list(p, mode)
+    p.depth -= 1
+    p.compound_only = saved_compound
+    p.in_has = saved_has
+    match r {
+        Some(list) => { if expect_close(p) { Some(list) } else { None } },
+        None => None,
+    }
+}
+
+pub fn parse_pseudo(p: P, so_far: Vec<Simple>) -> Step {
+    p.bump()
+    let mut element = false
+    if p.peek().is_colon() {
+        element = true
+        p.bump()
+    }
+    match p.peek() {
+        Token::Ident(name) => {
+            p.bump()
+            plain_pseudo(p.depth, lower(name), element, so_far)
+        },
+        Token::Function(name) => {
+            p.bump()
+            if element { element_function(p, lower(name), so_far) } else { class_function(p, lower(name), so_far) }
+        },
+        _ => Step::Fail,
+    }
+}
+
+fn plain_pseudo(depth: int, name: string, element: bool, so_far: Vec<Simple>) -> Step {
+    if element || is_legacy_element(name) {
+        if !is_plain_element(name) { return Step::Fail }
+        if !element && !is_legacy_element(name) { return Step::Fail }
+        if !element_allowed(depth, so_far) { return Step::Fail }
+        return Step::Got(Simple::PseudoElement { name: name, has_args: false, args: "", list: [] })
+    }
+    if !is_plain_class(name) || !class_allowed(so_far, name) { return Step::Fail }
+    Step::Got(Simple::PseudoClass(name))
+}
+
+fn element_function(p: P, name: string, so_far: Vec<Simple>) -> Step {
+    if !element_allowed(p.depth, so_far) { return Step::Fail }
+    if name == "slotted" {
+        match parse_args(p, MODE_STRICT, true, false) {
+            Some(list) => {
+                if list.len() == 0 { return Step::Fail }
+                return Step::Got(Simple::PseudoElement { name: name, has_args: true, args: "", list: list })
+            },
+            None => { return Step::Fail },
+        }
+    }
+    let mut parts: Vec<string> = []
+    p.skip_ws()
+    if name == "part" {
+        loop {
+            match p.peek() {
+                Token::Ident(n) => { parts.push(serialize_ident(n)); p.bump() },
+                _ => { break },
+            }
+            p.skip_ws()
+        }
+        if parts.len() == 0 { return Step::Fail }
+    } else if name == "highlight" || name == "picker" {
+        match p.peek() {
+            Token::Ident(n) => { parts.push(serialize_ident(n)); p.bump() },
+            _ => { return Step::Fail },
+        }
+        p.skip_ws()
+    } else if name == "view-transition-group" || name == "view-transition-image-pair" || name == "view-transition-old" || name == "view-transition-new" {
+        match p.peek() {
+            Token::Ident(n) => { parts.push(serialize_ident(n)); p.bump() },
+            Token::Delim(c) => {
+                if c != 42 { return Step::Fail }
+                parts.push("*")
+                p.bump()
+            },
+            _ => { return Step::Fail },
+        }
+        p.skip_ws()
+    } else {
+        return Step::Fail
+    }
+    if !expect_close(p) { return Step::Fail }
+    Step::Got(Simple::PseudoElement { name: name, has_args: true, args: parts.join(" "), list: [] })
+}
+
+fn class_function(p: P, name: string, so_far: Vec<Simple>) -> Step {
+    if !class_allowed(so_far, name) { return Step::Fail }
+    if name == "is" || name == "where" {
+        return logical(p, name, MODE_FORGIVING, false, false)
+    }
+    if name == "not" { return logical(p, name, MODE_STRICT, false, false) }
+    if name == "has" {
+        if p.in_has { return Step::Fail }
+        return logical(p, name, MODE_RELATIVE, false, true)
+    }
+    if name == "host" || name == "host-context" { return logical(p, name, MODE_STRICT, true, false) }
+    if name == "nth-child" { return parse_nth(p, NTH_CHILD, true) }
+    if name == "nth-last-child" { return parse_nth(p, NTH_LAST_CHILD, true) }
+    if name == "nth-of-type" { return parse_nth(p, NTH_OF_TYPE, false) }
+    if name == "nth-last-of-type" { return parse_nth(p, NTH_LAST_OF_TYPE, false) }
+    if name == "lang" { return parse_lang(p) }
+    if name == "dir" { return parse_dir(p) }
+    if name == "state" { return parse_state(p) }
+    if name == "heading" { return parse_heading(p) }
+    Step::Fail
+}
+
+fn logical(p: P, name: string, mode: int, compound_only: bool, in_has: bool) -> Step {
+    match parse_args(p, mode, compound_only, in_has) {
+        Some(list) => Step::Got(Simple::Logical { name: name, list: list }),
+        None => Step::Fail,
+    }
+}
+
+fn is_of(t: Token) -> bool {
+    match t {
+        Token::Ident(n) => lower(n) == "of",
+        _ => false,
+    }
+}
+
+fn parse_nth(p: P, kind: int, allow_of: bool) -> Step {
+    let close = find_close(p.toks, p.pos)
+    let mut end_anb = close
+    let mut of_at = -1
+    if allow_of {
+        let mut i = p.pos + 1
+        while i < close {
+            if is_of(p.toks[i]) && p.toks[i - 1].is_whitespace() {
+                of_at = i
+                end_anb = i
+                break
+            }
+            i += 1
+        }
+    }
+    let mut toks: Vec<Token> = []
+    let mut j = p.pos
+    while j < end_anb {
+        toks.push(p.toks[j])
+        j += 1
+    }
+    let ab = match anb::parse_anb_tokens(toks) {
+        Some(v) => v,
+        None => { return Step::Fail },
+    }
+    if of_at >= 0 {
+        p.pos = of_at + 1
+        p.skip_ws()
+        match parse_args(p, MODE_STRICT, false, false) {
+            Some(list) => Step::Got(Simple::Nth { kind: kind, a: ab.a, b: ab.b, has_of: true, of: list }),
+            None => Step::Fail,
+        }
+    } else {
+        p.pos = close
+        if !expect_close(p) { return Step::Fail }
+        Step::Got(Simple::Nth { kind: kind, a: ab.a, b: ab.b, has_of: false, of: [] })
+    }
+}
+
+fn parse_lang(p: P) -> Step {
+    let mut ranges: Vec<string> = []
+    let mut quoted: Vec<bool> = []
+    loop {
+        p.skip_ws()
+        match p.peek() {
+            Token::Ident(n) => { ranges.push(n); quoted.push(false) },
+            Token::Str(s) => { ranges.push(s); quoted.push(true) },
+            _ => { return Step::Fail },
+        }
+        p.bump()
+        p.skip_ws()
+        if p.peek().is_comma() { p.bump() } else { break }
+    }
+    if !expect_close(p) { return Step::Fail }
+    Step::Got(Simple::Lang { ranges: ranges, quoted: quoted })
+}
+
+fn parse_dir(p: P) -> Step {
+    p.skip_ws()
+    let v = match p.peek() {
+        Token::Ident(n) => lower(n),
+        _ => { return Step::Fail },
+    }
+    p.bump()
+    p.skip_ws()
+    if v != "ltr" && v != "rtl" { return Step::Fail }
+    if !expect_close(p) { return Step::Fail }
+    Step::Got(Simple::Dir(v))
+}
+
+fn parse_state(p: P) -> Step {
+    p.skip_ws()
+    let v = match p.peek() {
+        Token::Ident(n) => n,
+        _ => { return Step::Fail },
+    }
+    p.bump()
+    p.skip_ws()
+    if !expect_close(p) { return Step::Fail }
+    Step::Got(Simple::Functional { name: "state", args: serialize_ident(v) })
+}
+
+fn parse_heading(p: P) -> Step {
+    let mut levels: Vec<string> = []
+    loop {
+        p.skip_ws()
+        match p.peek() {
+            Token::Number { repr, value, is_int } => {
+                if !is_int { return Step::Fail }
+                levels.push("${value as int}")
+            },
+            _ => { return Step::Fail },
+        }
+        p.bump()
+        p.skip_ws()
+        if p.peek().is_comma() { p.bump() } else { break }
+    }
+    if !expect_close(p) { return Step::Fail }
+    Step::Got(Simple::Functional { name: "heading", args: levels.join(", ") })
+}
