@@ -91,9 +91,9 @@ fn add_regressions(c: corpus::Corpus) {
         Ok(v) => v,
         Err(_) => return,
     }
-    for name in names {
-        if !name.ends_with(".case") { continue }
-        let text = fs::read_to_string("tests/fuzz/corpus/${name}") ?? ""
+    for entry in names {
+        if !entry.name.ends_with(".case") { continue }
+        let text = fs::read_to_string("tests/fuzz/corpus/${entry.name}") ?? ""
         match casefile::parse(text) {
             Some(p) => corpus::add_seed(c, p.case.target, p.case.input, p.case.context),
             None => {},
