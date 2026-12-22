@@ -324,6 +324,7 @@ pub fn serialize_ipv6(address: Vec<int>) -> string {
         }
         if best_start == k {
             if k == 0 {
+                // t-8a27b0: push_str, not +=, in a branch (checker WJ0003 false positive)
                 out.push_str("::")
             } else {
                 out.push_str(":")
@@ -334,6 +335,7 @@ pub fn serialize_ipv6(address: Vec<int>) -> string {
         }
         out += hex_lower(address[k])
         if k != 7 {
+            // t-8a27b0: push_str, not +=, in a branch (checker WJ0003 false positive)
             out.push_str(":")
         }
         k += 1

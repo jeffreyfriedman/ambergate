@@ -1,7 +1,10 @@
 // WPT url conformance runner logic: runs urltestdata.json entries through the parser.
+// t-39dcaa: this runner lives under src/ because bare sibling test modules do not resolve with [lib]; it moves to
+// tests/ when that gap is fixed.
 // Data comes from tools/fetch-conformance.sh (gitignored cache), never from the repo.
 use std::fs
 use std::json
+use crate::conformance::cache::suite_dir
 use crate::url::parser::parse
 use crate::url::parser::parse_relative
 use crate::url::origin::origin
@@ -18,27 +21,20 @@ use crate::url::setters::set_pathname
 use crate::url::setters::set_search
 use crate::url::setters::set_hash
 
-/// The WPT url/resources directory that tools/fetch-conformance.sh fetched at its pinned commit. The pin lives only
-/// in that script; the cache holds one directory per fetched pin, so the completed one (marked `.complete`) is used.
-pub fn wpt_dir() -> string {
-    let root = ".cache/conformance/wpt"
-    let mut found = ""
-    match fs.read_dir(root) {
-        Ok(entries) => {
-            for entry in entries {
-                let dir = "${root}/${entry.name()}"
-                if entry.is_dir() && fs.exists("${dir}/.complete") {
-                    found = dir
-                }
-            }
-        },
-        Err(_) => {},
-    }
-    "${found}/url/resources"
+/// The WPT url/resources directory at the pin in tools/fetch-conformance.sh (see conformance::cache), or an error
+/// naming the fetch command.
+pub fn wpt_dir() -> Result<string, string> {
+    let dir = suite_dir("wpt")?
+    Ok("${dir}/url/resources")
 }
 
-pub fn data_path() -> string {
-    "${wpt_dir()}/urltestdata.json"
+pub fn data_path() -> Result<string, string> {
+    let dir = wpt_dir()?
+    Ok("${dir}/urltestdata.json")
+}
+
+pub fn urltestdata_report() -> Result<Report, string> {
+    run_urltestdata(data_path()?)
 }
 
 pub struct Report {
@@ -237,12 +233,22 @@ pub fn run_setters(path: string) -> Result<Report, string> {
     Ok(report)
 }
 
-pub fn setters_path() -> string {
-    "${wpt_dir()}/setters_tests.json"
+pub fn setters_path() -> Result<string, string> {
+    let dir = wpt_dir()?
+    Ok("${dir}/setters_tests.json")
 }
 
-pub fn toascii_path() -> string {
-    "${wpt_dir()}/toascii.json"
+pub fn setters_report() -> Result<Report, string> {
+    run_setters(setters_path()?)
+}
+
+pub fn toascii_path() -> Result<string, string> {
+    let dir = wpt_dir()?
+    Ok("${dir}/toascii.json")
+}
+
+pub fn toascii_report() -> Result<Report, string> {
+    run_toascii(toascii_path()?)
 }
 
 /// Runs toascii.json against "domain to ASCII" (output null means failure).
