@@ -127,7 +127,7 @@ run_mutant src/ports/fetcher.wj "        return Some(origin(u))
     }
     if u.scheme == \"file\" {
         if u.opaque_path { return None }" guard-origin-drops-port tests/ports/fetcher_test.wj
-run_mutant src/shell/file_fetcher.wj "if u.serialize(true) != url && u.serialize(false) != url { return None }" "" file-adapter-accepts-unnormalized-url tests/shell/extract_test.wj
+run_mutant src/shell/file_fetcher.wj "if u.serialize(true) != spelled && u.serialize(false) != spelled { return None }" "" file-adapter-accepts-unnormalized-url tests/shell/extract_test.wj
 run_mutant src/shell/file_fetcher.wj "if lowered.contains(\"%2f\") || lowered.contains(\"%5c\") || lowered.contains(\"%00\") { return None }" "" file-adapter-accepts-encoded-separator tests/shell/extract_test.wj
 run_mutant src/shell/file_fetcher.wj "if !self.readable.covers(request.url) {" "if false {" file-adapter-skips-own-capability-check tests/shell/extract_test.wj
 run_mutant src/shell/extract_cmd.wj "&& !grants(read_dirs).covers(url) {" "&& false {" extract-file-outside-read-dirs tests/shell/extract_test.wj
@@ -140,5 +140,20 @@ run_mutant src/net/fetch.wj "if headers::count(got_headers, \"location\") > 1 {"
 run_mutant src/net/sniff.wj "{ return text_or_binary(resource_header(bytes)) }" "{ return text_or_binary(bytes) }" sniff-apache-bug-scans-whole-body tests/net/sniff_test.wj
 run_mutant src/net/sniff.wj "if (bytes.len() as int) >= RESOURCE_HEADER_LEN { break }" "if (bytes.len() as int) > RESOURCE_HEADER_LEN { break }" sniff-resource-header-off-by-one tests/net/sniff_test.wj
 run_mutant src/net/mime.wj "if ok && !seen.contains(name) {" "if ok && !mime.has_param(name) {" mime-parameter-scan-is-quadratic tests/net/mime_test.wj
+# Review fixes, round 2: symbolic links, file URL hosts, whole-disk grants, the project read root.
+run_mutant src/shell/file_fetcher.wj 'Ok(r) => plain_path(r),' 'Ok(_) => path,' file-adapter-reads-lexical-path tests/shell/file_boundary_test.wj
+run_mutant src/shell/file_fetcher.wj 'if self.has_grants && !self.resolved(self.granted, true).covers(real_url) {' 'if false {' file-adapter-skips-resolved-session-grants tests/shell/file_boundary_test.wj
+run_mutant src/shell/file_fetcher.wj 'if !self.resolved(self.readable, false).covers(real_url) {' 'if false {' file-adapter-skips-resolved-read-capability tests/shell/file_boundary_test.wj
+run_mutant src/shell/file_fetcher.wj '|| g == "file:///" || !safe { return Some(g) }' '|| g == "file:///" { return Some(g) }' file-adapter-resolves-grants-outside-the-capability tests/shell/file_boundary_test.wj
+run_mutant src/shell/file_fetcher.wj 'if real.starts_with("\\\\?\\") { return real[4..real.len()].to_string() }' 'if real.starts_with("\\\\?\\") { return real[3..real.len()].to_string() }' file-adapter-verbatim-prefix tests/shell/file_boundary_test.wj
+run_mutant src/ports/fetcher.wj 'wrapped.inner.attach_grants(grants)' '' guard-does-not-attach-grants tests/shell/file_boundary_test.wj
+run_mutant src/shell/file_fetcher.wj 'if foreign_host_message(url) != "" { return None }' '' file-url-host-dropped tests/shell/file_boundary_test.wj
+run_mutant src/shell/file_fetcher.wj 'if host_message != "" { return Err(FetchError::Unavailable(host_message)) }' 'if false { return Err(FetchError::Unavailable(host_message)) }' file-adapter-host-check-skipped tests/shell/file_boundary_test.wj
+run_mutant src/shell/file_fetcher.wj 'starts_with("file://localhost/") {' 'starts_with("file://localhostx/") {' file-url-localhost-refused tests/shell/file_boundary_test.wj
+run_mutant src/shell/extract_cmd.wj 'if host_message != "" { return failure("ambergate: ${host_message}", 1) }' 'if false { return failure("ambergate: ${host_message}", 1) }' extract-host-check-skipped tests/shell/file_boundary_test.wj
+run_mutant src/shell/extract_cmd.wj 'if grant == "file:///" { return true }' 'if false { return true }' allow-whole-disk-root-accepted tests/shell/file_boundary_test.wj
+run_mutant src/shell/extract_cmd.wj 'cps.len() == 3 && is_drive_letter' 'cps.len() == 4 && is_drive_letter' allow-drive-root-accepted tests/shell/file_boundary_test.wj
+run_mutant src/shell/cli.wj 'let root = if is_file_target(args) { project_dir(cwd) } else { cwd }' 'let root = cwd' cli-read-root-is-the-working-directory tests/shell/file_boundary_test.wj
+run_mutant src/shell/cli.wj 'if fs.is_file(fs.join(dir, "wj.toml")) { return dir }' 'if false { return dir }' cli-project-dir-ignores-the-manifest tests/shell/file_boundary_test.wj
 if [ "$FAIL" -ne 0 ]; then echo "must-fail gate: FAILED"; exit 1; fi
 echo "must-fail gate: ok"

@@ -32,6 +32,13 @@ pub enum FetchError {
 
 pub trait Fetcher {
     fn fetch(&mut self, request: FetchRequest) -> Result<FetchResponse, FetchError>
+
+    /// Called once by `guarded` with the session's grants. An adapter that reads a file system uses them to
+    /// re-check the REAL path of a file (symbolic links resolved) before it reads: the guard compares URLs, which
+    /// are lexical, and a link inside a granted directory can point anywhere. Adapters that do not touch a file
+    /// system ignore it.
+    fn attach_grants(&mut self, granted: CapabilityGrants) {
+    }
 }
 
 /// A GET request for `url` with no headers.
@@ -134,7 +141,9 @@ pub struct GuardedFetcher<F: Fetcher> {
 }
 
 pub fn guarded<F: Fetcher>(inner: F, grants: CapabilityGrants) -> GuardedFetcher<F> {
-    GuardedFetcher { inner: inner, grants: grants, denied: Vec::new() }
+    let mut wrapped = GuardedFetcher { inner: inner, grants: CapabilityGrants { origins: grants.origins }, denied: Vec::new() }
+    wrapped.inner.attach_grants(grants)
+    wrapped
 }
 
 impl<F: Fetcher> Fetcher for GuardedFetcher<F> {

@@ -113,6 +113,18 @@ pub fn file_url_for_path(path: string, cwd: string) -> string {
     }
 }
 
+/// The message for a `file:` URL that names another machine (a host that is neither empty nor `localhost`), or ""
+/// when the URL is local or not a file URL. The URL parser reads `file://localhost/x` as an empty host.
+pub fn foreign_host_message(url: string) -> string {
+    match parse(url) {
+        Err(_) => "",
+        Ok(u) => {
+            if u.scheme != "file" || u.host == "" { return "" }
+            "${url}: the file URL names the host `${u.host}`; only local files are read (use file:///path or file://localhost/path)"
+        },
+    }
+}
+
 /// The directory form (trailing slash) of `file_url_for_path`, the shape a directory grant takes.
 pub fn dir_url_for_path(path: string, cwd: string) -> string {
     let u = file_url_for_path(path, cwd)
@@ -127,14 +139,25 @@ pub fn parse_allow(value: string, cwd: string) -> Result<string, string> {
         if dir == "" { return Err("fs.read= needs a directory") }
         let g = dir_url_for_path(dir, cwd)
         return match normalize_grant(g) {
-            Some(n) => Ok(n),
+            Some(n) => if is_disk_root(n) { Err(ROOT_GRANT_MESSAGE) } else { Ok(n) },
             None => Err("not a readable directory: ${dir}"),
         }
     }
     match normalize_grant(value) {
-        Some(n) => Ok(n),
+        Some(n) => if is_disk_root(n) { Err(ROOT_GRANT_MESSAGE) } else { Ok(n) },
         None => Err("not an origin (scheme://host[:port]), an exact file URL or fs.read=<dir>: ${value}"),
     }
+}
+
+const ROOT_GRANT_MESSAGE: string = "a grant of the whole disk is refused; name the directory that holds the files (fs.read=<dir>)"
+
+/// True for the root of a disk (`file:///`, `file:///C:/`): a grant that would cover every file on it.
+fn is_disk_root(grant: string) -> bool {
+    if grant == "file:///" { return true }
+    if !grant.starts_with("file:///") || !grant.ends_with("/") { return false }
+    let rest = grant[8..grant.len()].to_string()
+    let cps = to_cps(rest)
+    cps.len() == 3 && is_drive_letter(cps[0]) && cps[1] == 58
 }
 
 /// The capability grant for the target: the origin for a network URL, the exact URL for a file, nothing for data:
@@ -196,8 +219,15 @@ fn render(format: string, source: string, response: Response, computed: string) 
     ExtractResult { stdout: body, stderr: "", status: 0 }
 }
 
-/// The whole command over an inner Fetcher and a decoder. `args` are the arguments after `extract`.
+/// The whole command over an inner Fetcher and a decoder. `args` are the arguments after `extract`. Files are
+/// readable under the working directory.
 pub fn run_extract_with<F: Fetcher>(args: Vec<string>, inner: F, cwd: string, decoder: Decoder) -> ExtractResult {
+    run_extract_in(args, inner, cwd, cwd, decoder)
+}
+
+/// `run_extract_with` with an explicit read root: relative paths start at `cwd`, and files are readable under `root`
+/// (the project directory, which the program's `fs.read` grant covers) and under any `--allow fs.read=<dir>`.
+pub fn run_extract_in<F: Fetcher>(args: Vec<string>, inner: F, cwd: string, root: string, decoder: Decoder) -> ExtractResult {
     let mut target = ""
     let mut format = "text"
     let mut allow: Vec<string> = []
@@ -227,7 +257,9 @@ pub fn run_extract_with<F: Fetcher>(args: Vec<string>, inner: F, cwd: string, de
     let url = if has_url_scheme(target) { target } else { file_url_for_path(target, cwd) }
     // Reading a file takes a read directory: the working directory (the program's `fs.read` grant) and any
     // `--allow fs.read=<dir>`. A file target outside all of them is refused here, before anything is read.
-    let mut read_dirs: Vec<string> = [dir_url_for_path(cwd, cwd)]
+    let host_message = foreign_host_message(url)
+    if host_message != "" { return failure("ambergate: ${host_message}", 1) }
+    let mut read_dirs: Vec<string> = [dir_url_for_path(root, root)]
     let mut origins = grant_for(url)
     for a in allow {
         let g = match parse_allow(a, cwd) {
@@ -238,7 +270,7 @@ pub fn run_extract_with<F: Fetcher>(args: Vec<string>, inner: F, cwd: string, de
         origins.push(g)
     }
     if url.to_lowercase().starts_with("file:") && !grants(read_dirs).covers(url) {
-        return failure("ambergate: ${url}: outside the readable directories (the working directory); add --allow fs.read=<dir> for a directory that holds it", 1)
+        return failure("ambergate: ${url}: outside the readable directories (the project directory); add --allow fs.read=<dir> for a directory that holds it", 1)
     }
     let port = guarded(inner, grants(origins))
     let response = match fetch::fetch(port, new_request(url)) {
