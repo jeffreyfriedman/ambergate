@@ -1,0 +1,53 @@
+// html5lib-tests tokenizer conformance, one @test per file. Run
+// tools/fetch-conformance.sh first. Floors are ratchets: raise, never lower.
+// test3.test holds 16 position-only mismatches for eof-in-processing-instruction
+// (the expected column is the start of the instruction's data, not the end of input).
+use crate::html::conformance
+
+fn check(file: string, cases: int, positions: int) {
+    let r = conformance::run_file(file, 0)
+    assert(r.cases == cases, "${file}: ${r.failures.join("; ")}")
+    assert(r.unknown_codes == 0)
+    assert(r.tokens_ok == cases)
+    assert(r.codes_ok == cases)
+    assert(r.positions_ok >= positions)
+}
+
+@test
+fn conformance_content_model_flags() { check("contentModelFlags.test", 24, 24) }
+
+@test
+fn conformance_domjs() { check("domjs.test", 56, 56) }
+
+@test
+fn conformance_entities() { check("entities.test", 80, 80) }
+
+@test
+fn conformance_escape_flag() { check("escapeFlag.test", 9, 9) }
+
+@test
+fn conformance_named_entities() { check("namedEntities.test", 4210, 4210) }
+
+@test
+fn conformance_numeric_entities() { check("numericEntities.test", 336, 336) }
+
+@test
+fn conformance_pending_spec_changes() { check("pendingSpecChanges.test", 1, 1) }
+
+@test
+fn conformance_test1() { check("test1.test", 69, 69) }
+
+@test
+fn conformance_test2() { check("test2.test", 46, 46) }
+
+@test
+fn conformance_test3() { check("test3.test", 1802, 1786) }
+
+@test
+fn conformance_test4() { check("test4.test", 85, 85) }
+
+@test
+fn conformance_unicode_chars() { check("unicodeChars.test", 323, 323) }
+
+@test
+fn conformance_unicode_chars_problematic() { check("unicodeCharsProblematic.test", 5, 5) }

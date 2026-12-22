@@ -1,0 +1,242 @@
+// Unit tests per tokenizer state family. Token rendering: T|text, C|comment,
+// S|name|attrs|self_closing, E|name, D|name|public|system|force_quirks, P|target|data.
+use crate::html::conformance
+use crate::html::core::Tokenizer
+use crate::html::state::State
+use crate::html::entities
+
+fn lex(text: string) -> Vec<string> { conformance::actual_tokens(Tokenizer::new(text)) }
+
+fn lex_in(text: string, state: State, last: string) -> Vec<string> {
+    let mut t = Tokenizer::new(text)
+    t.set_state(state)
+    t.set_last_start_tag(last)
+    conformance::actual_tokens(t)
+}
+
+fn errors_of(text: string) -> Vec<string> {
+    let mut t = Tokenizer::new(text)
+    let _ = conformance::actual_tokens(t)
+    let mut out: Vec<string> = []
+    for e in t.parse_errors() { out.push("${e.code}@${e.line}:${e.col}") }
+    out
+}
+
+fn one(v: Vec<string>) -> string {
+    assert_eq(v.len(), 1)
+    v[0]
+}
+
+// ---- input preprocessing ----
+@test
+fn crlf_and_cr_become_lf() { assert_eq(one(lex("a\r\nb\rc")), "T|a\nb\nc") }
+
+@test
+fn empty_input_yields_no_tokens() { assert_eq(lex("").len(), 0) }
+
+@test
+fn next_token_repeats_eof() {
+    let mut t = Tokenizer::new("")
+    assert(t.next_token().is_eof())
+    assert(t.next_token().is_eof())
+}
+
+// ---- data state ----
+@test
+fn data_text_is_one_run() { assert_eq(one(lex("hello")), "T|hello") }
+
+@test
+fn data_null_is_error_and_kept() {
+    assert_eq(one(lex("a\u{0}b")), "T|a\u{0}b")
+    assert_eq(errors_of("a\u{0}b")[0], "unexpected-null-character@1:2")
+}
+
+@test
+fn data_bare_ampersand() { assert_eq(one(lex("a & b")), "T|a & b") }
+
+// ---- tags and attributes ----
+@test
+fn start_tag_with_attributes() {
+    assert_eq(one(lex("<a href=x id='y' disabled>")), "S|a|disabled=,href=x,id=y|false")
+}
+
+@test
+fn tag_names_are_lowercased() { assert_eq(one(lex("<DIV CLASS=A>")), "S|div|class=A|false") }
+
+@test
+fn self_closing_flag() { assert_eq(one(lex("<br/>")), "S|br||true") }
+
+@test
+fn end_tag() { assert_eq(one(lex("</p>")), "E|p") }
+
+@test
+fn duplicate_attribute_dropped_with_error() {
+    assert_eq(one(lex("<a b=1 b=2>")), "S|a|b=1|false")
+    assert_eq(errors_of("<a b=1 b=2>")[0], "duplicate-attribute@1:9")
+}
+
+@test
+fn eof_in_tag_drops_the_tag() {
+    assert_eq(lex("<a b").len(), 0)
+    assert_eq(errors_of("<a b")[0], "eof-in-tag@1:5")
+}
+
+@test
+fn missing_end_tag_name() { assert_eq(errors_of("</>")[0], "missing-end-tag-name@1:3") }
+
+@test
+fn lone_less_than() { assert_eq(one(lex("a < b")), "T|a < b") }
+
+// ---- RCDATA / RAWTEXT / script / PLAINTEXT ----
+@test
+fn rcdata_decodes_references_and_ends_at_matching_tag() {
+    let v = lex_in("a&amp;b</title>c", State::Rcdata, "title")
+    assert_eq(v[0], "T|a&b")
+    assert_eq(v[1], "E|title")
+    assert_eq(v[2], "T|c")
+}
+
+@test
+fn rcdata_ignores_non_matching_end_tag() {
+    assert_eq(one(lex_in("</b>x", State::Rcdata, "title")), "T|</b>x")
+}
+
+@test
+fn rawtext_does_not_decode_references() {
+    assert_eq(lex_in("&amp;<b></style>", State::Rawtext, "style")[0], "T|&amp;<b>")
+}
+
+@test
+fn script_data_literal_text() {
+    let v = lex_in("if (a<b) {}</script>", State::ScriptData, "script")
+    assert_eq(v[0], "T|if (a<b) {}")
+    assert_eq(v[1], "E|script")
+}
+
+@test
+fn script_data_escaped_comment_hides_end_tag() {
+    let v = lex_in("<!--<script></script>--></script>", State::ScriptData, "script")
+    assert_eq(v[0], "T|<!--<script></script>-->")
+    assert_eq(v[1], "E|script")
+}
+
+@test
+fn plaintext_never_ends() { assert_eq(one(lex_in("<b>&amp;</plaintext>", State::Plaintext, "")), "T|<b>&amp;</plaintext>") }
+
+@test
+fn plaintext_null_becomes_replacement() { assert_eq(one(lex_in("a\u{0}", State::Plaintext, "")), "T|a�") }
+
+// ---- comments, CDATA, processing instructions ----
+@test
+fn simple_comment() { assert_eq(one(lex("<!-- hi -->")), "C| hi ") }
+
+@test
+fn abrupt_empty_comment() {
+    assert_eq(one(lex("<!-->")), "C|")
+    assert_eq(errors_of("<!-->")[0], "abrupt-closing-of-empty-comment@1:5")
+}
+
+@test
+fn nested_comment_error() { assert_eq(errors_of("<!-- <!-- -->")[0], "nested-comment@1:10") }
+
+@test
+fn eof_in_comment_emits_comment() {
+    assert_eq(one(lex("<!-- x")), "C| x")
+    assert_eq(errors_of("<!-- x")[0], "eof-in-comment@1:7")
+}
+
+@test
+fn bogus_comment_from_bang() {
+    assert_eq(one(lex("<!x>")), "C|x")
+    assert_eq(errors_of("<!x>")[0], "incorrectly-opened-comment@1:3")
+}
+
+@test
+fn cdata_in_html_is_a_comment() {
+    assert_eq(one(lex("<![CDATA[x]]>")), "C|[CDATA[x]]")
+    assert_eq(errors_of("<![CDATA[x]]>")[0], "cdata-in-html-content@1:9")
+}
+
+@test
+fn cdata_section_when_allowed() {
+    let mut t = Tokenizer::new("<![CDATA[a]b]]>c")
+    t.set_allow_cdata(true)
+    let v = conformance::actual_tokens(t)
+    assert_eq(one(v), "T|a]bc")
+}
+
+@test
+fn processing_instruction_token() { assert_eq(one(lex("<?php echo?>")), "P|php|echo") }
+
+@test
+fn xml_target_becomes_comment() { assert_eq(one(lex("<?xml v?>")), "C|?xml v?") }
+
+// ---- DOCTYPE ----
+@test
+fn simple_doctype() { assert_eq(one(lex("<!DOCTYPE html>")), "D|'html'|~|~|false") }
+
+@test
+fn doctype_with_ids() {
+    assert_eq(one(lex("<!DOCTYPE a PUBLIC \"p\" \"s\">")), "D|'a'|'p'|'s'|false")
+}
+
+@test
+fn doctype_missing_name_forces_quirks() {
+    assert_eq(one(lex("<!DOCTYPE>")), "D|~|~|~|true")
+    assert_eq(errors_of("<!DOCTYPE>")[0], "missing-doctype-name@1:10")
+}
+
+@test
+fn doctype_eof_forces_quirks() { assert_eq(one(lex("<!DOCTYPE html")), "D|'html'|~|~|true") }
+
+// ---- character references ----
+@test
+fn named_reference_with_semicolon() { assert_eq(one(lex("&amp;")), "T|&") }
+
+@test
+fn named_reference_legacy_without_semicolon() {
+    assert_eq(one(lex("&amp")), "T|&")
+    assert_eq(errors_of("&amp")[0], "missing-semicolon-after-character-reference@1:5")
+}
+
+@test
+fn unknown_named_reference() {
+    assert_eq(one(lex("&zzz;")), "T|&zzz;")
+    assert_eq(errors_of("&zzz;")[0], "unknown-named-character-reference@1:5")
+}
+
+@test
+fn attribute_reference_followed_by_equals_is_literal() {
+    assert_eq(one(lex("<a b=\"&ampx=1\">")), "S|a|b=&ampx=1|false")
+}
+
+@test
+fn numeric_decimal_and_hex() {
+    assert_eq(one(lex("&#65;&#x42;")), "T|AB")
+}
+
+@test
+fn numeric_c1_remap() { assert_eq(one(lex("&#x80;")), "T|€") }
+
+@test
+fn numeric_null_and_range() {
+    assert_eq(one(lex("&#0;")), "T|�")
+    assert_eq(errors_of("&#0;")[0], "null-character-reference@1:5")
+    assert_eq(one(lex("&#x110000;")), "T|�")
+}
+
+@test
+fn numeric_missing_digits() {
+    assert_eq(one(lex("&#;")), "T|&#;")
+    assert_eq(errors_of("&#;")[0], "absence-of-digits-in-numeric-character-reference@1:3")
+}
+
+// ---- entities lookup ----
+@test
+fn entity_table_is_complete() {
+    let m = entities::longest_match(entities::default_blob(), "notin;".chars().map(|c| c as int).collect(), 0)
+    match m {
+        Some(found) => assert_eq(found.length, 6),
+        None => assert(false, "notin; is a named character reference"),
+    }
+}

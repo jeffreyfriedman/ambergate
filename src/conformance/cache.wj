@@ -6,22 +6,34 @@ use std::fs
 pub const FETCH_SCRIPT: string = "tools/fetch-conformance.sh"
 pub const CACHE_ROOT: string = ".cache/conformance"
 
-/// The pinned commit for `suite` ("wpt", "html5lib"): the value of the script's `<SUITE...>_COMMIT="..."` line.
+/// The shell variable that holds a suite's pin in tools/fetch-conformance.sh.
+pub fn pin_variable(suite: string) -> string {
+    if suite == "wpt" { "WPT_COMMIT" } else if suite == "html5lib" { "HTML5LIB_TESTS_COMMIT" } else { "" }
+}
+
+/// True for a non-empty string of lowercase or uppercase hex digits.
+pub fn is_hex(s: string) -> bool {
+    if s.len() == 0 { return false }
+    for c in s.chars() {
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) { return false }
+    }
+    true
+}
+
+/// The pinned commit for `suite` ("wpt", "html5lib"): the value of exactly that suite's variable line
+/// (`WPT_COMMIT="..."`), accepted only when it is hex. Any other variable, or a non-hex value, gives None.
 pub fn pin_in(script_text: string, suite: string) -> Option<string> {
-    let prefix = suite.to_lowercase()
+    let name = pin_variable(suite)
+    if name == "" { return None }
+    let key = "${name}=\""
     for line in script_text.lines() {
         let l = line.trim()
-        let eq = match l.find("_COMMIT=\"") {
-            Some(i) => i,
-            None => continue,
-        }
-        if !l[0..eq].to_lowercase().starts_with(prefix) {
-            continue
-        }
-        let rest = l[eq + 9..]
+        if !l.starts_with(key) { continue }
+        let rest = l[key.len()..]
         match rest.find("\"") {
             Some(end) => {
-                if end > 0 { return Some(rest[0..end]) }
+                let value = rest[0..end]
+                if is_hex(value) { return Some(value) }
             },
             None => {},
         }
@@ -39,7 +51,7 @@ pub fn suite_dir_in(script: string, cache_root: string, suite: string) -> Result
     }
     let pin = match pin_in(text, suite) {
         Some(p) => p,
-        None => return Err("${script} has no pin for suite ${suite}"),
+        None => return Err("${script} has no valid (hex) pin for suite ${suite}"),
     }
     let dir = "${cache_root}/${suite_cache_name(suite)}/${pin}"
     if fs::exists("${dir}/.complete") {

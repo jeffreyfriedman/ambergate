@@ -1,0 +1,61 @@
+// Named character reference lookup over the generated table.
+use crate::html::entities_table::entity_blob
+
+pub struct EntityMatch {
+    // Number of characters matched after the ampersand (including any ';').
+    pub length: int,
+    pub code_points: Vec<int>,
+}
+
+// Finds the longest table name that is a prefix of the characters starting at
+// `start` in `input` (the ampersand is not part of the input window). Returns
+// None when no name matches.
+pub fn longest_match(blob: string, input: Vec<int>, start: int) -> Option<EntityMatch> {
+    let mut prefix = "\n"
+    let mut best_len = 0
+    let mut i = start
+    let n = input.len() as int
+    let mut steps = 0
+    while i < n && steps < 33 {
+        let c = input[i]
+        if c > 127 { break }
+        prefix.push(c as u8 as char)
+        steps += 1
+        // Names are ASCII alphanumerics plus the final semicolon.
+        if !blob.contains(prefix) && !blob.contains("${prefix}=") { break }
+        if blob.contains("${prefix}=") {
+            best_len = steps
+        }
+        if c == 59 { break }
+        i += 1
+    }
+    if best_len == 0 { return None }
+    let mut name = "\n"
+    let mut k = 0
+    while k < best_len {
+        name.push(input[start + k] as u8 as char)
+        k += 1
+    }
+    let key = "${name}="
+    let at = match blob.find(key) {
+        Some(p) => p,
+        None => { return None },
+    }
+    let rest = blob[(at + key.len() as int)..]
+    let end = match rest.find("\n") {
+        Some(p) => p,
+        None => rest.len() as int,
+    }
+    let hexes = rest[..end]
+    let mut cps: Vec<int> = []
+    for part in hexes.split(" ") {
+        let mut v = 0
+        for ch in part.chars() {
+            v = v * 16 + crate::html::input::hex_value(ch as int)
+        }
+        cps.push(v)
+    }
+    Some(EntityMatch { length: best_len, code_points: cps })
+}
+
+pub fn default_blob() -> string { entity_blob() }

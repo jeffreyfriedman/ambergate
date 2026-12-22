@@ -1,0 +1,96 @@
+// Processing instruction states (13.2.5.80 - 13.2.5.84).
+use crate::html::core::Tokenizer
+use crate::html::input::{is_alpha, is_alnum}
+use crate::html::state::State
+
+fn temp_string(t: Tokenizer) -> string {
+    let mut s = ""
+    for c in t.temp { s.push(crate::html::input::cp_char(c)) }
+    s
+}
+
+fn lower_ascii(s: string) -> string { s.to_lowercase() }
+
+pub fn pi_open(t: Tokenizer) {
+    let c = t.consume()
+    if is_alpha(c) || c == 95 {
+        t.reconsume()
+        t.state = State::ProcessingInstructionTarget
+    } else if c < 0 {
+        t.error("eof-in-processing-instruction")
+        t.emit_eof()
+    } else {
+        t.error("invalid-first-character-of-processing-instruction-target")
+        t.temp_to_comment()
+        t.reconsume()
+        t.state = State::BogusComment
+    }
+}
+
+pub fn pi_target(t: Tokenizer) {
+    let c = t.consume()
+    if c == 9 || c == 10 || c == 12 || c == 32 || c == 63 || c == 62 {
+        let target = temp_string(t)
+        let folded = lower_ascii(target)
+        t.reconsume()
+        if folded == "xml" || folded == "xml-stylesheet" {
+            t.error("disallowed-processing-instruction-target")
+            t.temp_to_comment()
+            t.state = State::BogusComment
+        } else {
+            t.pi_target = target
+            t.pi_data = ""
+            t.state = State::AfterProcessingInstructionTarget
+        }
+    } else if is_alnum(c) || c == 45 || c == 95 {
+        t.temp.push(c)
+    } else if c < 0 {
+        t.error("eof-in-processing-instruction")
+        t.emit_eof()
+    } else {
+        t.error("invalid-processing-instruction-target")
+        t.temp_to_comment()
+        t.reconsume()
+        t.state = State::BogusComment
+    }
+}
+
+pub fn after_pi_target(t: Tokenizer) {
+    let c = t.consume()
+    if c == 9 || c == 10 || c == 12 || c == 32 {
+        // ignored
+    } else {
+        t.reconsume()
+        t.state = State::ProcessingInstructionData
+    }
+}
+
+pub fn pi_data(t: Tokenizer) {
+    let c = t.consume()
+    if c == 63 {
+        t.state = State::ProcessingInstructionQuestionable
+    } else if c == 62 {
+        t.state = State::Data
+        t.emit_pi(t.pi_target)
+    } else if c < 0 {
+        t.error("eof-in-processing-instruction")
+        t.emit_eof()
+    } else {
+        t.pi_data.push(crate::html::input::cp_char(c))
+    }
+}
+
+pub fn pi_questionable(t: Tokenizer) {
+    let c = t.consume()
+    if c == 62 {
+        t.state = State::Data
+        t.emit_pi(t.pi_target)
+    } else if c < 0 {
+        t.error("eof-in-processing-instruction")
+        t.emit_eof()
+    } else {
+        t.pi_data.push(crate::html::input::cp_char(63))
+        t.reconsume()
+        t.state = State::ProcessingInstructionData
+    }
+}

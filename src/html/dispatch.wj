@@ -1,0 +1,116 @@
+// Runs one tokenizer step: routes the current state to its handler.
+use crate::html::core::Tokenizer
+use crate::html::st_attr
+use crate::html::st_charref
+use crate::html::st_pi
+use crate::html::st_comment
+use crate::html::st_doctype
+use crate::html::st_script
+use crate::html::st_text
+use crate::html::state::State
+
+pub fn step(t: Tokenizer) {
+    match t.state {
+        State::Data => st_text::data(t),
+        State::Rcdata => st_text::rcdata(t),
+        State::Rawtext => st_text::rawtext(t),
+        State::ScriptData => st_text::script_data(t),
+        State::Plaintext => st_text::plaintext(t),
+        State::TagOpen => st_text::tag_open(t),
+        State::EndTagOpen => st_text::end_tag_open(t),
+        State::TagName => st_text::tag_name(t),
+        State::RcdataLessThanSign => st_text::less_than_sign(t, State::RcdataEndTagOpen, State::Rcdata),
+        State::RcdataEndTagOpen => st_text::text_end_tag_open(t, State::RcdataEndTagName, State::Rcdata),
+        State::RcdataEndTagName => st_text::text_end_tag_name(t, State::Rcdata),
+        State::RawtextLessThanSign => st_text::less_than_sign(t, State::RawtextEndTagOpen, State::Rawtext),
+        State::RawtextEndTagOpen => st_text::text_end_tag_open(t, State::RawtextEndTagName, State::Rawtext),
+        State::RawtextEndTagName => st_text::text_end_tag_name(t, State::Rawtext),
+        State::ScriptDataLessThanSign => script_less_than_sign(t),
+        State::ScriptDataEndTagOpen => st_text::text_end_tag_open(t, State::ScriptDataEndTagName, State::ScriptData),
+        State::ScriptDataEndTagName => st_text::text_end_tag_name(t, State::ScriptData),
+        State::ScriptDataEscapeStart => st_script::escape_start(t),
+        State::ScriptDataEscapeStartDash => st_script::escape_start_dash(t),
+        State::ScriptDataEscaped => st_script::escaped(t),
+        State::ScriptDataEscapedDash => st_script::escaped_dash(t),
+        State::ScriptDataEscapedDashDash => st_script::escaped_dash_dash(t),
+        State::ScriptDataEscapedLessThanSign => st_script::escaped_less_than_sign(t),
+        State::ScriptDataEscapedEndTagOpen => st_text::text_end_tag_open(t, State::ScriptDataEscapedEndTagName, State::ScriptDataEscaped),
+        State::ScriptDataEscapedEndTagName => st_text::text_end_tag_name(t, State::ScriptDataEscaped),
+        State::ScriptDataDoubleEscapeStart => st_script::double_escape_start(t),
+        State::ScriptDataDoubleEscaped => st_script::double_escaped(t),
+        State::ScriptDataDoubleEscapedDash => st_script::double_escaped_dash(t),
+        State::ScriptDataDoubleEscapedDashDash => st_script::double_escaped_dash_dash(t),
+        State::ScriptDataDoubleEscapedLessThanSign => st_script::double_escaped_less_than_sign(t),
+        State::ScriptDataDoubleEscapeEnd => st_script::double_escape_end(t),
+        State::BeforeAttributeName => st_attr::before_attribute_name(t),
+        State::AttributeName => st_attr::attribute_name(t),
+        State::AfterAttributeName => st_attr::after_attribute_name(t),
+        State::BeforeAttributeValue => st_attr::before_attribute_value(t),
+        State::AttributeValueDoubleQuoted => st_attr::value_double_quoted(t),
+        State::AttributeValueSingleQuoted => st_attr::value_single_quoted(t),
+        State::AttributeValueUnquoted => st_attr::value_unquoted(t),
+        State::AfterAttributeValueQuoted => st_attr::after_value_quoted(t),
+        State::SelfClosingStartTag => st_attr::self_closing_start_tag(t),
+        State::BogusComment => st_comment::bogus_comment(t),
+        State::MarkupDeclarationOpen => st_comment::markup_declaration_open(t),
+        State::CommentStart => st_comment::comment_start(t),
+        State::CommentStartDash => st_comment::comment_start_dash(t),
+        State::Comment => st_comment::comment(t),
+        State::CommentLessThanSign => st_comment::comment_less_than_sign(t),
+        State::CommentLessThanSignBang => st_comment::comment_less_than_sign_bang(t),
+        State::CommentLessThanSignBangDash => st_comment::comment_less_than_sign_bang_dash(t),
+        State::CommentLessThanSignBangDashDash => st_comment::comment_less_than_sign_bang_dash_dash(t),
+        State::CommentEndDash => st_comment::comment_end_dash(t),
+        State::CommentEnd => st_comment::comment_end(t),
+        State::CommentEndBang => st_comment::comment_end_bang(t),
+        State::Doctype => st_doctype::doctype(t),
+        State::BeforeDoctypeName => st_doctype::before_doctype_name(t),
+        State::DoctypeName => st_doctype::doctype_name(t),
+        State::AfterDoctypeName => st_doctype::after_doctype_name(t),
+        State::AfterDoctypePublicKeyword => st_doctype::after_public_keyword(t),
+        State::BeforeDoctypePublicIdentifier => st_doctype::before_public_identifier(t),
+        State::DoctypePublicIdentifierDoubleQuoted => st_doctype::public_identifier_double_quoted(t),
+        State::DoctypePublicIdentifierSingleQuoted => st_doctype::public_identifier_single_quoted(t),
+        State::AfterDoctypePublicIdentifier => st_doctype::after_public_identifier(t),
+        State::BetweenDoctypePublicAndSystemIdentifiers => st_doctype::between_public_and_system(t),
+        State::AfterDoctypeSystemKeyword => st_doctype::after_system_keyword(t),
+        State::BeforeDoctypeSystemIdentifier => st_doctype::before_system_identifier(t),
+        State::DoctypeSystemIdentifierDoubleQuoted => st_doctype::system_identifier_double_quoted(t),
+        State::DoctypeSystemIdentifierSingleQuoted => st_doctype::system_identifier_single_quoted(t),
+        State::AfterDoctypeSystemIdentifier => st_doctype::after_system_identifier(t),
+        State::BogusDoctype => st_doctype::bogus_doctype(t),
+        State::CdataSection => st_comment::cdata_section(t),
+        State::CdataSectionBracket => st_comment::cdata_section_bracket(t),
+        State::CdataSectionEnd => st_comment::cdata_section_end(t),
+        State::ProcessingInstructionOpen => st_pi::pi_open(t),
+        State::ProcessingInstructionTarget => st_pi::pi_target(t),
+        State::AfterProcessingInstructionTarget => st_pi::after_pi_target(t),
+        State::ProcessingInstructionData => st_pi::pi_data(t),
+        State::ProcessingInstructionQuestionable => st_pi::pi_questionable(t),
+        State::CharacterReference => st_charref::character_reference(t),
+        State::NamedCharacterReference => st_charref::named_character_reference(t),
+        State::AmbiguousAmpersand => st_charref::ambiguous_ampersand(t),
+        State::NumericCharacterReference => st_charref::numeric_character_reference(t),
+        State::HexadecimalCharacterReferenceStart => st_charref::hex_start(t),
+        State::DecimalCharacterReferenceStart => st_charref::decimal_start(t),
+        State::HexadecimalCharacterReference => st_charref::hex_reference(t),
+        State::DecimalCharacterReference => st_charref::decimal_reference(t),
+        State::NumericCharacterReferenceEnd => st_charref::numeric_end(t),
+    }
+}
+
+// "<" in script data: "/" starts an end tag, "!" starts an escape, else text.
+fn script_less_than_sign(t: Tokenizer) {
+    let c = t.consume()
+    if c == 47 {
+        t.temp = []
+        t.state = State::ScriptDataEndTagOpen
+    } else if c == 33 {
+        t.state = State::ScriptDataEscapeStart
+        t.emit_str("<!")
+    } else {
+        t.emit_char(60)
+        t.reconsume()
+        t.state = State::ScriptData
+    }
+}

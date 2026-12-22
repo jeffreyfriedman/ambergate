@@ -1,0 +1,344 @@
+// DOCTYPE states (13.2.5.53 - 13.2.5.68).
+use crate::html::core::Tokenizer
+use crate::html::input::{cp_char, is_upper, is_ws, to_lower}
+use crate::html::state::State
+
+// Emits the current DOCTYPE with force-quirks set, then end of file.
+fn eof_in_doctype(t: Tokenizer) {
+    t.error("eof-in-doctype")
+    t.d_force_quirks = true
+    t.emit_doctype()
+    t.emit_eof()
+}
+
+pub fn doctype(t: Tokenizer) {
+    let c = t.consume()
+    if is_ws(c) {
+        t.state = State::BeforeDoctypeName
+    } else if c == 62 {
+        t.reconsume()
+        t.state = State::BeforeDoctypeName
+    } else if c < 0 {
+        t.begin_doctype()
+        eof_in_doctype(t)
+    } else {
+        t.error("missing-whitespace-before-doctype-name")
+        t.reconsume()
+        t.state = State::BeforeDoctypeName
+    }
+}
+
+pub fn before_doctype_name(t: Tokenizer) {
+    let c = t.consume()
+    if is_ws(c) {
+        // ignore
+    } else if is_upper(c) {
+        t.begin_doctype()
+        t.d_has_name = true
+        t.d_name.push(cp_char(to_lower(c)))
+        t.state = State::DoctypeName
+    } else if c == 0 {
+        t.error("unexpected-null-character")
+        t.begin_doctype()
+        t.d_has_name = true
+        t.d_name.push(cp_char(65533))
+        t.state = State::DoctypeName
+    } else if c == 62 {
+        t.error("missing-doctype-name")
+        t.begin_doctype()
+        t.d_force_quirks = true
+        t.state = State::Data
+        t.emit_doctype()
+    } else if c < 0 {
+        t.begin_doctype()
+        eof_in_doctype(t)
+    } else {
+        t.begin_doctype()
+        t.d_has_name = true
+        t.d_name.push(cp_char(c))
+        t.state = State::DoctypeName
+    }
+}
+
+pub fn doctype_name(t: Tokenizer) {
+    let c = t.consume()
+    if is_ws(c) {
+        t.state = State::AfterDoctypeName
+    } else if c == 62 {
+        t.state = State::Data
+        t.emit_doctype()
+    } else if is_upper(c) {
+        t.d_name.push(cp_char(to_lower(c)))
+    } else if c == 0 {
+        t.error("unexpected-null-character")
+        t.d_name.push(cp_char(65533))
+    } else if c < 0 {
+        eof_in_doctype(t)
+    } else {
+        t.d_name.push(cp_char(c))
+    }
+}
+
+pub fn after_doctype_name(t: Tokenizer) {
+    let c = t.consume()
+    if is_ws(c) {
+        // ignore
+    } else if c == 62 {
+        t.state = State::Data
+        t.emit_doctype()
+    } else if c < 0 {
+        eof_in_doctype(t)
+    } else {
+        t.reconsume()
+        if t.looking_at("public", true) {
+            t.skip(6)
+            t.state = State::AfterDoctypePublicKeyword
+        } else if t.looking_at("system", true) {
+            t.skip(6)
+            t.state = State::AfterDoctypeSystemKeyword
+        } else {
+            t.consume()
+            t.error("invalid-character-sequence-after-doctype-name")
+            t.d_force_quirks = true
+            t.reconsume()
+            t.state = State::BogusDoctype
+        }
+    }
+}
+
+pub fn after_public_keyword(t: Tokenizer) {
+    let c = t.consume()
+    if is_ws(c) {
+        t.state = State::BeforeDoctypePublicIdentifier
+    } else if c == 34 {
+        t.error("missing-whitespace-after-doctype-public-keyword")
+        t.d_has_public = true
+        t.d_public = ""
+        t.state = State::DoctypePublicIdentifierDoubleQuoted
+    } else if c == 39 {
+        t.error("missing-whitespace-after-doctype-public-keyword")
+        t.d_has_public = true
+        t.d_public = ""
+        t.state = State::DoctypePublicIdentifierSingleQuoted
+    } else if c == 62 {
+        t.error("missing-doctype-public-identifier")
+        t.d_force_quirks = true
+        t.state = State::Data
+        t.emit_doctype()
+    } else if c < 0 {
+        eof_in_doctype(t)
+    } else {
+        t.error("missing-quote-before-doctype-public-identifier")
+        t.d_force_quirks = true
+        t.reconsume()
+        t.state = State::BogusDoctype
+    }
+}
+
+pub fn before_public_identifier(t: Tokenizer) {
+    let c = t.consume()
+    if is_ws(c) {
+        // ignore
+    } else if c == 34 {
+        t.d_has_public = true
+        t.d_public = ""
+        t.state = State::DoctypePublicIdentifierDoubleQuoted
+    } else if c == 39 {
+        t.d_has_public = true
+        t.d_public = ""
+        t.state = State::DoctypePublicIdentifierSingleQuoted
+    } else if c == 62 {
+        t.error("missing-doctype-public-identifier")
+        t.d_force_quirks = true
+        t.state = State::Data
+        t.emit_doctype()
+    } else if c < 0 {
+        eof_in_doctype(t)
+    } else {
+        t.error("missing-quote-before-doctype-public-identifier")
+        t.d_force_quirks = true
+        t.reconsume()
+        t.state = State::BogusDoctype
+    }
+}
+
+fn public_identifier(t: Tokenizer, quote: int) {
+    let c = t.consume()
+    if c == quote {
+        t.state = State::AfterDoctypePublicIdentifier
+    } else if c == 0 {
+        t.error("unexpected-null-character")
+        t.d_public.push(cp_char(65533))
+    } else if c == 62 {
+        t.error("abrupt-doctype-public-identifier")
+        t.d_force_quirks = true
+        t.state = State::Data
+        t.emit_doctype()
+    } else if c < 0 {
+        eof_in_doctype(t)
+    } else {
+        t.d_public.push(cp_char(c))
+    }
+}
+
+pub fn public_identifier_double_quoted(t: Tokenizer) { public_identifier(t, 34) }
+pub fn public_identifier_single_quoted(t: Tokenizer) { public_identifier(t, 39) }
+
+pub fn after_public_identifier(t: Tokenizer) {
+    let c = t.consume()
+    if is_ws(c) {
+        t.state = State::BetweenDoctypePublicAndSystemIdentifiers
+    } else if c == 62 {
+        t.state = State::Data
+        t.emit_doctype()
+    } else if c == 34 {
+        t.error("missing-whitespace-between-doctype-public-and-system-identifiers")
+        t.d_has_system = true
+        t.d_system = ""
+        t.state = State::DoctypeSystemIdentifierDoubleQuoted
+    } else if c == 39 {
+        t.error("missing-whitespace-between-doctype-public-and-system-identifiers")
+        t.d_has_system = true
+        t.d_system = ""
+        t.state = State::DoctypeSystemIdentifierSingleQuoted
+    } else if c < 0 {
+        eof_in_doctype(t)
+    } else {
+        t.error("missing-quote-before-doctype-system-identifier")
+        t.d_force_quirks = true
+        t.reconsume()
+        t.state = State::BogusDoctype
+    }
+}
+
+pub fn between_public_and_system(t: Tokenizer) {
+    let c = t.consume()
+    if is_ws(c) {
+        // ignore
+    } else if c == 62 {
+        t.state = State::Data
+        t.emit_doctype()
+    } else if c == 34 {
+        t.d_has_system = true
+        t.d_system = ""
+        t.state = State::DoctypeSystemIdentifierDoubleQuoted
+    } else if c == 39 {
+        t.d_has_system = true
+        t.d_system = ""
+        t.state = State::DoctypeSystemIdentifierSingleQuoted
+    } else if c < 0 {
+        eof_in_doctype(t)
+    } else {
+        t.error("missing-quote-before-doctype-system-identifier")
+        t.d_force_quirks = true
+        t.reconsume()
+        t.state = State::BogusDoctype
+    }
+}
+
+pub fn after_system_keyword(t: Tokenizer) {
+    let c = t.consume()
+    if is_ws(c) {
+        t.state = State::BeforeDoctypeSystemIdentifier
+    } else if c == 34 {
+        t.error("missing-whitespace-after-doctype-system-keyword")
+        t.d_has_system = true
+        t.d_system = ""
+        t.state = State::DoctypeSystemIdentifierDoubleQuoted
+    } else if c == 39 {
+        t.error("missing-whitespace-after-doctype-system-keyword")
+        t.d_has_system = true
+        t.d_system = ""
+        t.state = State::DoctypeSystemIdentifierSingleQuoted
+    } else if c == 62 {
+        t.error("missing-doctype-system-identifier")
+        t.d_force_quirks = true
+        t.state = State::Data
+        t.emit_doctype()
+    } else if c < 0 {
+        eof_in_doctype(t)
+    } else {
+        t.error("missing-quote-before-doctype-system-identifier")
+        t.d_force_quirks = true
+        t.reconsume()
+        t.state = State::BogusDoctype
+    }
+}
+
+pub fn before_system_identifier(t: Tokenizer) {
+    let c = t.consume()
+    if is_ws(c) {
+        // ignore
+    } else if c == 34 {
+        t.d_has_system = true
+        t.d_system = ""
+        t.state = State::DoctypeSystemIdentifierDoubleQuoted
+    } else if c == 39 {
+        t.d_has_system = true
+        t.d_system = ""
+        t.state = State::DoctypeSystemIdentifierSingleQuoted
+    } else if c == 62 {
+        t.error("missing-doctype-system-identifier")
+        t.d_force_quirks = true
+        t.state = State::Data
+        t.emit_doctype()
+    } else if c < 0 {
+        eof_in_doctype(t)
+    } else {
+        t.error("missing-quote-before-doctype-system-identifier")
+        t.d_force_quirks = true
+        t.reconsume()
+        t.state = State::BogusDoctype
+    }
+}
+
+fn system_identifier(t: Tokenizer, quote: int) {
+    let c = t.consume()
+    if c == quote {
+        t.state = State::AfterDoctypeSystemIdentifier
+    } else if c == 0 {
+        t.error("unexpected-null-character")
+        t.d_system.push(cp_char(65533))
+    } else if c == 62 {
+        t.error("abrupt-doctype-system-identifier")
+        t.d_force_quirks = true
+        t.state = State::Data
+        t.emit_doctype()
+    } else if c < 0 {
+        eof_in_doctype(t)
+    } else {
+        t.d_system.push(cp_char(c))
+    }
+}
+
+pub fn system_identifier_double_quoted(t: Tokenizer) { system_identifier(t, 34) }
+pub fn system_identifier_single_quoted(t: Tokenizer) { system_identifier(t, 39) }
+
+pub fn after_system_identifier(t: Tokenizer) {
+    let c = t.consume()
+    if is_ws(c) {
+        // ignore
+    } else if c == 62 {
+        t.state = State::Data
+        t.emit_doctype()
+    } else if c < 0 {
+        eof_in_doctype(t)
+    } else {
+        t.error("unexpected-character-after-doctype-system-identifier")
+        t.reconsume()
+        t.state = State::BogusDoctype
+    }
+}
+
+pub fn bogus_doctype(t: Tokenizer) {
+    let c = t.consume()
+    if c == 62 {
+        t.state = State::Data
+        t.emit_doctype()
+    } else if c == 0 {
+        t.error("unexpected-null-character")
+    } else if c < 0 {
+        t.emit_doctype()
+        t.emit_eof()
+    }
+}
