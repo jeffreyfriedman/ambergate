@@ -1,0 +1,102 @@
+// Selector matching over parsed HTML: simple selectors, combinators, structural and logical pseudo-classes.
+use crate::style::testkit::qa
+
+fn tree() -> string {
+    "<!DOCTYPE html><html><body><div id=a class='x y'><p id=p1>one</p><p id=p2 class=y>two</p><span id=s1></span><p id=p3>three</p></div><div id=b><p id=p4>four</p></div></body></html>"
+}
+
+@test
+fn type_class_id_universal() {
+    assert_eq(qa(tree(), "p"), "p1,p2,p3,p4")
+    assert_eq(qa(tree(), ".y"), "a,p2")
+    assert_eq(qa(tree(), "#p3"), "p3")
+    assert_eq(qa(tree(), "div.x.y"), "a")
+    assert_eq(qa(tree(), "body > *"), "a,b")
+}
+
+@test
+fn combinators() {
+    assert_eq(qa(tree(), "div p"), "p1,p2,p3,p4")
+    assert_eq(qa(tree(), "#a > p"), "p1,p2,p3")
+    assert_eq(qa(tree(), "p + span"), "s1")
+    assert_eq(qa(tree(), "p + p"), "p2")
+    assert_eq(qa(tree(), "p1 ~ p"), "")
+    assert_eq(qa(tree(), "#p1 ~ p"), "p2,p3")
+    assert_eq(qa(tree(), "span ~ p"), "p3")
+    assert_eq(qa(tree(), "#a p + p"), "p2")
+}
+
+@test
+fn descendant_backtracks() {
+    // The nearest div is #inner, but the selector needs the outer one with class o.
+    let h = "<!DOCTYPE html><div class=o id=outer><div id=inner><p id=t></p></div></div>"
+    assert_eq(qa(h, ".o p"), "t")
+    assert_eq(qa(h, ".o > p"), "")
+    assert_eq(qa(h, ".o > div > p"), "t")
+    assert_eq(qa(h, "div div p"), "t")
+}
+
+@test
+fn structural_pseudo_classes() {
+    assert_eq(qa(tree(), "#a > :first-child"), "p1")
+    assert_eq(qa(tree(), "#a > :last-child"), "p3")
+    assert_eq(qa(tree(), "#b > :only-child"), "p4")
+    assert_eq(qa(tree(), "p:first-of-type"), "p1,p4")
+    assert_eq(qa(tree(), "p:last-of-type"), "p3,p4")
+    assert_eq(qa(tree(), "span:only-of-type"), "s1")
+    assert_eq(qa(tree(), ":root"), "html")
+    assert_eq(qa(tree(), "span:empty"), "s1")
+    assert_eq(qa(tree(), "p:empty"), "")
+}
+
+@test
+fn nth_child_counts_from_one() {
+    assert_eq(qa(tree(), "#a > :nth-child(1)"), "p1")
+    assert_eq(qa(tree(), "#a > :nth-child(2)"), "p2")
+    assert_eq(qa(tree(), "#a > :nth-child(4)"), "p3")
+    assert_eq(qa(tree(), "#a > :nth-child(0)"), "")
+    assert_eq(qa(tree(), "#a > :nth-child(odd)"), "p1,s1")
+    assert_eq(qa(tree(), "#a > :nth-child(even)"), "p2,p3")
+    assert_eq(qa(tree(), "#a > :nth-child(n+3)"), "s1,p3")
+    assert_eq(qa(tree(), "#a > :nth-child(-n+2)"), "p1,p2")
+    assert_eq(qa(tree(), "#a > :nth-last-child(1)"), "p3")
+    assert_eq(qa(tree(), "#a > p:nth-of-type(2)"), "p2")
+    assert_eq(qa(tree(), "#a > p:nth-last-of-type(1)"), "p3")
+}
+
+@test
+fn nth_child_of_selector() {
+    assert_eq(qa(tree(), "#a > :nth-child(2 of p)"), "p2")
+    assert_eq(qa(tree(), "#a > :nth-child(3 of p)"), "p3")
+    assert_eq(qa(tree(), "#a > :nth-child(1 of .y)"), "p2")
+    assert_eq(qa(tree(), "#a > :nth-child(1 of .y)"), "p2")
+    assert_eq(qa(tree(), "#a > :nth-last-child(1 of p)"), "p3")
+}
+
+@test
+fn logical_pseudo_classes() {
+    assert_eq(qa(tree(), ":is(#p1, #p3)"), "p1,p3")
+    assert_eq(qa(tree(), ":where(#p1, #p3)"), "p1,p3")
+    assert_eq(qa(tree(), "#a > :not(p)"), "s1")
+    assert_eq(qa(tree(), "#a > :not(.y, span)"), "p1,p3")
+    assert_eq(qa(tree(), "div:has(span)"), "a")
+    assert_eq(qa(tree(), "div:has(> p)"), "a,b")
+    assert_eq(qa(tree(), "p:has(+ span)"), "p2")
+    assert_eq(qa(tree(), "p:has(~ p)"), "p1,p2")
+    assert_eq(qa(tree(), "div:has(span, #p4)"), "a,b")
+    assert_eq(qa(tree(), "div:not(:has(span))"), "b")
+    assert_eq(qa(tree(), ":is()"), "")
+}
+
+@test
+fn invalid_selector_is_a_syntax_error() {
+    assert_eq(qa(tree(), "p >"), "SyntaxError")
+    assert_eq(qa(tree(), ":nope"), "SyntaxError")
+}
+
+@test
+fn pseudo_elements_never_match() {
+    assert_eq(qa(tree(), "p::before"), "")
+    assert_eq(qa(tree(), "p:before"), "")
+    assert_eq(qa(tree(), "::selection"), "")
+}

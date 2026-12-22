@@ -1,0 +1,47 @@
+// Dynamic element state for selector matching. Pseudo-classes that depend on interaction or runtime state (:hover,
+// :focus, :active, :target, :visited, :playing, ...) are not stored in the DOM, so the matcher asks a StateProvider.
+use crate::dom::document::Document
+use crate::dom::node::NodeId
+
+pub trait StateProvider {
+    // True when `el` is in the state named by the pseudo-class `state`: its name in lowercase without the colon
+    // (`hover`, `focus-within`), or `state(<ident>)` for :state(<ident>).
+    fn has_state(&self, doc: Document, el: NodeId, state: string) -> bool
+}
+
+// The provider for a document with no interaction state: every dynamic pseudo-class is off.
+pub struct NoStates {
+    pub unused: int,
+}
+
+pub fn no_states() -> NoStates { NoStates { unused: 0 } }
+
+impl StateProvider for NoStates {
+    fn has_state(self, doc: Document, el: NodeId, state: string) -> bool { false }
+}
+
+// A provider backed by an explicit list of (element, state) pairs.
+pub struct StateSet {
+    pub els: Vec<NodeId>,
+    pub states: Vec<string>,
+}
+
+pub fn state_set() -> StateSet { StateSet { els: [], states: [] } }
+
+impl StateSet {
+    pub fn add(self, el: NodeId, state: string) {
+        self.els.push(el)
+        self.states.push(state)
+    }
+}
+
+impl StateProvider for StateSet {
+    fn has_state(self, doc: Document, el: NodeId, state: string) -> bool {
+        let mut i = 0
+        while i < self.els.len() as int {
+            if self.els[i].same(el) && self.states[i] == state { return true }
+            i += 1
+        }
+        false
+    }
+}

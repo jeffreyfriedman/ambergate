@@ -1,0 +1,25 @@
+// Matching never recurses on document depth: a 100,000-deep tree answers every kind of query.
+use crate::dom::document::Document
+use crate::dom::node::*
+use crate::style::query
+
+@test
+fn selectors_work_on_a_100000_deep_tree() {
+    let mut d = Document::new()
+    let t = crate::style::testkit::deep_chain(d, 100000)
+    let root = t[1]
+    let leaf = t[2]
+    // Descendant chain that finds its ancestor on the first step up.
+    let m = match query::matches(d, leaf, "div > div") { Ok(b) => b, Err(e) => false }
+    assert(m)
+    // A descendant step that must walk the whole ancestor chain.
+    let far = match query::matches(d, leaf, "html div") { Ok(b) => b, Err(e) => false }
+    assert(far)
+    let closest = match query::closest(d, leaf, "html") { Ok(n) => n, Err(e) => NodeId::none() }
+    assert(closest.same(root))
+    let first = match query::query_selector(d, t[0], "div:only-child") { Ok(n) => n, Err(e) => NodeId::none() }
+    assert(first.is_some())
+    // :has() walks the subtree below the anchor iteratively.
+    let has = match query::query_selector(d, t[0], "html:has(div div)") { Ok(n) => n, Err(e) => NodeId::none() }
+    assert(has.same(root))
+}

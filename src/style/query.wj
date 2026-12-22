@@ -1,0 +1,90 @@
+// The DOM selector APIs: querySelector, querySelectorAll, matches and closest (DOM section 4.2.6 and Selectors 18.2).
+// Selector text that does not parse is a SyntaxError. The `_with` forms take a StateProvider for dynamic
+// pseudo-classes; the others treat every dynamic state as off.
+use crate::css::sel_parse::parse_selector_list
+use crate::css::selector::Complex
+use crate::dom::document::Document
+use crate::dom::node::*
+use crate::dom::traverse
+use crate::style::matcher::{MatchCtx, matches_list}
+use crate::style::state::{StateProvider, no_states}
+
+fn ctx_for(doc: Document, scope: NodeId, states: Box<dyn StateProvider>) -> MatchCtx {
+    MatchCtx { doc: doc, scope: scope, states: states }
+}
+
+// First descendant element of `root` in tree order matching `list`; NodeId::none() when there is none.
+pub fn first_match(doc: Document, root: NodeId, list: Vec<Complex>, states: Box<dyn StateProvider>) -> NodeId {
+    let ctx = ctx_for(doc, root, states)
+    let mut n = traverse::following(doc, root, root)
+    while n.is_some() {
+        if doc.is_element(n) && matches_list(ctx, list, n) { return n }
+        n = traverse::following(doc, n, root)
+    }
+    NodeId::none()
+}
+
+pub fn all_matches(doc: Document, root: NodeId, list: Vec<Complex>, states: Box<dyn StateProvider>) -> Vec<NodeId> {
+    let ctx = ctx_for(doc, root, states)
+    let mut out: Vec<NodeId> = []
+    let mut n = traverse::following(doc, root, root)
+    while n.is_some() {
+        if doc.is_element(n) && matches_list(ctx, list, n) { out.push(n) }
+        n = traverse::following(doc, n, root)
+    }
+    out
+}
+
+pub fn query_selector_with(doc: Document, root: NodeId, selectors: string, states: Box<dyn StateProvider>) -> Result<NodeId, DomError> {
+    match parse_selector_list(selectors) {
+        Some(list) => Ok(first_match(doc, root, list, states)),
+        None => Err(DomError::Syntax),
+    }
+}
+
+pub fn query_selector(doc: Document, root: NodeId, selectors: string) -> Result<NodeId, DomError> {
+    query_selector_with(doc, root, selectors, Box::new(no_states()))
+}
+
+pub fn query_selector_all_with(doc: Document, root: NodeId, selectors: string, states: Box<dyn StateProvider>) -> Result<Vec<NodeId>, DomError> {
+    match parse_selector_list(selectors) {
+        Some(list) => Ok(all_matches(doc, root, list, states)),
+        None => Err(DomError::Syntax),
+    }
+}
+
+pub fn query_selector_all(doc: Document, root: NodeId, selectors: string) -> Result<Vec<NodeId>, DomError> {
+    query_selector_all_with(doc, root, selectors, Box::new(no_states()))
+}
+
+// Element.matches: `:scope` is the element itself.
+pub fn matches_with(doc: Document, el: NodeId, selectors: string, states: Box<dyn StateProvider>) -> Result<bool, DomError> {
+    match parse_selector_list(selectors) {
+        Some(list) => Ok(doc.is_element(el) && matches_list(ctx_for(doc, el, states), list, el)),
+        None => Err(DomError::Syntax),
+    }
+}
+
+pub fn matches(doc: Document, el: NodeId, selectors: string) -> Result<bool, DomError> {
+    matches_with(doc, el, selectors, Box::new(no_states()))
+}
+
+// Element.closest: the nearest inclusive ancestor element matching, or NodeId::none().
+pub fn closest_with(doc: Document, el: NodeId, selectors: string, states: Box<dyn StateProvider>) -> Result<NodeId, DomError> {
+    match parse_selector_list(selectors) {
+        Some(list) => {
+            let ctx = ctx_for(doc, el, states)
+            let mut cur = el
+            while doc.is_element(cur) {
+                if matches_list(ctx, list, cur) { return Ok(cur) }
+                cur = doc.parent(cur)
+            }
+            Ok(NodeId::none())
+        },
+        None => Err(DomError::Syntax),
+    }
+}
+
+pub fn closest(doc: Document, el: NodeId, selectors: string) -> Result<NodeId, DomError> {
+    closest_with(doc, el, selectors, Box::new(no_states()))
+}
