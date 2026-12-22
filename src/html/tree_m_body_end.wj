@@ -1,0 +1,143 @@
+// End tag rules of the "in body" insertion mode (WHATWG HTML 13.2.6.4.7), including "any other end tag".
+use crate::dom::node::*
+use crate::html::tree_adoption
+use crate::html::tree_driver
+use crate::html::tree_format
+use crate::html::tree_insert
+use crate::html::tree_m_body
+use crate::html::tree_m_early
+use crate::html::tree_sets
+use crate::html::tree_stack
+use crate::html::tree_state::*
+use crate::html::tree_token::*
+
+fn is_block_end(name: string) -> bool {
+    match name {
+        "address" | "article" | "aside" | "blockquote" | "button" | "center" | "details" | "dialog" | "dir" | "div" => true,
+        "dl" | "fieldset" | "figcaption" | "figure" | "footer" | "header" | "hgroup" | "listing" | "main" | "menu" => true,
+        "nav" | "ol" | "pre" | "search" | "section" | "summary" | "ul" => true,
+        _ => false,
+    }
+}
+
+pub fn is_formatting_end(name: string) -> bool {
+    match name {
+        "a" | "b" | "big" | "code" | "em" | "font" | "i" | "nobr" | "s" | "small" | "strike" | "strong" | "tt" | "u" => true,
+        _ => false,
+    }
+}
+
+// "Any other end tag" of the in body mode.
+pub fn any_other_end_tag(tb: TreeBuilder, name: string) {
+    let mut i = tb.keys.len() as int - 1
+    while i >= 0 {
+        tb.scan_steps += 1
+        let k = tb.keys[i]
+        if k == name {
+            tree_stack::generate_implied(tb, name)
+            if i != tb.keys.len() as int - 1 { tb.error("end-tag-too-early") }
+            tree_stack::pop_until_node(tb, tb.open[i])
+            return
+        }
+        if tree_sets::is_special(k) {
+            tb.error("unexpected-end-tag")
+            return
+        }
+        i -= 1
+    }
+}
+
+// Closes an element named `name` that has to be in scope; ignores the tag otherwise.
+fn close_scoped(tb: TreeBuilder, name: string, except: string) {
+    if !tree_stack::in_scope(tb, name, tree_sets::SC_DEFAULT) {
+        tb.error("unexpected-end-tag")
+        return
+    }
+    tree_stack::generate_implied(tb, except)
+    if tb.current_key() != name { tb.error("end-tag-too-early") }
+    tree_stack::pop_until_key(tb, name)
+}
+
+pub fn in_body_end(tb: TreeBuilder, t: TbToken) {
+    let name = t.name
+    if is_block_end(name) { close_scoped(tb, name, ""); return }
+    if is_formatting_end(name) {
+        if tree_adoption::run(tb, name) { any_other_end_tag(tb, name) }
+        return
+    }
+    if tree_sets::is_heading(name) {
+        if !tree_stack::heading_in_scope(tb) {
+            tb.error("unexpected-end-tag")
+            return
+        }
+        tree_stack::generate_implied(tb, "")
+        if tb.current_key() != name { tb.error("end-tag-too-early") }
+        tree_stack::pop_until_heading(tb)
+        return
+    }
+    match name {
+        "template" => tree_m_early::end_template(tb),
+        "body" => {
+            if !tree_stack::in_scope(tb, "body", tree_sets::SC_DEFAULT) {
+                tb.error("unexpected-end-tag")
+                return
+            }
+            tb.mode = IM_AFTER_BODY
+        },
+        "html" => {
+            if !tree_stack::in_scope(tb, "body", tree_sets::SC_DEFAULT) {
+                tb.error("unexpected-end-tag")
+                return
+            }
+            tb.mode = IM_AFTER_BODY
+            tree_driver::process_token(tb, t)
+        },
+        "form" => {
+            if !tb.has_template() {
+                let node = tb.form
+                tb.form = NodeId::none()
+                if node.is_none() || !tree_stack::node_in_scope(tb, node, tree_sets::SC_DEFAULT) {
+                    tb.error("unexpected-end-tag")
+                    return
+                }
+                tree_stack::generate_implied(tb, "")
+                if !tb.current().same(node) { tb.error("end-tag-too-early") }
+                tree_stack::remove_open_node(tb, node)
+            } else {
+                close_scoped(tb, "form", "")
+            }
+        },
+        "p" => {
+            if !tree_stack::in_scope(tb, "p", tree_sets::SC_BUTTON) {
+                tb.error("unexpected-end-tag")
+                tree_insert::insert_html_element(tb, TbToken::start("p"))
+            }
+            tree_stack::close_p(tb)
+        },
+        "li" => {
+            if !tree_stack::in_scope(tb, "li", tree_sets::SC_LIST) {
+                tb.error("unexpected-end-tag")
+                return
+            }
+            tree_stack::generate_implied(tb, "li")
+            if tb.current_key() != "li" { tb.error("end-tag-too-early") }
+            tree_stack::pop_until_key(tb, "li")
+        },
+        "dd" | "dt" => close_scoped(tb, name, name),
+        "applet" | "marquee" | "object" => {
+            if !tree_stack::in_scope(tb, name, tree_sets::SC_DEFAULT) {
+                tb.error("unexpected-end-tag")
+                return
+            }
+            tree_stack::generate_implied(tb, "")
+            if tb.current_key() != name { tb.error("end-tag-too-early") }
+            tree_stack::pop_until_key(tb, name)
+            tree_format::clear_to_last_marker(tb)
+        },
+        "br" => {
+            tb.error("unexpected-br-end")
+            tree_m_body::in_body(tb, TbToken::start("br"))
+        },
+        _ => any_other_end_tag(tb, name),
+    }
+}

@@ -1,0 +1,417 @@
+// The table insertion modes (WHATWG HTML 13.2.6.4.9 to 13.2.6.4.15): in table, in table text, in caption, in
+// column group, in table body, in row and in cell. Content that does not belong in a table is processed by the
+// in body rules with the foster parenting flag set.
+use crate::dom::node::*
+use crate::html::tree_driver
+use crate::html::tree_format
+use crate::html::tree_insert
+use crate::html::tree_m_body
+use crate::html::tree_m_early
+use crate::html::tree_reset
+use crate::html::tree_sets
+use crate::html::tree_stack
+use crate::html::tree_state::*
+use crate::html::tree_token::*
+
+fn is_ws(t: TbToken) -> bool { t.kind == TK_CHAR && char_class(t.data) == 0 }
+
+// "Anything else" of in table: in body rules with foster parenting.
+fn foster_in_body(tb: TreeBuilder, t: TbToken) {
+    tb.error("unexpected-token-in-table")
+    tb.foster = true
+    tree_m_body::in_body(tb, t)
+    tb.foster = false
+}
+
+pub fn in_table(tb: TreeBuilder, t: TbToken) {
+    if t.kind == TK_CHAR {
+        let k = tb.current_key()
+        if k == "table" || k == "tbody" || k == "template" || k == "tfoot" || k == "thead" || k == "tr" {
+            tb.table_text = ""
+            tb.table_text_non_ws = false
+            tb.orig_mode = tb.mode
+            tb.mode = IM_IN_TABLE_TEXT
+            tree_driver::process_token(tb, t)
+            return
+        }
+        foster_in_body(tb, t)
+        return
+    }
+    if t.kind == TK_COMMENT || t.kind == TK_PI { tree_insert::insert_comment_or_pi(tb, t); return }
+    if t.kind == TK_DOCTYPE { tb.error("unexpected-doctype"); return }
+    if t.kind == TK_EOF { tree_m_body::in_body(tb, t); return }
+    if t.kind == TK_START {
+        match t.name {
+            "caption" => {
+                tree_stack::clear_back_to_table(tb)
+                tree_format::push_marker(tb)
+                tree_insert::insert_html_element(tb, t)
+                tb.mode = IM_IN_CAPTION
+                return
+            },
+            "colgroup" => {
+                tree_stack::clear_back_to_table(tb)
+                tree_insert::insert_html_element(tb, t)
+                tb.mode = IM_IN_COLUMN_GROUP
+                return
+            },
+            "col" => {
+                tree_stack::clear_back_to_table(tb)
+                tree_insert::insert_html_element(tb, TbToken::start("colgroup"))
+                tb.mode = IM_IN_COLUMN_GROUP
+                tree_driver::process_token(tb, t)
+                return
+            },
+            "tbody" | "tfoot" | "thead" => {
+                tree_stack::clear_back_to_table(tb)
+                tree_insert::insert_html_element(tb, t)
+                tb.mode = IM_IN_TABLE_BODY
+                return
+            },
+            "td" | "th" | "tr" => {
+                tree_stack::clear_back_to_table(tb)
+                tree_insert::insert_html_element(tb, TbToken::start("tbody"))
+                tb.mode = IM_IN_TABLE_BODY
+                tree_driver::process_token(tb, t)
+                return
+            },
+            "table" => {
+                tb.error("unexpected-table-start")
+                if !tree_stack::in_scope(tb, "table", tree_sets::SC_TABLE) { return }
+                tree_stack::pop_until_key(tb, "table")
+                tree_reset::reset_insertion_mode(tb)
+                tree_driver::process_token(tb, t)
+                return
+            },
+            "style" | "script" | "template" => { tree_m_early::in_head(tb, t); return },
+            "input" => {
+                let ty = t.attr("type")
+                let hidden = match ty {
+                    Some(v) => v.to_ascii_lowercase() == "hidden",
+                    None => false,
+                }
+                if !hidden { foster_in_body(tb, t); return }
+                tb.error("unexpected-hidden-input")
+                tree_insert::insert_html_element(tb, t)
+                tree_stack::pop_open(tb)
+                tb.ack = true
+                return
+            },
+            "form" => {
+                tb.error("unexpected-form-in-table")
+                if tb.form.is_some() && !tb.has_template() { return }
+                let el = tree_insert::insert_html_element(tb, t)
+                if !tb.has_template() { tb.form = el }
+                tree_stack::pop_open(tb)
+                return
+            },
+            _ => {},
+        }
+        foster_in_body(tb, t)
+        return
+    }
+    // End tags.
+    match t.name {
+        "table" => {
+            if !tree_stack::in_scope(tb, "table", tree_sets::SC_TABLE) {
+                tb.error("unexpected-end-tag")
+                return
+            }
+            tree_stack::pop_until_key(tb, "table")
+            tree_reset::reset_insertion_mode(tb)
+        },
+        "body" | "caption" | "col" | "colgroup" | "html" | "tbody" | "td" | "tfoot" | "th" | "thead" | "tr" => {
+            tb.error("unexpected-end-tag")
+        },
+        "template" => tree_m_early::in_head(tb, t),
+        _ => foster_in_body(tb, t),
+    }
+}
+
+pub fn in_table_text(tb: TreeBuilder, t: TbToken) {
+    if t.kind == TK_CHAR {
+        let cls = char_class(t.data)
+        if cls == 1 { tb.error("unexpected-null-character"); return }
+        tb.table_text += t.data
+        if cls == 2 { tb.table_text_non_ws = true }
+        return
+    }
+    if tb.table_text.len() > 0 {
+        if tb.table_text_non_ws {
+            tb.error("unexpected-text-in-table")
+            tb.foster = true
+            for seg in split_chars(tb.table_text) { tree_m_body::in_body(tb, TbToken::chars(seg)) }
+            tb.foster = false
+        } else {
+            tree_insert::insert_text(tb, tb.table_text)
+        }
+    }
+    tb.table_text = ""
+    tb.mode = tb.orig_mode
+    tree_driver::process_token(tb, t)
+}
+
+// Steps shared by "end caption" and the tags that imply it. Returns false when ignored.
+fn close_caption(tb: TreeBuilder) -> bool {
+    if !tree_stack::in_scope(tb, "caption", tree_sets::SC_TABLE) {
+        tb.error("unexpected-end-tag")
+        return false
+    }
+    tree_stack::generate_implied(tb, "")
+    if tb.current_key() != "caption" { tb.error("end-tag-too-early") }
+    tree_stack::pop_until_key(tb, "caption")
+    tree_format::clear_to_last_marker(tb)
+    tb.mode = IM_IN_TABLE
+    true
+}
+
+pub fn in_caption(tb: TreeBuilder, t: TbToken) {
+    if t.is_end("caption") { let _ = close_caption(tb); return }
+    let breaks = t.kind == TK_START && (t.name == "caption" || t.name == "col" || t.name == "colgroup" || t.name == "tbody"
+        || t.name == "td" || t.name == "tfoot" || t.name == "th" || t.name == "thead" || t.name == "tr")
+    if breaks || t.is_end("table") {
+        if close_caption(tb) { tree_driver::process_token(tb, t) }
+        return
+    }
+    if t.kind == TK_END {
+        match t.name {
+            "body" | "col" | "colgroup" | "html" | "tbody" | "td" | "tfoot" | "th" | "thead" | "tr" => {
+                tb.error("unexpected-end-tag")
+                return
+            },
+            _ => {},
+        }
+    }
+    tree_m_body::in_body(tb, t)
+}
+
+pub fn in_column_group(tb: TreeBuilder, t: TbToken) {
+    if is_ws(t) { tree_insert::insert_text(tb, t.data); return }
+    if t.kind == TK_COMMENT || t.kind == TK_PI { tree_insert::insert_comment_or_pi(tb, t); return }
+    if t.kind == TK_DOCTYPE { tb.error("unexpected-doctype"); return }
+    if t.is_start("html") { tree_m_body::in_body(tb, t); return }
+    if t.is_start("col") {
+        tree_insert::insert_html_element(tb, t)
+        tree_stack::pop_open(tb)
+        tb.ack = true
+        return
+    }
+    if t.is_end("colgroup") {
+        if tb.current_key() != "colgroup" {
+            tb.error("unexpected-end-tag")
+            return
+        }
+        tree_stack::pop_open(tb)
+        tb.mode = IM_IN_TABLE
+        return
+    }
+    if t.is_end("col") { tb.error("unexpected-end-tag"); return }
+    if t.is_start("template") || t.is_end("template") { tree_m_early::in_head(tb, t); return }
+    if t.kind == TK_EOF { tree_m_body::in_body(tb, t); return }
+    if tb.current_key() != "colgroup" {
+        tb.error("unexpected-token-in-colgroup")
+        return
+    }
+    tree_stack::pop_open(tb)
+    tb.mode = IM_IN_TABLE
+    tree_driver::process_token(tb, t)
+}
+
+fn has_section_in_scope(tb: TreeBuilder) -> bool {
+    tree_stack::in_scope(tb, "tbody", tree_sets::SC_TABLE) || tree_stack::in_scope(tb, "thead", tree_sets::SC_TABLE)
+        || tree_stack::in_scope(tb, "tfoot", tree_sets::SC_TABLE)
+}
+
+pub fn in_table_body(tb: TreeBuilder, t: TbToken) {
+    if t.kind == TK_START {
+        match t.name {
+            "tr" => {
+                tree_stack::clear_back_to_table_body(tb)
+                tree_insert::insert_html_element(tb, t)
+                tb.mode = IM_IN_ROW
+                return
+            },
+            "th" | "td" => {
+                tb.error("unexpected-cell-in-table-body")
+                tree_stack::clear_back_to_table_body(tb)
+                tree_insert::insert_html_element(tb, TbToken::start("tr"))
+                tb.mode = IM_IN_ROW
+                tree_driver::process_token(tb, t)
+                return
+            },
+            "caption" | "col" | "colgroup" | "tbody" | "tfoot" | "thead" => {
+                if !has_section_in_scope(tb) {
+                    tb.error("unexpected-start-tag")
+                    return
+                }
+                tree_stack::clear_back_to_table_body(tb)
+                tree_stack::pop_open(tb)
+                tb.mode = IM_IN_TABLE
+                tree_driver::process_token(tb, t)
+                return
+            },
+            _ => {},
+        }
+    }
+    if t.kind == TK_END {
+        match t.name {
+            "tbody" | "tfoot" | "thead" => {
+                if !tree_stack::in_scope(tb, t.name, tree_sets::SC_TABLE) {
+                    tb.error("unexpected-end-tag")
+                    return
+                }
+                tree_stack::clear_back_to_table_body(tb)
+                tree_stack::pop_open(tb)
+                tb.mode = IM_IN_TABLE
+                return
+            },
+            "table" => {
+                if !has_section_in_scope(tb) {
+                    tb.error("unexpected-end-tag")
+                    return
+                }
+                tree_stack::clear_back_to_table_body(tb)
+                tree_stack::pop_open(tb)
+                tb.mode = IM_IN_TABLE
+                tree_driver::process_token(tb, t)
+                return
+            },
+            "body" | "caption" | "col" | "colgroup" | "html" | "td" | "th" | "tr" => {
+                tb.error("unexpected-end-tag")
+                return
+            },
+            _ => {},
+        }
+    }
+    in_table(tb, t)
+}
+
+pub fn in_row(tb: TreeBuilder, t: TbToken) {
+    if t.kind == TK_START {
+        match t.name {
+            "th" | "td" => {
+                tree_stack::clear_back_to_row(tb)
+                tree_insert::insert_html_element(tb, t)
+                tb.mode = IM_IN_CELL
+                tree_format::push_marker(tb)
+                return
+            },
+            "caption" | "col" | "colgroup" | "tbody" | "tfoot" | "thead" | "tr" => {
+                if !tree_stack::in_scope(tb, "tr", tree_sets::SC_TABLE) {
+                    tb.error("unexpected-start-tag")
+                    return
+                }
+                tree_stack::clear_back_to_row(tb)
+                tree_stack::pop_open(tb)
+                tb.mode = IM_IN_TABLE_BODY
+                tree_driver::process_token(tb, t)
+                return
+            },
+            _ => {},
+        }
+    }
+    if t.kind == TK_END {
+        match t.name {
+            "tr" => {
+                if !tree_stack::in_scope(tb, "tr", tree_sets::SC_TABLE) {
+                    tb.error("unexpected-end-tag")
+                    return
+                }
+                tree_stack::clear_back_to_row(tb)
+                tree_stack::pop_open(tb)
+                tb.mode = IM_IN_TABLE_BODY
+                return
+            },
+            "table" => {
+                if !tree_stack::in_scope(tb, "tr", tree_sets::SC_TABLE) {
+                    tb.error("unexpected-end-tag")
+                    return
+                }
+                tree_stack::clear_back_to_row(tb)
+                tree_stack::pop_open(tb)
+                tb.mode = IM_IN_TABLE_BODY
+                tree_driver::process_token(tb, t)
+                return
+            },
+            "tbody" | "tfoot" | "thead" => {
+                if !tree_stack::in_scope(tb, t.name, tree_sets::SC_TABLE) || !tree_stack::in_scope(tb, "tr", tree_sets::SC_TABLE) {
+                    tb.error("unexpected-end-tag")
+                    return
+                }
+                tree_stack::clear_back_to_row(tb)
+                tree_stack::pop_open(tb)
+                tb.mode = IM_IN_TABLE_BODY
+                tree_driver::process_token(tb, t)
+                return
+            },
+            "body" | "caption" | "col" | "colgroup" | "html" | "td" | "th" => {
+                tb.error("unexpected-end-tag")
+                return
+            },
+            _ => {},
+        }
+    }
+    in_table(tb, t)
+}
+
+fn close_cell(tb: TreeBuilder) {
+    tree_stack::generate_implied(tb, "")
+    let k = tb.current_key()
+    if k != "td" && k != "th" { tb.error("end-tag-too-early") }
+    loop {
+        if tb.open.len() == 0 { break }
+        let popped = tb.current_key()
+        tree_stack::pop_open(tb)
+        if popped == "td" || popped == "th" { break }
+    }
+    tree_format::clear_to_last_marker(tb)
+    tb.mode = IM_IN_ROW
+}
+
+pub fn in_cell(tb: TreeBuilder, t: TbToken) {
+    if t.kind == TK_END {
+        match t.name {
+            "td" | "th" => {
+                if !tree_stack::in_scope(tb, t.name, tree_sets::SC_TABLE) {
+                    tb.error("unexpected-end-tag")
+                    return
+                }
+                tree_stack::generate_implied(tb, "")
+                if tb.current_key() != t.name { tb.error("end-tag-too-early") }
+                tree_stack::pop_until_key(tb, t.name)
+                tree_format::clear_to_last_marker(tb)
+                tb.mode = IM_IN_ROW
+                return
+            },
+            "body" | "caption" | "col" | "colgroup" | "html" => {
+                tb.error("unexpected-end-tag")
+                return
+            },
+            "table" | "tbody" | "tfoot" | "thead" | "tr" => {
+                if !tree_stack::in_scope(tb, t.name, tree_sets::SC_TABLE) {
+                    tb.error("unexpected-end-tag")
+                    return
+                }
+                close_cell(tb)
+                tree_driver::process_token(tb, t)
+                return
+            },
+            _ => {},
+        }
+    }
+    if t.kind == TK_START {
+        match t.name {
+            "caption" | "col" | "colgroup" | "tbody" | "td" | "tfoot" | "th" | "thead" | "tr" => {
+                if !tree_stack::in_scope(tb, "td", tree_sets::SC_TABLE) && !tree_stack::in_scope(tb, "th", tree_sets::SC_TABLE) {
+                    tb.error("unexpected-start-tag")
+                    return
+                }
+                close_cell(tb)
+                tree_driver::process_token(tb, t)
+                return
+            },
+            _ => {},
+        }
+    }
+    tree_m_body::in_body(tb, t)
+}

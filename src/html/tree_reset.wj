@@ -1,0 +1,51 @@
+// "Reset the insertion mode appropriately" (WHATWG HTML 13.2.4.1).
+use crate::dom::node::*
+use crate::html::tree_state::*
+
+fn template_mode(tb: TreeBuilder) -> int {
+    let n = tb.template_modes.len() as int
+    if n == 0 { IM_IN_BODY } else { tb.template_modes[n - 1] }
+}
+
+pub fn reset_insertion_mode(tb: TreeBuilder) {
+    let mut i = tb.open.len() as int - 1
+    while i >= 0 {
+        tb.scan_steps += 1
+        let last = i == 0
+        let mut key = tb.keys[i]
+        if last && tb.fragment { key = tb.key_of(tb.context) }
+        if key == "select" {
+            tb.mode = IM_IN_SELECT
+            if !last {
+                let mut j = i - 1
+                while j > 0 {
+                    tb.scan_steps += 1
+                    if tb.keys[j] == "template" { break }
+                    if tb.keys[j] == "table" { tb.mode = IM_IN_SELECT_IN_TABLE; break }
+                    j -= 1
+                }
+            }
+            return
+        }
+        if (key == "td" || key == "th") && !last { tb.mode = IM_IN_CELL; return }
+        if key == "tr" { tb.mode = IM_IN_ROW; return }
+        if key == "tbody" || key == "thead" || key == "tfoot" { tb.mode = IM_IN_TABLE_BODY; return }
+        if key == "caption" { tb.mode = IM_IN_CAPTION; return }
+        if key == "colgroup" { tb.mode = IM_IN_COLUMN_GROUP; return }
+        if key == "table" { tb.mode = IM_IN_TABLE; return }
+        if key == "template" { tb.mode = template_mode(tb); return }
+        if key == "head" && !last { tb.mode = IM_IN_HEAD; return }
+        if key == "body" { tb.mode = IM_IN_BODY; return }
+        if key == "frameset" { tb.mode = IM_IN_FRAMESET; return }
+        if key == "html" {
+            tb.mode = if tb.head.is_none() { IM_BEFORE_HEAD } else { IM_AFTER_HEAD }
+            return
+        }
+        if last {
+            tb.mode = IM_IN_BODY
+            return
+        }
+        i -= 1
+    }
+    tb.mode = IM_IN_BODY
+}

@@ -1,0 +1,109 @@
+// Element-name sets of the tree construction stage (WHATWG HTML 13.2.4.2 and 13.2.6). An element on the stack of
+// open elements is identified by its key: the local name for an HTML element, "svg name" for an SVG element and
+// "math name" for a MathML element. So one string comparison answers "an HTML element with this name".
+
+// "Special" elements (13.2.4.2).
+pub fn is_special(key: string) -> bool {
+    match key {
+        "address" | "applet" | "area" | "article" | "aside" | "base" | "basefont" | "bgsound" | "blockquote" => true,
+        "body" | "br" | "button" | "caption" | "center" | "col" | "colgroup" | "dd" | "details" | "dir" => true,
+        "div" | "dl" | "dt" | "embed" | "fieldset" | "figcaption" | "figure" | "footer" | "form" | "frame" => true,
+        "frameset" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "head" | "header" | "hgroup" | "hr" | "html" => true,
+        "iframe" | "img" | "input" | "keygen" | "li" | "link" | "listing" | "main" | "marquee" | "menu" => true,
+        "meta" | "nav" | "noembed" | "noframes" | "noscript" | "object" | "ol" | "p" | "param" | "plaintext" => true,
+        "pre" | "script" | "search" | "section" | "select" | "source" | "style" | "summary" | "table" => true,
+        "tbody" | "td" | "template" | "textarea" | "tfoot" | "th" | "thead" | "title" | "tr" | "track" => true,
+        "ul" | "wbr" | "xmp" | "dialog" => true,
+        "math mi" | "math mo" | "math mn" | "math ms" | "math mtext" | "math annotation-xml" => true,
+        "svg foreignObject" | "svg desc" | "svg title" => true,
+        _ => false,
+    }
+}
+
+// The formatting elements (13.2.4.3).
+pub fn is_formatting(key: string) -> bool {
+    match key {
+        "a" | "b" | "big" | "code" | "em" | "font" | "i" | "nobr" | "s" | "small" | "strike" | "strong" | "tt" | "u" => true,
+        _ => false,
+    }
+}
+
+pub fn is_heading(key: string) -> bool {
+    match key {
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => true,
+        _ => false,
+    }
+}
+
+// Scope kinds for "has an element in ... scope".
+pub const SC_DEFAULT: int = 0
+pub const SC_LIST: int = 1
+pub const SC_BUTTON: int = 2
+pub const SC_TABLE: int = 3
+pub const SC_SELECT: int = 4
+
+fn is_default_boundary(key: string) -> bool {
+    match key {
+        "applet" | "caption" | "html" | "table" | "td" | "th" | "marquee" | "object" | "template" => true,
+        "math mi" | "math mo" | "math mn" | "math ms" | "math mtext" | "math annotation-xml" => true,
+        "svg foreignObject" | "svg desc" | "svg title" => true,
+        _ => false,
+    }
+}
+
+// True when `key` ends a scan of the given scope kind.
+pub fn is_scope_boundary(kind: int, key: string) -> bool {
+    if kind == SC_TABLE {
+        return key == "html" || key == "table" || key == "template"
+    }
+    if kind == SC_SELECT {
+        return !(key == "optgroup" || key == "option")
+    }
+    if is_default_boundary(key) { return true }
+    if kind == SC_LIST { return key == "ol" || key == "ul" }
+    if kind == SC_BUTTON { return key == "button" }
+    false
+}
+
+// "Generate implied end tags" set.
+pub fn is_implied_end(key: string) -> bool {
+    match key {
+        "dd" | "dt" | "li" | "optgroup" | "option" | "p" | "rb" | "rp" | "rt" | "rtc" => true,
+        _ => false,
+    }
+}
+
+// The additional elements of "generate all implied end tags thoroughly".
+pub fn is_implied_end_thorough(key: string) -> bool {
+    if is_implied_end(key) { return true }
+    match key {
+        "caption" | "colgroup" | "tbody" | "td" | "tfoot" | "th" | "thead" | "tr" => true,
+        _ => false,
+    }
+}
+
+// Elements that may be open when the body ends without that being an error.
+pub fn is_end_ok(key: string) -> bool {
+    match key {
+        "dd" | "dt" | "li" | "optgroup" | "option" | "p" | "rb" | "rp" | "rt" | "rtc" => true,
+        "tbody" | "td" | "tfoot" | "th" | "thead" | "tr" | "body" | "html" => true,
+        _ => false,
+    }
+}
+
+pub fn is_table_section(key: string) -> bool {
+    key == "tbody" || key == "tfoot" || key == "thead"
+}
+
+// Start tags that "in body" treats as breaking out of foreign content (13.2.6.5), except the font test.
+pub fn is_foreign_breakout(name: string) -> bool {
+    match name {
+        "b" | "big" | "blockquote" | "body" | "br" | "center" | "code" | "dd" | "div" | "dl" | "dt" | "em" => true,
+        "embed" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "head" | "hr" | "i" | "img" | "li" | "listing" => true,
+        "menu" | "meta" | "nobr" | "ol" | "p" | "pre" | "ruby" | "s" | "small" | "span" | "strong" | "strike" => true,
+        "sub" | "sup" | "table" | "tt" | "u" | "ul" | "var" => true,
+        _ => false,
+    }
+}
+
+pub fn ascii_lower(s: string) -> string { s.to_ascii_lowercase() }

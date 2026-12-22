@@ -1,0 +1,211 @@
+// WHATWG tree construction conformance: the WPT .dat files at the pinned checkout, one @test per file. Run
+// tools/fetch-conformance.sh first. Each floor is the number of tests the file must pass (a ratchet: raise,
+// never lower). The four scripted_* files hold tests that run page scripts; the parser alone cannot pass them,
+// so their floors are 0 and they are listed to keep the count honest.
+use crate::html::tree_conformance
+
+fn check(file: string, cases: int, floor: int) {
+    let r = tree_conformance::run_file(file, 0)
+    assert_eq(r.cases, cases)
+    assert(r.passed >= floor, "${file}: ${r.passed}/${r.cases}\n${r.failures.join("\n====\n")}")
+}
+
+@test
+fn tree_adoption01() { check("adoption01.dat", 18, 18) }
+
+@test
+fn tree_adoption02() { check("adoption02.dat", 4, 4) }
+
+@test
+fn tree_blocks() { check("blocks.dat", 48, 48) }
+
+@test
+fn tree_comments01() { check("comments01.dat", 16, 16) }
+
+@test
+fn tree_doctype01() { check("doctype01.dat", 37, 37) }
+
+@test
+fn tree_domjs_unsafe() { check("domjs-unsafe.dat", 49, 49) }
+
+@test
+fn tree_entities01() { check("entities01.dat", 75, 75) }
+
+@test
+fn tree_entities02() { check("entities02.dat", 26, 26) }
+
+@test
+fn tree_foreign_fragment() { check("foreign-fragment.dat", 66, 66) }
+
+@test
+fn tree_html5test_com() { check("html5test-com.dat", 30, 30) }
+
+@test
+fn tree_inbody01() { check("inbody01.dat", 4, 4) }
+
+@test
+fn tree_isindex() { check("isindex.dat", 4, 4) }
+
+@test
+fn tree_main_element() { check("main-element.dat", 3, 3) }
+
+@test
+fn tree_math() { check("math.dat", 8, 8) }
+
+@test
+fn tree_menuitem_element() { check("menuitem-element.dat", 20, 20) }
+
+@test
+fn tree_namespace_sensitivity() { check("namespace-sensitivity.dat", 1, 1) }
+
+@test
+fn tree_noscript01() { check("noscript01.dat", 18, 18) }
+
+@test
+fn tree_pending_spec_changes_plain_text_unsafe() { check("pending-spec-changes-plain-text-unsafe.dat", 1, 1) }
+
+@test
+fn tree_pending_spec_changes() { check("pending-spec-changes.dat", 3, 3) }
+
+@test
+fn tree_plain_text_unsafe() { check("plain-text-unsafe.dat", 53, 53) }
+
+@test
+fn tree_processing_instructions() { check("processing-instructions.dat", 124, 124) }
+
+@test
+fn tree_quirks01() { check("quirks01.dat", 4, 4) }
+
+@test
+fn tree_ruby() { check("ruby.dat", 21, 21) }
+
+@test
+fn tree_scriptdata01() { check("scriptdata01.dat", 26, 26) }
+
+@test
+fn tree_scripted_adoption01() { check("scripted_adoption01.dat", 1, 0) }
+
+@test
+fn tree_scripted_ark() { check("scripted_ark.dat", 1, 0) }
+
+@test
+fn tree_scripted_foster01() { check("scripted_foster01.dat", 2, 0) }
+
+@test
+fn tree_scripted_webkit01() { check("scripted_webkit01.dat", 2, 0) }
+
+@test
+fn tree_search_element() { check("search-element.dat", 8, 8) }
+
+@test
+fn tree_svg() { check("svg.dat", 8, 8) }
+
+@test
+fn tree_tables01() { check("tables01.dat", 19, 19) }
+
+@test
+fn tree_template() { check("template.dat", 127, 127) }
+
+@test
+fn tree_tests_innerhtml_1() { check("tests_innerHTML_1.dat", 81, 81) }
+
+@test
+fn tree_tests1() { check("tests1.dat", 112, 112) }
+
+@test
+fn tree_tests10() { check("tests10.dat", 54, 54) }
+
+@test
+fn tree_tests11() { check("tests11.dat", 13, 13) }
+
+@test
+fn tree_tests12() { check("tests12.dat", 2, 2) }
+
+@test
+fn tree_tests14() { check("tests14.dat", 7, 7) }
+
+@test
+fn tree_tests15() { check("tests15.dat", 14, 14) }
+
+@test
+fn tree_tests16() { check("tests16.dat", 197, 197) }
+
+@test
+fn tree_tests17() { check("tests17.dat", 13, 13) }
+
+@test
+fn tree_tests18() { check("tests18.dat", 36, 36) }
+
+@test
+fn tree_tests19() { check("tests19.dat", 107, 107) }
+
+@test
+fn tree_tests2() { check("tests2.dat", 63, 63) }
+
+@test
+fn tree_tests20() { check("tests20.dat", 64, 64) }
+
+@test
+fn tree_tests21() { check("tests21.dat", 23, 23) }
+
+@test
+fn tree_tests22() { check("tests22.dat", 5, 5) }
+
+@test
+fn tree_tests23() { check("tests23.dat", 5, 5) }
+
+@test
+fn tree_tests24() { check("tests24.dat", 8, 8) }
+
+@test
+fn tree_tests25() { check("tests25.dat", 26, 26) }
+
+@test
+fn tree_tests26() { check("tests26.dat", 20, 20) }
+
+@test
+fn tree_tests3() { check("tests3.dat", 24, 24) }
+
+@test
+fn tree_tests4() { check("tests4.dat", 9, 9) }
+
+@test
+fn tree_tests5() { check("tests5.dat", 17, 17) }
+
+@test
+fn tree_tests6() { check("tests6.dat", 52, 52) }
+
+@test
+fn tree_tests7() { check("tests7.dat", 34, 34) }
+
+@test
+fn tree_tests8() { check("tests8.dat", 10, 10) }
+
+@test
+fn tree_tests9() { check("tests9.dat", 27, 27) }
+
+@test
+fn tree_tricky01() { check("tricky01.dat", 9, 9) }
+
+@test
+fn tree_void_in_phrasing() { check("void-in-phrasing.dat", 13, 13) }
+
+@test
+fn tree_webkit01() { check("webkit01.dat", 52, 52) }
+
+@test
+fn tree_webkit02() { check("webkit02.dat", 49, 49) }
+
+// The M0 gate: at least 95% of all tests pass, and the total never drops below the reached count.
+@test
+fn tree_overall_pass_rate() {
+    let mut cases = 0
+    let mut passed = 0
+    for f in tree_conformance::all_files() {
+        let r = tree_conformance::run_file(f, 0)
+        cases += r.cases
+        passed += r.passed
+    }
+    assert(passed * 100 >= cases * 95, "${passed}/${cases}")
+    assert(passed >= 1967, "${passed}/${cases}")
+}

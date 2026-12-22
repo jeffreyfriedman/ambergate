@@ -1,0 +1,66 @@
+// Customizable select: after parsing, each selectedcontent element inside a select mirrors the children of the
+// select's selected option (the last option with a selected attribute, else the first option). The clone is a
+// deep copy; walks are iterative so a deeply nested tree costs no recursion.
+use crate::dom::clone
+use crate::dom::document::Document
+use crate::dom::html_ops
+use crate::dom::insert
+use crate::dom::node::*
+
+// Descendants of `root` in tree order, not including `root`.
+fn descendants(dom: Document, root: NodeId) -> Vec<NodeId> {
+    let mut out: Vec<NodeId> = []
+    let mut stack: Vec<NodeId> = []
+    let kids = dom.children(root)
+    let mut k = kids.len() as int - 1
+    while k >= 0 {
+        stack.push(kids[k])
+        k -= 1
+    }
+    while stack.len() > 0 {
+        let n = stack.pop() ?? NodeId::none()
+        out.push(n)
+        let ch = dom.children(n)
+        let mut j = ch.len() as int - 1
+        while j >= 0 {
+            stack.push(ch[j])
+            j -= 1
+        }
+    }
+    out
+}
+
+fn has_selected(dom: Document, option: NodeId) -> bool {
+    for a in dom.attributes(option) {
+        if a.local == "selected" { return true }
+    }
+    false
+}
+
+fn update_one(dom: Document, select: NodeId) {
+    let all = descendants(dom, select)
+    let mut target = NodeId::none()
+    let mut chosen = NodeId::none()
+    for n in all {
+        if target.is_none() && dom.is_html_element(n, "selectedcontent") { target = n }
+        if dom.is_html_element(n, "option") {
+            if chosen.is_none() { chosen = n }
+            if has_selected(dom, n) { chosen = n }
+        }
+    }
+    if target.is_none() || chosen.is_none() { return }
+    for c in dom.children(target) { html_ops::detach(dom, c) }
+    for c in dom.children(chosen) {
+        match clone::clone_node(dom, c, true) {
+            Ok(copy) => { let _ = insert::append_child(dom, target, copy) },
+            Err(_) => {},
+        }
+    }
+}
+
+// Runs the update for every select under `root`.
+pub fn update_selected_content(dom: Document, root: NodeId) {
+    for n in descendants(dom, root) {
+        if dom.is_html_element(n, "select") { update_one(dom, n) }
+    }
+}

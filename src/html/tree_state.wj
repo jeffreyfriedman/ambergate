@@ -1,0 +1,121 @@
+// The tree builder object (WHATWG HTML 13.2.4 and 13.2.6): the tokenizer it drives, the DOM arena it builds, the
+// stack of open elements, the list of active formatting elements and every flag the spec names. No global state:
+// one `TreeBuilder` owns everything, so any number can run side by side.
+use std::collections::HashSet
+use crate::dom::document::Document
+use crate::dom::node::*
+use crate::html::core::Tokenizer
+use crate::html::tree_sets
+
+// Insertion modes (13.2.4.1).
+pub const IM_INITIAL: int = 0
+pub const IM_BEFORE_HTML: int = 1
+pub const IM_BEFORE_HEAD: int = 2
+pub const IM_IN_HEAD: int = 3
+pub const IM_IN_HEAD_NOSCRIPT: int = 4
+pub const IM_AFTER_HEAD: int = 5
+pub const IM_IN_BODY: int = 6
+pub const IM_TEXT: int = 7
+pub const IM_IN_TABLE: int = 8
+pub const IM_IN_TABLE_TEXT: int = 9
+pub const IM_IN_CAPTION: int = 10
+pub const IM_IN_COLUMN_GROUP: int = 11
+pub const IM_IN_TABLE_BODY: int = 12
+pub const IM_IN_ROW: int = 13
+pub const IM_IN_CELL: int = 14
+pub const IM_IN_SELECT: int = 15
+pub const IM_IN_SELECT_IN_TABLE: int = 16
+pub const IM_IN_TEMPLATE: int = 17
+pub const IM_AFTER_BODY: int = 18
+pub const IM_IN_FRAMESET: int = 19
+pub const IM_AFTER_FRAMESET: int = 20
+pub const IM_AFTER_AFTER_BODY: int = 21
+pub const IM_AFTER_AFTER_FRAMESET: int = 22
+
+pub struct TreeBuilder {
+    pub dom: Document,
+    // The Document node the tree is built under.
+    pub doc: NodeId,
+    pub tok: Tokenizer,
+    // Stack of open elements, bottom (the html element) first, with each entry's key (see tree_sets) alongside.
+    pub open: Vec<NodeId>,
+    pub keys: Vec<string>,
+    // Arena slots of the elements on the stack, so "is this node on the stack" is O(1).
+    pub on_stack: HashSet<int>,
+    // Counts of "p" and "template" elements on the stack, so the common negative scope checks are O(1).
+    pub p_count: int,
+    pub template_count: int,
+    // List of active formatting elements; a none id is a marker.
+    pub fmt: Vec<NodeId>,
+    pub mode: int,
+    pub orig_mode: int,
+    pub template_modes: Vec<int>,
+    pub head: NodeId,
+    pub form: NodeId,
+    pub frameset_ok: bool,
+    pub scripting: bool,
+    pub foster: bool,
+    // The fragment case: the context element (none for a document parse).
+    pub fragment: bool,
+    pub context: NodeId,
+    // Pending character tokens of the "in table text" mode.
+    pub table_text: string,
+    pub table_text_non_ws: bool,
+    // Set by a handler that acknowledges a start tag's self-closing flag.
+    pub ack: bool,
+    // Set when the next LF character token must be dropped (after pre, listing, textarea).
+    pub skip_lf: bool,
+    // True once "stop parsing" ran.
+    pub stopped: bool,
+    pub errors: Vec<string>,
+    // Work counters used by the linear-time tests: stack elements examined by scope and loop scans.
+    pub scan_steps: int,
+    pub tokens: int,
+}
+
+impl TreeBuilder {
+    pub fn new(dom: Document, doc: NodeId, tok: Tokenizer, scripting: bool) -> TreeBuilder {
+        TreeBuilder {
+            dom: dom, doc: doc, tok: tok, open: [], keys: [], on_stack: HashSet::new(), p_count: 0,
+            template_count: 0, fmt: [], mode: IM_INITIAL, orig_mode: IM_INITIAL, template_modes: [],
+            head: NodeId::none(), form: NodeId::none(), frameset_ok: true, scripting: scripting, foster: false,
+            fragment: false, context: NodeId::none(), table_text: "", table_text_non_ws: false, ack: false,
+            skip_lf: false, stopped: false, errors: [], scan_steps: 0, tokens: 0,
+        }
+    }
+
+    pub fn error(self, code: string) { self.errors.push(code) }
+
+    // The key of any element (see tree_sets).
+    pub fn key_of(self, el: NodeId) -> string {
+        let ns = self.dom.namespace(el)
+        if ns == HTML_NS { self.dom.local_name(el) }
+        else if ns == SVG_NS { "svg ${self.dom.local_name(el)}" }
+        else if ns == MATHML_NS { "math ${self.dom.local_name(el)}" }
+        else { "?${self.dom.local_name(el)}" }
+    }
+
+    // The current node: the bottom-most (latest) entry of the stack; none when empty.
+    pub fn current(self) -> NodeId {
+        let n = self.open.len() as int
+        if n == 0 { NodeId::none() } else { self.open[n - 1] }
+    }
+
+    pub fn current_key(self) -> string {
+        let n = self.keys.len() as int
+        if n == 0 { "" } else { self.keys[n - 1] }
+    }
+
+    // The adjusted current node: the context element when the stack holds only the root in the fragment case.
+    pub fn adjusted_current(self) -> NodeId {
+        if self.fragment && self.open.len() == 1 { self.context } else { self.current() }
+    }
+
+    // A template element is open, or the fragment context is a template (its contents are being parsed).
+    pub fn has_template(self) -> bool {
+        if self.template_count > 0 { return true }
+        self.fragment && self.context.is_some() && self.key_of(self.context) == "template"
+    }
+
+    pub fn is_quirks(self) -> bool { self.dom.doc_mode(self.doc) == "quirks" }
+}

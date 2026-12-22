@@ -1,0 +1,225 @@
+// Insertion modes before the body (WHATWG HTML 13.2.6.4.1 to 13.2.6.4.7): initial, before html, before head,
+// in head, in head noscript and after head.
+use crate::dom::html_ops
+use crate::dom::node::*
+use crate::html::state::State
+use crate::html::tree_driver
+use crate::html::tree_format
+use crate::html::tree_insert
+use crate::html::tree_m_body
+use crate::html::tree_quirks
+use crate::html::tree_reset
+use crate::html::tree_stack
+use crate::html::tree_state::*
+use crate::html::tree_token::*
+
+fn is_ws(t: TbToken) -> bool { t.kind == TK_CHAR && char_class(t.data) == 0 }
+
+pub fn initial(tb: TreeBuilder, t: TbToken) {
+    if is_ws(t) { return }
+    if t.kind == TK_COMMENT || t.kind == TK_PI {
+        tree_insert::insert_comment_or_pi_in(tb, tb.doc, t)
+        return
+    }
+    if t.kind == TK_DOCTYPE {
+        if t.name != "html" || t.has_public || t.has_system { tb.error("unexpected-doctype") }
+        html_ops::append_doctype(tb.dom, tb.doc, t.name, t.public_id, t.system_id)
+        let mode = tree_quirks::doctype_mode(t.name, t.has_name, t.public_id, t.has_public, t.system_id, t.has_system, t.force_quirks)
+        html_ops::set_mode(tb.dom, tb.doc, mode)
+        tb.mode = IM_BEFORE_HTML
+        return
+    }
+    tb.error("missing-doctype")
+    html_ops::set_mode(tb.dom, tb.doc, "quirks")
+    tb.mode = IM_BEFORE_HTML
+    tree_driver::process_token(tb, t)
+}
+
+fn create_html_root(tb: TreeBuilder, attrs: Vec<Attr>) {
+    let loc = InsertLocation { parent: tb.doc, before: NodeId::none() }
+    let el = html_ops::insert_element(tb.dom, loc, HTML_NS, "html", attrs)
+    tree_stack::push_open(tb, el)
+}
+
+pub fn before_html(tb: TreeBuilder, t: TbToken) {
+    if t.kind == TK_DOCTYPE { tb.error("unexpected-doctype"); return }
+    if t.kind == TK_COMMENT || t.kind == TK_PI {
+        tree_insert::insert_comment_or_pi_in(tb, tb.doc, t)
+        return
+    }
+    if is_ws(t) { return }
+    if t.kind == TK_START && t.name == "html" {
+        create_html_root(tb, tree_insert::dom_attrs(t.attrs))
+        tb.mode = IM_BEFORE_HEAD
+        return
+    }
+    if t.kind == TK_END && !(t.name == "head" || t.name == "body" || t.name == "html" || t.name == "br") {
+        tb.error("unexpected-end-tag")
+        return
+    }
+    create_html_root(tb, [])
+    tb.mode = IM_BEFORE_HEAD
+    tree_driver::process_token(tb, t)
+}
+
+pub fn before_head(tb: TreeBuilder, t: TbToken) {
+    if is_ws(t) { return }
+    if t.kind == TK_COMMENT || t.kind == TK_PI { tree_insert::insert_comment_or_pi(tb, t); return }
+    if t.kind == TK_DOCTYPE { tb.error("unexpected-doctype"); return }
+    if t.is_start("html") { tree_m_body::in_body(tb, t); return }
+    if t.is_start("head") {
+        tb.head = tree_insert::insert_html_element(tb, t)
+        tb.mode = IM_IN_HEAD
+        return
+    }
+    if t.kind == TK_END && !(t.name == "head" || t.name == "body" || t.name == "html" || t.name == "br") {
+        tb.error("unexpected-end-tag")
+        return
+    }
+    tb.head = tree_insert::insert_html_element(tb, TbToken::start("head"))
+    tb.mode = IM_IN_HEAD
+    tree_driver::process_token(tb, t)
+}
+
+fn void_element(tb: TreeBuilder, t: TbToken) {
+    tree_insert::insert_html_element(tb, t)
+    tree_stack::pop_open(tb)
+    tb.ack = true
+}
+
+pub fn in_head(tb: TreeBuilder, t: TbToken) {
+    if t.kind == TK_CHAR && char_class(t.data) == 0 { tree_insert::insert_text(tb, t.data); return }
+    if t.kind == TK_COMMENT || t.kind == TK_PI { tree_insert::insert_comment_or_pi(tb, t); return }
+    if t.kind == TK_DOCTYPE { tb.error("unexpected-doctype"); return }
+    if t.kind == TK_START {
+        match t.name {
+            "html" => { tree_m_body::in_body(tb, t); return },
+            "base" | "basefont" | "bgsound" | "link" | "meta" => { void_element(tb, t); return },
+            "title" => { tree_insert::start_text_element(tb, t, State::Rcdata); return },
+            "noscript" => {
+                if tb.scripting {
+                    tree_insert::start_text_element(tb, t, State::Rawtext)
+                } else {
+                    tree_insert::insert_html_element(tb, t)
+                    tb.mode = IM_IN_HEAD_NOSCRIPT
+                }
+                return
+            },
+            "noframes" | "style" => { tree_insert::start_text_element(tb, t, State::Rawtext); return },
+            "script" => { tree_insert::start_text_element(tb, t, State::ScriptData); return },
+            "template" => {
+                tree_insert::insert_html_element(tb, t)
+                tree_format::push_marker(tb)
+                tb.frameset_ok = false
+                tb.mode = IM_IN_TEMPLATE
+                tb.template_modes.push(IM_IN_TEMPLATE)
+                return
+            },
+            "head" => { tb.error("unexpected-start-tag"); return },
+            _ => {},
+        }
+    }
+    if t.kind == TK_END {
+        if t.name == "head" {
+            tree_stack::pop_open(tb)
+            tb.mode = IM_AFTER_HEAD
+            return
+        }
+        if t.name == "template" {
+            end_template(tb)
+            return
+        }
+        if !(t.name == "body" || t.name == "html" || t.name == "br") {
+            tb.error("unexpected-end-tag")
+            return
+        }
+    }
+    tree_stack::pop_open(tb)
+    tb.mode = IM_AFTER_HEAD
+    tree_driver::process_token(tb, t)
+}
+
+// The "end tag template" steps shared by the head and template modes.
+pub fn end_template(tb: TreeBuilder) {
+    if tb.template_count == 0 {
+        tb.error("unexpected-end-tag")
+        return
+    }
+    tree_stack::generate_implied_thorough(tb)
+    if tb.current_key() != "template" { tb.error("end-tag-too-early") }
+    tree_stack::pop_until_key(tb, "template")
+    tree_format::clear_to_last_marker(tb)
+    tb.template_modes.pop()
+    tree_reset::reset_insertion_mode(tb)
+}
+
+pub fn in_head_noscript(tb: TreeBuilder, t: TbToken) {
+    if t.kind == TK_DOCTYPE { tb.error("unexpected-doctype"); return }
+    if t.is_start("html") { tree_m_body::in_body(tb, t); return }
+    if t.is_end("noscript") {
+        tree_stack::pop_open(tb)
+        tb.mode = IM_IN_HEAD
+        return
+    }
+    if is_ws(t) || t.kind == TK_COMMENT || t.kind == TK_PI {
+        in_head(tb, t)
+        return
+    }
+    if t.kind == TK_START {
+        match t.name {
+            "basefont" | "bgsound" | "link" | "meta" | "noframes" | "style" => { in_head(tb, t); return },
+            "head" | "noscript" => { tb.error("unexpected-start-tag"); return },
+            _ => {},
+        }
+    }
+    if t.kind == TK_END && t.name != "br" {
+        tb.error("unexpected-end-tag")
+        return
+    }
+    tb.error("unexpected-token-in-noscript")
+    tree_stack::pop_open(tb)
+    tb.mode = IM_IN_HEAD
+    tree_driver::process_token(tb, t)
+}
+
+pub fn after_head(tb: TreeBuilder, t: TbToken) {
+    if is_ws(t) { tree_insert::insert_text(tb, t.data); return }
+    if t.kind == TK_COMMENT || t.kind == TK_PI { tree_insert::insert_comment_or_pi(tb, t); return }
+    if t.kind == TK_DOCTYPE { tb.error("unexpected-doctype"); return }
+    if t.kind == TK_START {
+        match t.name {
+            "html" => { tree_m_body::in_body(tb, t); return },
+            "body" => {
+                tree_insert::insert_html_element(tb, t)
+                tb.frameset_ok = false
+                tb.mode = IM_IN_BODY
+                return
+            },
+            "frameset" => {
+                tree_insert::insert_html_element(tb, t)
+                tb.mode = IM_IN_FRAMESET
+                return
+            },
+            "base" | "basefont" | "bgsound" | "link" | "meta" | "noframes" | "script" | "style" | "template" | "title" => {
+                tb.error("unexpected-start-tag")
+                tree_stack::push_open(tb, tb.head)
+                in_head(tb, t)
+                tree_stack::remove_open_node(tb, tb.head)
+                return
+            },
+            "head" => { tb.error("unexpected-start-tag"); return },
+            _ => {},
+        }
+    }
+    if t.kind == TK_END {
+        if t.name == "template" { in_head(tb, t); return }
+        if !(t.name == "body" || t.name == "html" || t.name == "br") {
+            tb.error("unexpected-end-tag")
+            return
+        }
+    }
+    tree_insert::insert_html_element(tb, TbToken::start("body"))
+    tb.frameset_ok = true
+    tb.mode = IM_IN_BODY
+    tree_driver::process_token(tb, t)
+}

@@ -1,0 +1,85 @@
+// The tree construction dispatcher (WHATWG HTML 13.2.6): routes each token to the insertion mode or to the foreign
+// content rules, drives the tokenizer, and applies the tokenizer feedback (CDATA permission, character runs and the
+// LF dropped after pre, listing and textarea).
+use crate::dom::node::*
+use crate::html::tree_foreign
+use crate::html::tree_m_body
+use crate::html::tree_m_early
+use crate::html::tree_m_misc
+use crate::html::tree_m_select
+use crate::html::tree_m_table
+use crate::html::tree_state::*
+use crate::html::tree_token::*
+
+// Processes a token by the rules of the current insertion mode.
+fn dispatch(tb: TreeBuilder, t: TbToken) {
+    match tb.mode {
+        0 => tree_m_early::initial(tb, t),
+        1 => tree_m_early::before_html(tb, t),
+        2 => tree_m_early::before_head(tb, t),
+        3 => tree_m_early::in_head(tb, t),
+        4 => tree_m_early::in_head_noscript(tb, t),
+        5 => tree_m_early::after_head(tb, t),
+        6 => tree_m_body::in_body(tb, t),
+        7 => tree_m_misc::text(tb, t),
+        8 => tree_m_table::in_table(tb, t),
+        9 => tree_m_table::in_table_text(tb, t),
+        10 => tree_m_table::in_caption(tb, t),
+        11 => tree_m_table::in_column_group(tb, t),
+        12 => tree_m_table::in_table_body(tb, t),
+        13 => tree_m_table::in_row(tb, t),
+        14 => tree_m_table::in_cell(tb, t),
+        15 => tree_m_select::in_select(tb, t),
+        16 => tree_m_select::in_select_in_table(tb, t),
+        17 => tree_m_misc::in_template(tb, t),
+        18 => tree_m_misc::after_body(tb, t),
+        19 => tree_m_misc::in_frameset(tb, t),
+        20 => tree_m_misc::after_frameset(tb, t),
+        21 => tree_m_misc::after_after_body(tb, t),
+        _ => tree_m_misc::after_after_frameset(tb, t),
+    }
+}
+
+// The tree construction dispatcher for one token (also used to reprocess a token).
+pub fn process_token(tb: TreeBuilder, t: TbToken) {
+    if tree_foreign::use_html_rules(tb, t) {
+        dispatch(tb, t)
+    } else if tree_foreign::process(tb, t) {
+        dispatch(tb, t)
+    }
+}
+
+fn feed_chars(tb: TreeBuilder, run: string) {
+    for seg in split_chars(run) {
+        let mut text = seg
+        if tb.skip_lf {
+            tb.skip_lf = false
+            if text.starts_with("\n") {
+                text = text[1..text.len()]
+                if text.len() == 0 { continue }
+            }
+        }
+        process_token(tb, TbToken::chars(text))
+    }
+}
+
+// Runs the tokenizer to the end of the input, building the tree.
+pub fn run(tb: TreeBuilder) {
+    loop {
+        let tok = tb.tok.next_token()
+        tb.tokens += 1
+        let t = convert(tok)
+        let is_eof = t.kind == TK_EOF
+        if t.kind == TK_CHAR {
+            feed_chars(tb, t.data)
+        } else {
+            tb.skip_lf = false
+            tb.ack = false
+            process_token(tb, t)
+        }
+        if is_eof || tb.stopped { break }
+        let adj = tb.adjusted_current()
+        tb.tok.set_allow_cdata(adj.is_some() && tb.dom.namespace(adj) != HTML_NS)
+    }
+    tb.stopped = true
+}

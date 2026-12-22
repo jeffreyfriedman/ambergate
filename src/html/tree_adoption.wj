@@ -1,0 +1,115 @@
+// The adoption agency algorithm (WHATWG HTML 13.2.6.4, "in body" end tags for formatting elements). Stack and list
+// positions are tracked as indexes: everything the inner loop changes lies above the entries still to be visited,
+// so those indexes stay valid and no step rescans the stack.
+use crate::dom::html_ops
+use crate::dom::node::*
+use crate::html::tree_format
+use crate::html::tree_insert
+use crate::html::tree_sets
+use crate::html::tree_stack
+use crate::html::tree_state::TreeBuilder
+
+pub const OUTER_LOOP_LIMIT: int = 8
+pub const INNER_LOOP_LIMIT: int = 3
+
+// The last formatting list entry after the last marker whose name is `subject`; none when absent.
+fn find_formatting(tb: TreeBuilder, subject: string) -> NodeId {
+    let mut i = tb.fmt.len() as int - 1
+    while i >= 0 {
+        tb.scan_steps += 1
+        let e = tb.fmt[i]
+        if e.is_none() { return NodeId::none() }
+        if tb.dom.local_name(e) == subject { return e }
+        i -= 1
+    }
+    NodeId::none()
+}
+
+fn clone_element(tb: TreeBuilder, el: NodeId) -> NodeId {
+    html_ops::create_element_with_attrs(tb.dom, tb.doc, tb.dom.namespace(el), tb.dom.local_name(el), tb.dom.attributes(el))
+}
+
+// Runs the algorithm for an end tag named `subject`. Returns true when the caller must instead run the
+// "any other end tag" steps.
+pub fn run(tb: TreeBuilder, subject: string) -> bool {
+    let cur = tb.current()
+    if tb.current_key() == subject && tree_format::index_in_fmt(tb, cur) < 0 {
+        tree_stack::pop_open(tb)
+        return false
+    }
+    let mut outer = 0
+    while outer < OUTER_LOOP_LIMIT {
+        outer += 1
+        let fe = find_formatting(tb, subject)
+        if fe.is_none() { return true }
+        let mut fi = tree_stack::index_of_open(tb, fe)
+        if fi < 0 {
+            tb.error("adoption-formatting-not-open")
+            tree_format::remove_from_fmt(tb, fe)
+            return false
+        }
+        if !tree_stack::node_in_scope(tb, fe, tree_sets::SC_DEFAULT) {
+            tb.error("adoption-formatting-not-in-scope")
+            return false
+        }
+        if !tb.current().same(fe) { tb.error("adoption-formatting-not-current") }
+        // The furthest block: the topmost special element below the formatting element.
+        let mut fb = -1
+        let mut j = fi + 1
+        while j < tb.open.len() as int {
+            tb.scan_steps += 1
+            if tree_sets::is_special(tb.keys[j]) {
+                fb = j
+                break
+            }
+            j += 1
+        }
+        if fb < 0 {
+            tree_stack::pop_until_node(tb, fe)
+            tree_format::remove_from_fmt(tb, fe)
+            return false
+        }
+        let furthest = tb.open[fb]
+        let common = tb.open[fi - 1]
+        let mut bookmark = tree_format::index_in_fmt(tb, fe)
+        let mut node_idx = fb
+        let mut last = furthest
+        let mut inner = 0
+        loop {
+            inner += 1
+            node_idx -= 1
+            let node = tb.open[node_idx]
+            if node.same(fe) { break }
+            let mut li = tree_format::index_in_fmt(tb, node)
+            if inner > INNER_LOOP_LIMIT && li >= 0 {
+                tb.fmt.remove(li)
+                if li < bookmark { bookmark -= 1 }
+                li = -1
+            }
+            if li < 0 {
+                tree_stack::remove_open_at(tb, node_idx)
+                fb -= 1
+                continue
+            }
+            let fresh = clone_element(tb, node)
+            tb.fmt[li] = fresh
+            tree_stack::replace_open_at(tb, node_idx, fresh)
+            if last.same(furthest) { bookmark = li + 1 }
+            html_ops::insert_at(tb.dom, InsertLocation { parent: fresh, before: NodeId::none() }, last)
+            last = fresh
+        }
+        let loc = tree_insert::place_for(tb, common)
+        html_ops::insert_at(tb.dom, loc, last)
+        let repl = clone_element(tb, fe)
+        html_ops::move_children(tb.dom, furthest, repl)
+        html_ops::insert_at(tb.dom, InsertLocation { parent: furthest, before: NodeId::none() }, repl)
+        let old_li = tree_format::index_in_fmt(tb, fe)
+        tb.fmt.remove(old_li)
+        if old_li < bookmark { bookmark -= 1 }
+        tb.fmt.insert(bookmark, repl)
+        tree_stack::remove_open_at(tb, fi)
+        fb -= 1
+        tree_stack::insert_open_at(tb, fb + 1, repl)
+    }
+    false
+}
