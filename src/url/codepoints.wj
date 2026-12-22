@@ -1,0 +1,181 @@
+// Code point helpers. The URL algorithms work on `Vec<int>` code points; -1 stands for the
+// spec's EOF code point.
+
+pub fn to_cps(s: string) -> Vec<int> {
+    let mut out: Vec<int> = []
+    for c in s.chars() {
+        out.push(c as int)
+    }
+    out
+}
+
+pub fn cp_to_char(cp: int) -> char {
+    if cp < 0 || cp > 1114111 || (cp >= 55296 && cp <= 57343) {
+        return (65533 as u32) as char
+    }
+    (cp as u32) as char
+}
+
+pub fn from_cps(cps: Vec<int>) -> string {
+    let mut out = ""
+    for cp in cps {
+        out += "${cp_to_char(cp)}"
+    }
+    out
+}
+
+pub fn cp_str(cp: int) -> string {
+    "${cp_to_char(cp)}"
+}
+
+pub fn is_alpha(c: int) -> bool {
+    (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+}
+
+pub fn is_digit(c: int) -> bool {
+    c >= 48 && c <= 57
+}
+
+pub fn is_alnum(c: int) -> bool {
+    is_alpha(c) || is_digit(c)
+}
+
+pub fn is_hex(c: int) -> bool {
+    is_digit(c) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
+}
+
+pub fn hex_value(c: int) -> int {
+    if c >= 48 && c <= 57 {
+        return c - 48
+    }
+    if c >= 65 && c <= 70 {
+        return c - 55
+    }
+    if c >= 97 && c <= 102 {
+        return c - 87
+    }
+    -1
+}
+
+pub fn ascii_lower(c: int) -> int {
+    if c >= 65 && c <= 90 {
+        return c + 32
+    }
+    c
+}
+
+pub fn lower_cps(cps: Vec<int>) -> Vec<int> {
+    let mut out: Vec<int> = []
+    for c in cps {
+        out.push(ascii_lower(c))
+    }
+    out
+}
+
+pub fn hex_digit_upper(n: int) -> string {
+    if n < 10 {
+        return cp_str(48 + n)
+    }
+    cp_str(55 + n)
+}
+
+/// "%XX" with uppercase hex for one byte.
+pub fn pct_byte(b: int) -> string {
+    "%${hex_digit_upper(b / 16)}${hex_digit_upper(b % 16)}"
+}
+
+/// UTF-8 encode one code point. Surrogates and out-of-range values become U+FFFD.
+pub fn utf8_encode(cp0: int) -> Vec<int> {
+    let mut cp = cp0
+    if cp < 0 || cp > 1114111 || (cp >= 55296 && cp <= 57343) {
+        cp = 65533
+    }
+    let mut out: Vec<int> = []
+    if cp < 128 {
+        out.push(cp)
+    } else if cp < 2048 {
+        out.push(192 + cp / 64)
+        out.push(128 + cp % 64)
+    } else if cp < 65536 {
+        out.push(224 + cp / 4096)
+        out.push(128 + (cp / 64) % 64)
+        out.push(128 + cp % 64)
+    } else {
+        out.push(240 + cp / 262144)
+        out.push(128 + (cp / 4096) % 64)
+        out.push(128 + (cp / 64) % 64)
+        out.push(128 + cp % 64)
+    }
+    out
+}
+
+/// UTF-8 decode (no BOM stripping); invalid bytes become U+FFFD
+/// following the WHATWG Encoding "maximal subpart" rule.
+pub fn utf8_decode(bytes: Vec<int>) -> Vec<int> {
+    let mut out: Vec<int> = []
+    let n = bytes.len()
+    let mut i = 0
+    while i < n {
+        let b = bytes[i]
+        if b < 128 {
+            out.push(b)
+            i += 1
+            continue
+        }
+        let mut need = 0
+        let mut cp = 0
+        let mut lower = 128
+        let mut upper = 191
+        if b >= 194 && b <= 223 {
+            need = 1
+            cp = b - 192
+        } else if b >= 224 && b <= 239 {
+            need = 2
+            cp = b - 224
+            if b == 224 {
+                lower = 160
+            }
+            if b == 237 {
+                upper = 159
+            }
+        } else if b >= 240 && b <= 244 {
+            need = 3
+            cp = b - 240
+            if b == 240 {
+                lower = 144
+            }
+            if b == 244 {
+                upper = 143
+            }
+        } else {
+            out.push(65533)
+            i += 1
+            continue
+        }
+        i += 1
+        let mut seen = 0
+        let mut ok = true
+        while seen < need {
+            if i >= n {
+                ok = false
+                break
+            }
+            let nb = bytes[i]
+            if nb < lower || nb > upper {
+                ok = false
+                break
+            }
+            lower = 128
+            upper = 191
+            cp = cp * 64 + (nb - 128)
+            i += 1
+            seen += 1
+        }
+        if ok {
+            out.push(cp)
+        } else {
+            out.push(65533)
+        }
+    }
+    out
+}

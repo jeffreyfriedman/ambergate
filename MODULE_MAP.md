@@ -20,4 +20,5 @@ change.
 | `src/js/` | DOM bindings, the event loop, timers and microtasks over the JsEngine port | planned | `tests/js/` |
 | `src/agent/` | DevTools Protocol and WebDriver BiDi, semantic snapshots, session record and replay, session grants | planned | `tests/agent/` |
 | `src/shell/` | front ends for people: the command line today (`cli.wj`), a windowed browser later | in place (CLI) | `tests/shell/` |
+| `src/conformance/` | shared conformance-data resolver: a suite's directory at the pin in tools/fetch-conformance.sh, or an error naming the fetch command | in place | `tests/conformance/` |
 | `tools/` | repository tools, a project of their own: the spelling gate, the private-names gate, the conformance fetcher | in place | self-tests in CI |

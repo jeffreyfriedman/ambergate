@@ -1,0 +1,48 @@
+use crate::url::host::parse_host_str
+
+fn h(s: string) -> string {
+    parse_host_str(s, false) ?? "FAIL"
+}
+
+@test
+fn test_domains() {
+    assert_eq(h("Example.COM"), "example.com")
+    assert_eq(h("a%41.com"), "aa.com")
+    assert_eq(h("exa mple.com"), "FAIL")
+    assert_eq(h("a^b"), "FAIL")
+    assert_eq(h(""), "FAIL")
+}
+
+@test
+fn test_ipv4() {
+    assert_eq(h("127.0.0.1"), "127.0.0.1")
+    assert_eq(h("0x7f.1"), "127.0.0.1")
+    assert_eq(h("0300.0250.0.1"), "192.168.0.1")
+    assert_eq(h("4294967295"), "255.255.255.255")
+    assert_eq(h("4294967296"), "FAIL")
+    assert_eq(h("1.2.3.4."), "1.2.3.4")
+    assert_eq(h("1.2.3.4.5"), "FAIL")
+    assert_eq(h("256.1.1.1"), "FAIL")
+    assert_eq(h("foo.0x"), "FAIL")
+    assert_eq(h("1.2.3.0x"), "1.2.3.0")
+    assert_eq(h("foo.09"), "FAIL")
+}
+
+@test
+fn test_ipv6() {
+    assert_eq(h("[::1]"), "[::1]")
+    assert_eq(h("[0:0:0:0:0:0:0:0]"), "[::]")
+    assert_eq(h("[1:0:0:2:0:0:0:3]"), "[1:0:0:2::3]")
+    assert_eq(h("[::ffff:192.168.0.1]"), "[::ffff:c0a8:1]")
+    assert_eq(h("[1:2:3:4:5:6:7:8]"), "[1:2:3:4:5:6:7:8]")
+    assert_eq(h("[1:2:3:4:5:6:7]"), "FAIL")
+    assert_eq(h("[::1"), "FAIL")
+    assert_eq(h("[:1]"), "FAIL")
+}
+
+@test
+fn test_opaque() {
+    assert_eq(parse_host_str("Ex%41mple", true) ?? "FAIL", "Ex%41mple")
+    assert_eq(parse_host_str("a b", true) ?? "FAIL", "FAIL")
+    assert_eq(parse_host_str("é", true) ?? "FAIL", "%C3%A9")
+}
