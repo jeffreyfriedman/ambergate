@@ -11,7 +11,7 @@ use crate::html::state::State
 
 pub fn step(t: Tokenizer) {
     match t.state {
-        State::Data => st_text::data(t),
+        State::Data => st_text::data_state(t),
         State::Rcdata => st_text::rcdata(t),
         State::Rawtext => st_text::rawtext(t),
         State::ScriptData => st_text::script_data(t),

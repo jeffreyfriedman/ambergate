@@ -34,6 +34,8 @@ fn create_element_name_validation() {
     assert_eq(testkit::err_of(create::create_element(d, doc, "a>")), "InvalidCharacterError")
     assert_eq(testkit::err_of(create::create_element(d, doc, "a:b")), "ok")
     assert_eq(testkit::err_of(create::create_element(d, doc, "a@b")), "ok")
+    // the element context applies the element rule, not the attribute rule
+    assert_eq(testkit::err_of(create::create_element_ns(d, doc, HTML_NS, "1a")), "InvalidCharacterError")
     assert_eq(testkit::err_of(create::create_element(d, doc, ":a")), "ok")
     assert_eq(testkit::err_of(create::create_element(d, doc, "\u{e9}l\u{e9}ment")), "ok")
     assert_eq(testkit::err_of(create::create_element(d, doc, "a-b.c_d1")), "ok")
