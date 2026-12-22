@@ -1,7 +1,7 @@
 // Conformance gates, ratcheted at the exact counts: any regression fails, and so does a data
-// change (re-pin deliberately in scripts/wpt-url.commit and update the counts together).
+// change (re-pin deliberately in tools/fetch-conformance.sh and update the counts together).
 // An excused case must be listed here by input (none today), never a percentage.
-// The data is a gitignored cache: run scripts/fetch-wpt-url.sh first.
+// The data is a gitignored cache: run tools/fetch-conformance.sh first.
 use crate::url::conformance::run_urltestdata
 use crate::url::conformance::run_setters
 use crate::url::conformance::data_path
@@ -17,7 +17,7 @@ fn test_wpt_urltestdata() {
             assert_eq(r.total, URLTESTDATA_TOTAL)
             assert(r.passed == URLTESTDATA_TOTAL, "urltestdata ${r.passed}/${r.total}; first failure: ${r.failures[0]}")
         },
-        Err(e) => assert(false, "cannot run WPT (run scripts/fetch-wpt-url.sh): ${e}"),
+        Err(e) => assert(false, "cannot run WPT (run tools/fetch-conformance.sh): ${e}"),
     }
 }
 
@@ -28,6 +28,6 @@ fn test_wpt_setters() {
             assert_eq(r.total, SETTERS_TOTAL)
             assert(r.passed == SETTERS_TOTAL, "setters ${r.passed}/${r.total}; first failure: ${r.failures[0]}")
         },
-        Err(e) => assert(false, "cannot run WPT (run scripts/fetch-wpt-url.sh): ${e}"),
+        Err(e) => assert(false, "cannot run WPT (run tools/fetch-conformance.sh): ${e}"),
     }
 }

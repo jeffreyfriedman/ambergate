@@ -1,5 +1,5 @@
 // WPT url conformance runner logic: runs urltestdata.json entries through the parser.
-// Data comes from scripts/fetch-wpt-url.sh (gitignored cache), never from the repo.
+// Data comes from tools/fetch-conformance.sh (gitignored cache), never from the repo.
 use std::fs
 use std::json
 use crate::url::parser::parse
@@ -18,10 +18,23 @@ use crate::url::setters::set_pathname
 use crate::url::setters::set_search
 use crate::url::setters::set_hash
 
-/// The pinned WPT commit lives only in scripts/wpt-url.commit (read by the fetch script too).
+/// The WPT url/resources directory that tools/fetch-conformance.sh fetched at its pinned commit. The pin lives only
+/// in that script; the cache holds one directory per fetched pin, so the completed one (marked `.complete`) is used.
 pub fn wpt_dir() -> string {
-    let commit = fs.read_to_string("scripts/wpt-url.commit") ?? ""
-    ".cache/wpt-url/${commit.trim()}"
+    let root = ".cache/conformance/wpt"
+    let mut found = ""
+    match fs.read_dir(root) {
+        Ok(entries) => {
+            for entry in entries {
+                let dir = "${root}/${entry.name()}"
+                if entry.is_dir() && fs.exists("${dir}/.complete") {
+                    found = dir
+                }
+            }
+        },
+        Err(_) => {},
+    }
+    "${found}/url/resources"
 }
 
 pub fn data_path() -> string {

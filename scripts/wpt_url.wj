@@ -1,5 +1,5 @@
 // Prints every failing WPT URL case and the pass/total lines; exits 1 when data cannot be read.
-// Run from the repo root after scripts/fetch-wpt-url.sh: wj run --interpret scripts/wpt_url.wj
+// Run from the repo root after tools/fetch-conformance.sh: wj run --interpret scripts/wpt_url.wj
 use std::process
 use crate::url::conformance::run_urltestdata
 use crate::url::conformance::run_setters

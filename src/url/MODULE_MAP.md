@@ -17,6 +17,6 @@ points (`-1` is the spec's EOF).
 | `form.wj` | application/x-www-form-urlencoded parse/serialize and `SearchParams` |
 | `conformance.wj` | WPT runners: urltestdata, setters_tests, toascii |
 
-Conformance: `scripts/fetch-wpt-url.sh` downloads WPT `url/resources/*.json` at a pinned commit into
+Conformance: `tools/fetch-conformance.sh` downloads WPT `url/resources/*.json` at a pinned commit into
 the gitignored `.cache/`; `wj run --interpret scripts/wpt_url.wj` prints every failing case and the
-pass/total lines; `tests/url/wpt_test.wj` gates urltestdata and setters at 98%.
+pass/total lines; `tests/url/wpt_test.wj` gates urltestdata and setters at their exact counts.
