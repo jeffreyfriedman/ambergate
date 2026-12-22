@@ -1,0 +1,69 @@
+#!/bin/sh
+# Fetch conformance test data at pinned upstream commits into the gitignored cache (.cache/conformance/).
+# The data is never vendored: CI and local runs both call this script, and the pins below decide what they test.
+#
+#   html5lib       html5lib-tests: tokenizer/, encoding/ and serializer/ (tree construction moved to WPT)
+#   wpt            WPT subsets: html/syntax/parsing/resources (tree-construction .dat files), url/resources,
+#                  encoding/resources
+#
+# Usage: tools/fetch-conformance.sh [all|html5lib|wpt]...   (default: all)
+# Prints one line per suite, `<suite> <directory>`. A suite already in the cache at its pin is not fetched again.
+# Works from any clone location: every path is derived from this script's own directory. Needs git and network
+# access to github.com only.
+set -eu
+
+HTML5LIB_TESTS_COMMIT="c5495c539ca8a79c3c5107f5f14010bcff9a35d5"
+WPT_COMMIT="db49fbe837e09ba20962e232f6cd5c5085e5cde3"
+WPT_DIRS="html/syntax/parsing/resources url/resources encoding/resources"
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+CACHE="$ROOT/.cache/conformance"
+
+# checkout <dir> <repo-url> <commit> [sparse dirs...]: a shallow, blob-filtered fetch of one commit, then removes .git.
+checkout() {
+  dir="$1"; url="$2"; commit="$3"; shift 3
+  rm -rf "$dir"
+  mkdir -p "$dir"
+  git -c init.defaultBranch=main init -q "$dir"
+  if [ $# -gt 0 ]; then
+    git -C "$dir" sparse-checkout set --no-cone "$@"
+  fi
+  git -C "$dir" fetch -q --depth 1 --filter=blob:none "$url" "$commit"
+  git -C "$dir" -c advice.detachedHead=false checkout -q FETCH_HEAD
+  got="$(git -C "$dir" rev-parse HEAD)"
+  [ "$got" = "$commit" ] || { echo "fetch-conformance: $url gave $got, want $commit" >&2; exit 1; }
+  rm -rf "$dir/.git"
+}
+
+html5lib() {
+  dir="$CACHE/html5lib-tests/$HTML5LIB_TESTS_COMMIT"
+  if [ ! -f "$dir/.complete" ]; then
+    checkout "$dir" https://github.com/html5lib/html5lib-tests.git "$HTML5LIB_TESTS_COMMIT"
+    [ -d "$dir/tokenizer" ] || { echo "html5lib-tests: no tokenizer/ in $dir" >&2; exit 1; }
+    touch "$dir/.complete"
+  fi
+  echo "html5lib $dir"
+}
+
+wpt() {
+  dir="$CACHE/wpt/$WPT_COMMIT"
+  if [ ! -f "$dir/.complete" ]; then
+    # shellcheck disable=SC2086 # WPT_DIRS is a list of paths
+    checkout "$dir" https://github.com/web-platform-tests/wpt.git "$WPT_COMMIT" $WPT_DIRS
+    for d in $WPT_DIRS; do
+      [ -d "$dir/$d" ] || { echo "wpt: no $d in $dir" >&2; exit 1; }
+    done
+    touch "$dir/.complete"
+  fi
+  echo "wpt $dir"
+}
+
+[ $# -eq 0 ] && set -- all
+for suite in "$@"; do
+  case "$suite" in
+    all) html5lib; wpt ;;
+    html5lib) html5lib ;;
+    wpt) wpt ;;
+    *) echo "fetch-conformance: unknown suite: $suite (all, html5lib, wpt)" >&2; exit 2 ;;
+  esac
+done

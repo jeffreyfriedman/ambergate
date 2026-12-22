@@ -1,0 +1,123 @@
+//! Fetcher port: the single outbound choke point. Every byte the engine requests from outside (documents,
+//! subresources, script fetches, WebSocket handshakes later) goes through one Fetcher, and the session wraps that
+//! Fetcher in a GuardedFetcher carrying its capability grants. Nothing else in the engine opens a connection.
+
+use std::strings
+
+pub struct Header {
+    pub name: string,
+    pub value: string,
+}
+
+pub struct FetchRequest {
+    pub method: string,
+    pub url: string,
+    pub headers: Vec<Header>,
+    pub body: Vec<u8>,
+}
+
+pub struct FetchResponse {
+    pub status: int,
+    pub headers: Vec<Header>,
+    pub body: Vec<u8>,
+}
+
+pub enum FetchError {
+    /// The session's grants do not cover this URL.
+    Denied(string),
+    /// The network (or the recording) has nothing for this URL.
+    Unavailable(string),
+}
+
+pub trait Fetcher {
+    fn fetch(&mut self, request: FetchRequest) -> Result<FetchResponse, FetchError>
+}
+
+/// A GET request for `url` with no headers.
+pub fn get(url: string) -> FetchRequest {
+    FetchRequest { method: "GET", url: url, headers: Vec::new(), body: Vec::new() }
+}
+
+pub fn ok_response(body: string) -> FetchResponse {
+    FetchResponse { status: 200, headers: Vec::new(), body: body.as_bytes().to_vec() }
+}
+
+/// The origins a session may reach, each written `scheme://host` or `scheme://host:port`.
+/// When the `url` module lands, grants compare parsed origins; until then a URL is covered when it equals a granted
+/// origin or continues it with `/`, `?` or `#`, so `https://a.example` never covers `https://a.example.evil.test`.
+pub struct CapabilityGrants {
+    pub origins: Vec<string>,
+}
+
+pub fn grants(origins: Vec<string>) -> CapabilityGrants {
+    CapabilityGrants { origins: origins }
+}
+
+impl CapabilityGrants {
+    pub fn covers(self, url: string) -> bool {
+        let u = strings.to_lower(url)
+        for origin in self.origins {
+            let o = strings.to_lower(origin)
+            if u == o {
+                return true
+            }
+            if strings.starts_with(u, o) {
+                let rest = u.substring(o.len(), u.len())
+                if strings.starts_with(rest, "/") || strings.starts_with(rest, "?") || strings.starts_with(rest, "#") {
+                    return true
+                }
+            }
+        }
+        false
+    }
+}
+
+/// Wraps any Fetcher and refuses every request its grants do not cover, before the inner Fetcher sees it.
+pub struct GuardedFetcher<F: Fetcher> {
+    pub inner: F,
+    pub grants: CapabilityGrants,
+    pub denied: Vec<string>,
+}
+
+pub fn guarded<F: Fetcher>(inner: F, grants: CapabilityGrants) -> GuardedFetcher<F> {
+    GuardedFetcher { inner: inner, grants: grants, denied: Vec::new() }
+}
+
+impl<F: Fetcher> Fetcher for GuardedFetcher<F> {
+    fn fetch(self, request: FetchRequest) -> Result<FetchResponse, FetchError> {
+        if !self.grants.covers(request.url) {
+            self.denied.push(request.url)
+            return Err(FetchError::Denied(request.url))
+        }
+        self.inner.fetch(request)
+    }
+}
+
+/// Answers from a fixed table of URL to response and logs every request in order: the Fetcher for tests and for
+/// replaying a recorded session.
+pub struct MemoryFetcher {
+    pub routes: Vec<(string, FetchResponse)>,
+    pub log: Vec<string>,
+}
+
+pub fn memory_fetcher() -> MemoryFetcher {
+    MemoryFetcher { routes: Vec::new(), log: Vec::new() }
+}
+
+impl MemoryFetcher {
+    pub fn route(self, url: string, response: FetchResponse) {
+        self.routes.push((url, response))
+    }
+}
+
+impl Fetcher for MemoryFetcher {
+    fn fetch(self, request: FetchRequest) -> Result<FetchResponse, FetchError> {
+        self.log.push("${request.method} ${request.url}")
+        for r in self.routes {
+            if r.0 == request.url {
+                return Ok(FetchResponse { status: r.1.status, headers: r.1.headers, body: r.1.body })
+            }
+        }
+        Err(FetchError::Unavailable(request.url))
+    }
+}

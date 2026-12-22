@@ -1,0 +1,24 @@
+//! Ports: the interfaces through which the engine touches the world or a swappable engine. Interfaces only, plus the
+//! in-memory adapters that tests and record/replay use. Real adapters (sockets and TLS, disk or an embedded database,
+//! a JavaScript engine, system fonts, a window or GPU surface) live with the front ends that choose them.
+//!
+//! Every page load receives its ports as arguments. With the in-memory adapters, a manual clock and seeded entropy, the
+//! same inputs always give the same page: that is what makes record and replay exact.
+
+pub mod fetcher
+pub mod storage
+pub mod js_engine
+pub mod font_source
+pub mod render_surface
+pub mod clock
+pub mod entropy
+pub mod trace
+
+pub use fetcher::Fetcher
+pub use storage::Storage
+pub use js_engine::JsEngine
+pub use font_source::FontSource
+pub use render_surface::RenderSurface
+pub use clock::Clock
+pub use entropy::Entropy
+pub use trace::Trace

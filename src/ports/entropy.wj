@@ -1,0 +1,38 @@
+//! Entropy port: the only source of randomness (Math.random, crypto.getRandomValues, ids, boundary strings).
+
+pub trait Entropy {
+    /// The next 31-bit value, 0 <= v < 2^31.
+    fn next_u31(&mut self) -> int
+}
+
+/// A seeded generator: the same seed always yields the same sequence, so a replay reproduces every random choice.
+/// Not cryptographic; production sessions use an operating-system adapter.
+pub struct SeededEntropy {
+    pub state: int,
+}
+
+pub fn seeded_entropy(seed: int) -> SeededEntropy {
+    SeededEntropy { state: seed % 2147483648 }
+}
+
+impl Entropy for SeededEntropy {
+    // A linear congruential generator modulo 2^31: products stay below 2^62, so no overflow in a 64-bit int.
+    fn next_u31(self) -> int {
+        self.state = (self.state * 1103515245 + 12345) % 2147483648
+        if self.state < 0 {
+            self.state = self.state + 2147483648
+        }
+        self.state
+    }
+}
+
+/// `n` bytes from any entropy source.
+pub fn fill_bytes<E: Entropy>(source: E, n: int) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new()
+    let mut i = 0
+    while i < n {
+        out.push((source.next_u31() % 256) as u8)
+        i = i + 1
+    }
+    out
+}

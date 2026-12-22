@@ -1,0 +1,30 @@
+//! Clock port: the only source of time for the engine (timers, cache freshness, cookie expiry, performance.now).
+
+pub trait Clock {
+    /// Milliseconds since an arbitrary, fixed epoch; never goes backwards.
+    fn now_ms(&mut self) -> int
+}
+
+/// A clock that moves only when told to: the clock for tests and replays.
+pub struct ManualClock {
+    pub now: int,
+}
+
+pub fn manual_clock(start_ms: int) -> ManualClock {
+    ManualClock { now: start_ms }
+}
+
+impl ManualClock {
+    /// Moves time forward by `ms` (negative values are ignored, so time never goes backwards).
+    pub fn advance(self, ms: int) {
+        if ms > 0 {
+            self.now = self.now + ms
+        }
+    }
+}
+
+impl Clock for ManualClock {
+    fn now_ms(self) -> int {
+        self.now
+    }
+}
