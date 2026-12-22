@@ -75,5 +75,13 @@ run_mutant src/html/tree_quirks.wj 'p.starts_with("-//w3c//dtd xhtml 1.0 framese
 run_mutant src/html/tree_quirks.wj 'p == "-//w3o//dtd w3 html strict 3.0//en//" || ' '' quirks-exact-public-id tests/html/tree_quirks_test.wj
 run_mutant src/html/tree_quirks.wj 'if !has_system && (p.starts_with("-//w3c//dtd html 4.01 frameset//")' 'if has_system && (p.starts_with("-//w3c//dtd html 4.01 frameset//")' quirks-401-system-id-polarity tests/html/tree_quirks_test.wj
 run_mutant src/html/tree_quirks.wj '"-//ietf//dtd html//",' '"-//zzz//",' quirks-prefix-table-entry tests/html/tree_quirks_test.wj
+# Selectors Level 4: matcher and specificity mutants must turn the focused suites red.
+run_mutant src/style/matcher.wj "if comb == COMB_DESCENDANT || comb == COMB_CHILD { traverse::parent_element(doc, cur) }" "if comb == COMB_DESCENDANT || comb == COMB_NEXT { traverse::parent_element(doc, cur) }" selector-combinator-child-next-mixed tests/style/match_test.wj
+run_mutant src/style/matcher.wj "let mut pos = 1
+    let mut s = sibling_step(doc, el, backward)" "let mut pos = 0
+    let mut s = sibling_step(doc, el, backward)" selector-nth-child-off-by-one tests/style/match_test.wj
+run_mutant src/css/sel_specificity.wj 'if name == "where" { Specificity::zero() }' 'if name == "where" { of_list(list) }' selector-where-specificity tests/css/selector_parse_test.wj
+run_mutant src/style/matcher.wj "let mut ci = mode == CASE_INSENSITIVE" "let mut ci = mode != CASE_SENSITIVE" selector-attr-value-case-sensitivity tests/style/attr_test.wj
+run_mutant src/style/matcher.wj "if rel == COMB_CHILD { return traverse::parent_element(doc, cur).same(anchor) }" "if rel == COMB_CHILD { return true }" selector-has-child-anchor tests/style/match_test.wj
 if [ "$FAIL" -ne 0 ]; then echo "must-fail gate: FAILED"; exit 1; fi
 echo "must-fail gate: ok"
