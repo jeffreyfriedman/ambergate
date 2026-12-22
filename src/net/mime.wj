@@ -1,0 +1,356 @@
+//! MIME types per the WHATWG MIME Sniffing Standard, section 4: parsing, the essence, parameters, serialization,
+//! and the Fetch Standard's "extract a MIME type" over a header list. Everything works on code points, so non-ASCII
+//! input is handled the way the standard describes (it fails the token checks) and never splits a character.
+
+use std::collections::HashSet
+use crate::url::codepoints::to_cps
+use crate::url::codepoints::from_cps
+use crate::url::codepoints::cp_str
+
+/// A parsed MIME type. `type_name` and `subtype` are ASCII lowercase; `names` and `values` are the parameters in
+/// insertion order (names lowercase, no duplicates), kept as parallel vectors.
+@derive(Clone)
+pub struct MimeType {
+    pub type_name: string,
+    pub subtype: string,
+    pub names: Vec<string>,
+    pub values: Vec<string>,
+}
+
+impl MimeType {
+    /// `type/subtype`.
+    pub fn essence(self) -> string {
+        "${self.type_name}/${self.subtype}"
+    }
+
+    pub fn has_param(self, name: string) -> bool {
+        let mut i = 0
+        while i < self.names.len() {
+            if self.names[i] == name { return true }
+            i += 1
+        }
+        false
+    }
+
+    /// The parameter's value, or "" when absent (see `has_param` to tell an empty value apart).
+    pub fn param(self, name: string) -> string {
+        let mut i = 0
+        while i < self.names.len() {
+            if self.names[i] == name { return self.values[i] }
+            i += 1
+        }
+        ""
+    }
+
+    pub fn set_param(self, name: string, value: string) {
+        let mut i = 0
+        while i < self.names.len() {
+            if self.names[i] == name {
+                self.values[i] = value
+                return
+            }
+            i += 1
+        }
+        self.names.push(name)
+        self.values.push(value)
+    }
+
+    /// The charset parameter, the transport-layer encoding label an HTTP response carries ("" when absent).
+    pub fn charset(self) -> string {
+        self.param("charset")
+    }
+
+    /// The serialization of the standard: essence, then `;name=value` per parameter, quoting a value that is empty
+    /// or holds a non-token code point.
+    pub fn serialize(self) -> string {
+        let mut out = self.essence()
+        let mut i = 0
+        while i < self.names.len() {
+            out += ";${self.names[i]}="
+            let v = to_cps(self.values[i])
+            let mut plain = v.len() > 0
+            for c in v {
+                if !is_token(c) { plain = false }
+            }
+            if plain {
+                out += self.values[i]
+            } else {
+                out += "\""
+                for c in v {
+                    if c == 34 || c == 92 { out += "\\" }
+                    out += cp_str(c)
+                }
+                out += "\""
+            }
+            i += 1
+        }
+        out
+    }
+
+    pub fn is_html(self) -> bool { self.essence() == "text/html" }
+
+    /// An XML MIME type: ends in `+xml`, or is `text/xml` or `application/xml`.
+    pub fn is_xml(self) -> bool {
+        let e = self.essence()
+        e == "text/xml" || e == "application/xml" || self.subtype.ends_with("+xml")
+    }
+
+    pub fn is_image(self) -> bool { self.type_name == "image" }
+    pub fn is_audio_or_video(self) -> bool {
+        self.type_name == "audio" || self.type_name == "video" || self.essence() == "application/ogg"
+    }
+    pub fn is_javascript(self) -> bool {
+        let e = self.essence()
+        e == "application/ecmascript" || e == "application/javascript" || e == "application/x-ecmascript"
+            || e == "application/x-javascript" || e == "text/ecmascript" || e == "text/javascript"
+            || e == "text/javascript1.0" || e == "text/javascript1.1" || e == "text/javascript1.2"
+            || e == "text/javascript1.3" || e == "text/javascript1.4" || e == "text/javascript1.5"
+            || e == "text/jscript" || e == "text/livescript" || e == "text/x-ecmascript" || e == "text/x-javascript"
+    }
+
+    pub fn is_json(self) -> bool {
+        let e = self.essence()
+        e == "application/json" || e == "text/json" || self.subtype.ends_with("+json")
+    }
+
+    pub fn is_font(self) -> bool {
+        let e = self.essence()
+        self.type_name == "font" || e == "application/font-cff" || e == "application/font-off"
+            || e == "application/font-sfnt" || e == "application/font-ttf" || e == "application/font-woff"
+            || e == "application/vnd.ms-fontobject" || e == "application/vnd.ms-opentype"
+    }
+
+    pub fn is_zip_based(self) -> bool {
+        self.subtype.ends_with("+zip") || self.essence() == "application/zip"
+    }
+
+    pub fn is_archive(self) -> bool {
+        let e = self.essence()
+        e == "application/x-rar-compressed" || e == "application/zip" || e == "application/x-gzip"
+    }
+
+    /// XML, HTML or PDF: types whose content can run script.
+    pub fn is_scriptable(self) -> bool {
+        self.is_xml() || self.is_html() || self.essence() == "application/pdf"
+    }
+
+    /// The MIME type groups of the standard (section 4.6) this type belongs to.
+    pub fn groups(self) -> Vec<string> {
+        let mut g: Vec<string> = []
+        if self.is_image() { g.push("image") }
+        if self.is_audio_or_video() { g.push("audio or video") }
+        if self.is_font() { g.push("font") }
+        if self.is_zip_based() { g.push("ZIP-based") }
+        if self.is_archive() { g.push("archive") }
+        if self.is_xml() { g.push("XML") }
+        if self.is_html() { g.push("HTML") }
+        if self.is_scriptable() { g.push("scriptable") }
+        if self.is_javascript() { g.push("JavaScript") }
+        if self.is_json() { g.push("JSON") }
+        g
+    }
+}
+
+/// HTTP whitespace: tab, line feed, carriage return, space.
+pub fn is_http_ws(c: int) -> bool {
+    c == 9 || c == 10 || c == 13 || c == 32
+}
+
+/// An HTTP token code point: ASCII alphanumerics and the punctuation `!#$%&'*+-.^_`|~`.
+pub fn is_token(c: int) -> bool {
+    if c >= 48 && c <= 57 { return true }
+    if c >= 65 && c <= 90 { return true }
+    if c >= 97 && c <= 122 { return true }
+    c == 33 || c == 35 || c == 36 || c == 37 || c == 38 || c == 39 || c == 42 || c == 43 || c == 45 || c == 46
+        || c == 94 || c == 95 || c == 96 || c == 124 || c == 126
+}
+
+/// An HTTP quoted-string token code point: tab, 0x20..0x7E, 0x80..0xFF.
+pub fn is_quoted_string_token(c: int) -> bool {
+    c == 9 || (c >= 32 && c <= 126) || (c >= 128 && c <= 255)
+}
+
+fn all_tokens(cps: Vec<int>) -> bool {
+    if cps.len() == 0 { return false }
+    for c in cps {
+        if !is_token(c) { return false }
+    }
+    true
+}
+
+fn lower_ascii(cps: Vec<int>) -> Vec<int> {
+    let mut out: Vec<int> = []
+    for c in cps {
+        if c >= 65 && c <= 90 { out.push(c + 32) } else { out.push(c) }
+    }
+    out
+}
+
+fn slice(cps: Vec<int>, from: int, to: int) -> Vec<int> {
+    let mut out: Vec<int> = []
+    let mut i = from
+    while i < to {
+        out.push(cps[i])
+        i += 1
+    }
+    out
+}
+
+/// Trims HTTP whitespace from both ends.
+pub fn trim_http_ws(cps: Vec<int>) -> Vec<int> {
+    let mut a = 0
+    let mut b = cps.len() as int
+    while a < b && is_http_ws(cps[a]) { a += 1 }
+    while b > a && is_http_ws(cps[b - 1]) { b -= 1 }
+    slice(cps, a, b)
+}
+
+fn trim_end_http_ws(cps: Vec<int>) -> Vec<int> {
+    let mut b = cps.len() as int
+    while b > 0 && is_http_ws(cps[b - 1]) { b -= 1 }
+    slice(cps, 0, b)
+}
+
+/// Collects an HTTP quoted string starting at the quote at `pos`; returns the extracted value and the position after
+/// it (the "extract-value" form of the standard, which drops the quotes and resolves backslash escapes).
+fn collect_quoted(cps: Vec<int>, start: int) -> (string, int) {
+    let n = cps.len() as int
+    let mut pos = start + 1
+    let mut buf: Vec<int> = []
+    while true {
+        while pos < n && cps[pos] != 34 && cps[pos] != 92 {
+            buf.push(cps[pos])
+            pos += 1
+        }
+        if pos >= n { break }
+        let q = cps[pos]
+        pos += 1
+        if q == 92 {
+            if pos >= n {
+                buf.push(92)
+                break
+            }
+            buf.push(cps[pos])
+            pos += 1
+        } else {
+            break
+        }
+    }
+    (from_cps(buf), pos)
+}
+
+/// Parses a MIME type (MIME Sniffing 4.4). None is the standard's failure.
+pub fn parse(input: string) -> Option<MimeType> {
+    let cps = trim_http_ws(to_cps(input))
+    let n = cps.len() as int
+    let mut pos = 0
+    while pos < n && cps[pos] != 47 { pos += 1 }
+    let type_cps = slice(cps, 0, pos)
+    if !all_tokens(type_cps) { return None }
+    if pos >= n { return None }
+    pos += 1
+    let sub_start = pos
+    while pos < n && cps[pos] != 59 { pos += 1 }
+    let sub_cps = trim_end_http_ws(slice(cps, sub_start, pos))
+    if !all_tokens(sub_cps) { return None }
+    let mut mime = MimeType {
+        type_name: from_cps(lower_ascii(type_cps)),
+        subtype: from_cps(lower_ascii(sub_cps)),
+        names: [],
+        values: [],
+    }
+    let mut seen: HashSet<string> = HashSet::new()
+    while pos < n {
+        pos += 1
+        while pos < n && is_http_ws(cps[pos]) { pos += 1 }
+        let name_start = pos
+        while pos < n && cps[pos] != 59 && cps[pos] != 61 { pos += 1 }
+        let name_cps = lower_ascii(slice(cps, name_start, pos))
+        if pos < n {
+            if cps[pos] == 59 { continue }
+            pos += 1
+        }
+        if pos >= n { break }
+        let mut value_cps: Vec<int> = []
+        if cps[pos] == 34 {
+            let q = collect_quoted(cps, pos)
+            value_cps = to_cps(q.0)
+            pos = q.1
+            while pos < n && cps[pos] != 59 { pos += 1 }
+        } else {
+            let vs = pos
+            while pos < n && cps[pos] != 59 { pos += 1 }
+            value_cps = trim_end_http_ws(slice(cps, vs, pos))
+            if value_cps.len() == 0 { continue }
+        }
+        if name_cps.len() > 0 && all_tokens(name_cps) {
+            let mut ok = true
+            for c in value_cps {
+                if !is_quoted_string_token(c) { ok = false }
+            }
+            let name = from_cps(name_cps)
+            if ok && !seen.contains(name) {
+                seen.insert(name)
+                mime.names.push(name)
+                mime.values.push(from_cps(value_cps))
+            }
+        }
+    }
+    Some(mime)
+}
+
+/// Splits a header value on commas that sit outside quoted strings, trimming HTTP whitespace from each piece (the
+/// Fetch Standard's "get, decode, and split").
+pub fn split_header_value(value: string) -> Vec<string> {
+    let cps = to_cps(value)
+    let n = cps.len() as int
+    let mut out: Vec<string> = []
+    let mut pos = 0
+    while pos < n {
+        let mut buf: Vec<int> = []
+        while pos < n && cps[pos] != 44 {
+            if cps[pos] == 34 {
+                let begin = pos
+                let q = collect_quoted(cps, pos)
+                pos = q.1
+                let mut k = begin
+                while k < pos {
+                    buf.push(cps[k])
+                    k += 1
+                }
+            } else {
+                buf.push(cps[pos])
+                pos += 1
+            }
+        }
+        out.push(from_cps(trim_http_ws(buf)))
+        if pos < n { pos += 1 }
+    }
+    out
+}
+
+/// Fetch's "extract a MIME type" over the combined `Content-Type` values: the last parsable type that is not
+/// `*/*`, inheriting the charset of an earlier value with the same essence when the later one has none.
+pub fn extract(content_type_values: string) -> Option<MimeType> {
+    let mut found: Option<MimeType> = None
+    let mut charset = ""
+    let mut have_charset = false
+    let mut essence = ""
+    for piece in split_header_value(content_type_values) {
+        match parse(piece) {
+            None => {},
+            Some(m) => {
+                if m.essence() == "*/*" { continue }
+                if m.essence() != essence {
+                    have_charset = m.has_param("charset")
+                    charset = m.param("charset")
+                    essence = m.essence()
+                } else if !m.has_param("charset") && have_charset {
+                    m.set_param("charset", charset)
+                }
+                found = Some(m)
+            },
+        }
+    }
+    found
+}

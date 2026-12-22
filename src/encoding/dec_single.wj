@@ -1,0 +1,46 @@
+// The single-byte decoder (Encoding Standard 10.1), x-user-defined (14.5) and the replacement decoder (14.2).
+use crate::encoding::decoder::Decoder
+
+pub fn run_single(d: Decoder, bytes: Vec<int>) -> Vec<int> {
+    let mut out: Vec<int> = []
+    for b in bytes {
+        if b < 128 {
+            out.push(b)
+        } else {
+            let cp = d.index[b - 128]
+            if cp < 0 {
+                if d.fatal {
+                    d.failed = true
+                    return out
+                }
+                out.push(65533)
+            } else {
+                out.push(cp)
+            }
+        }
+    }
+    out
+}
+
+pub fn run_user_defined(d: Decoder, bytes: Vec<int>) -> Vec<int> {
+    let mut out: Vec<int> = []
+    for b in bytes {
+        if b < 128 { out.push(b) } else { out.push(63360 + b - 128) }
+    }
+    out
+}
+
+/// The replacement decoder: the first byte of a stream is one error, nothing else is ever output. An empty stream
+/// decodes to nothing.
+pub fn run_replacement(d: Decoder, bytes: Vec<int>, stream: bool) -> Vec<int> {
+    let mut out: Vec<int> = []
+    if bytes.len() > 0 && !d.r_done {
+        d.r_done = true
+        if d.fatal {
+            d.failed = true
+            return out
+        }
+        out.push(65533)
+    }
+    out
+}

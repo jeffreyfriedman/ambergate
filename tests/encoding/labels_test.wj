@@ -1,0 +1,97 @@
+// Labels and "get an encoding" (Encoding Standard section 4.2).
+use crate::encoding::labels::get_encoding
+use crate::encoding::labels::group_of
+use crate::encoding::labels::all_names
+
+@test
+fn utf8_labels() {
+    assert_eq(get_encoding("utf-8"), "UTF-8")
+    assert_eq(get_encoding("utf8"), "UTF-8")
+    assert_eq(get_encoding("unicode-1-1-utf-8"), "UTF-8")
+    assert_eq(get_encoding("x-unicode20utf8"), "UTF-8")
+}
+
+@test
+fn matching_ignores_case_and_surrounding_whitespace() {
+    assert_eq(get_encoding("UTF-8"), "UTF-8")
+    assert_eq(get_encoding("  Utf-8\n"), "UTF-8")
+    assert_eq(get_encoding("\t\u{0C}\rLatin1 "), "windows-1252")
+}
+
+@test
+fn only_ascii_whitespace_is_stripped() {
+    // U+00A0 and U+2003 are not ASCII whitespace
+    assert_eq(get_encoding("\u{A0}utf-8"), "")
+    assert_eq(get_encoding("utf-8\u{2003}"), "")
+}
+
+@test
+fn only_ascii_case_folds() {
+    // KELVIN SIGN lowercases to "k" in Unicode, but the standard folds ASCII only
+    assert_eq(get_encoding("\u{212A}oi8-r"), "")
+    assert_eq(get_encoding("KOI8-R"), "KOI8-R")
+}
+
+@test
+fn the_web_defaults() {
+    assert_eq(get_encoding("ascii"), "windows-1252")
+    assert_eq(get_encoding("us-ascii"), "windows-1252")
+    assert_eq(get_encoding("iso-8859-1"), "windows-1252")
+    assert_eq(get_encoding("latin1"), "windows-1252")
+    assert_eq(get_encoding("iso-8859-9"), "windows-1254")
+    assert_eq(get_encoding("tis-620"), "windows-874")
+}
+
+@test
+fn utf16_labels() {
+    assert_eq(get_encoding("utf-16"), "UTF-16LE")
+    assert_eq(get_encoding("ucs-2"), "UTF-16LE")
+    assert_eq(get_encoding("unicode"), "UTF-16LE")
+    assert_eq(get_encoding("utf-16be"), "UTF-16BE")
+}
+
+@test
+fn legacy_multi_byte_labels() {
+    assert_eq(get_encoding("shift_jis"), "Shift_JIS")
+    assert_eq(get_encoding("sjis"), "Shift_JIS")
+    assert_eq(get_encoding("euc-jp"), "EUC-JP")
+    assert_eq(get_encoding("big5"), "Big5")
+    assert_eq(get_encoding("gb2312"), "GBK")
+    assert_eq(get_encoding("gb18030"), "gb18030")
+    assert_eq(get_encoding("euc-kr"), "EUC-KR")
+    assert_eq(get_encoding("iso-2022-jp"), "ISO-2022-JP")
+}
+
+@test
+fn replacement_labels() {
+    assert_eq(get_encoding("hz-gb-2312"), "replacement")
+    assert_eq(get_encoding("iso-2022-kr"), "replacement")
+    assert_eq(get_encoding("replacement"), "replacement")
+}
+
+@test
+fn user_defined_and_hebrew_visual() {
+    assert_eq(get_encoding("x-user-defined"), "x-user-defined")
+    assert_eq(get_encoding("logical"), "ISO-8859-8-I")
+    assert_eq(get_encoding("visual"), "ISO-8859-8")
+}
+
+@test
+fn unknown_labels_are_nothing() {
+    assert_eq(get_encoding(""), "")
+    assert_eq(get_encoding("   "), "")
+    assert_eq(get_encoding("utf-7"), "")
+    assert_eq(get_encoding("utf-32"), "")
+    assert_eq(get_encoding("utf-8 x"), "")
+    assert_eq(get_encoding("utf-8=UTF-8"), "")
+}
+
+@test
+fn the_standard_has_forty_encodings() {
+    assert_eq(all_names().len(), 40)
+    assert_eq(group_of("UTF-8"), "utf8")
+    assert_eq(group_of("windows-1252"), "single")
+    assert_eq(group_of("Big5"), "multi")
+    assert_eq(group_of("UTF-16BE"), "misc")
+    assert_eq(group_of("nope"), "")
+}

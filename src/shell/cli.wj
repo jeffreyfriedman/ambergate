@@ -2,6 +2,10 @@
 //! the exit status, so every command is testable without starting a process.
 
 use std::fs
+use std::env
+use crate::ports::Fetcher
+use crate::shell::extract_cmd
+use crate::shell::file_fetcher::file_fetcher_within
 
 pub struct CliOutcome {
     pub stdout: string,
@@ -11,7 +15,7 @@ pub struct CliOutcome {
 
 pub const VERSION: string = "0.1.0"
 
-pub const USAGE: string = "usage: ambergate <command>\n\ncommands:\n  version            print the engine version\n  parse-html <file>  parse an HTML file (the parser lands in milestone M0)"
+pub const USAGE: string = "usage: ambergate <command>\n\ncommands:\n  version            print the engine version\n  parse-html <file>  parse an HTML file (the parser lands in milestone M0)\n  extract <url-or-file> [--format text|markdown|outline|json] [--allow <origin|file|fs.read=dir>]...\n                     fetch, parse and extract a page"
 
 fn ok(text: string) -> CliOutcome {
     CliOutcome { stdout: text, stderr: "", status: 0 }
@@ -22,6 +26,64 @@ fn fail(text: string, status: int) -> CliOutcome {
 }
 
 pub fn run_cli(args: Vec<string>) -> CliOutcome {
+    let cwd = match env.current_dir() {
+        Ok(d) => d,
+        Err(_) => "/",
+    }
+    run_cli_at(args, cwd)
+}
+
+/// `run_cli` for an explicit working directory: the real file adapter, rooted at the project that holds `cwd`.
+pub fn run_cli_at(args: Vec<string>, cwd: string) -> CliOutcome {
+    // The program's own read capability is `fs.read = ["./**"]` in wj.toml: the project directory and below. Only a
+    // file target needs to know it, so nothing is read from the disk for any other command.
+    let root = if is_file_target(args) { project_dir(cwd) } else { cwd }
+    let readable = extract_cmd::dir_url_for_path(root, root)
+    run_cli_in(args, file_fetcher_within([readable]), cwd, root, extract_cmd::decode_utf8)
+}
+
+fn is_file_target(args: Vec<string>) -> bool {
+    if args.len() < 2 || args[0] != "extract" { return false }
+    let mut i = 1
+    while i < args.len() as int {
+        let a = args[i]
+        if a == "--format" || a == "--allow" { i += 2 } else if a.starts_with("--") { i += 1 } else {
+            let l = a.to_lowercase()
+            return !(l.starts_with("http://") || l.starts_with("https://") || l.starts_with("data:") || l.starts_with("about:"))
+        }
+    }
+    false
+}
+
+/// The project directory: the nearest directory at or above `cwd` that holds a `wj.toml`, which is where the runtime
+/// roots the `fs.read = ["./**"]` grant. The search stops at the first manifest, so it never reads above the project
+/// when run from inside it. Without a manifest (a compiled program, which has no runtime grant) the working
+/// directory stays the root.
+pub fn project_dir(cwd: string) -> string {
+    let mut dir = cwd
+    let mut steps = 0
+    while steps < 64 {
+        if fs.is_file(fs.join(dir, "wj.toml")) { return dir }
+        match fs.parent(dir) {
+            Some(up) => {
+                if up == dir || up == "" { return cwd }
+                dir = up
+            },
+            None => return cwd,
+        }
+        steps += 1
+    }
+    cwd
+}
+
+/// `run_cli` over an explicit inner Fetcher, working directory and decoder: tests pass an in-memory Fetcher, and the
+/// encoding stage passes its own decoder.
+pub fn run_cli_with<F: Fetcher>(args: Vec<string>, fetcher: F, cwd: string, decoder: extract_cmd::Decoder) -> CliOutcome {
+    run_cli_in(args, fetcher, cwd, cwd, decoder)
+}
+
+/// `run_cli_with` with a read root apart from the working directory (see `extract_cmd::run_extract_in`).
+pub fn run_cli_in<F: Fetcher>(args: Vec<string>, fetcher: F, cwd: string, root: string, decoder: extract_cmd::Decoder) -> CliOutcome {
     if args.len() == 0 {
         return fail(USAGE, 2)
     }
@@ -37,6 +99,11 @@ pub fn run_cli(args: Vec<string>) -> CliOutcome {
             return fail("usage: ambergate parse-html <file>", 2)
         }
         return parse_html(args[1])
+    }
+    if cmd == "extract" {
+        let rest = args[1..args.len()].to_vec()
+        let r = extract_cmd::run_extract_in(rest, fetcher, cwd, root, decoder)
+        return CliOutcome { stdout: r.stdout, stderr: r.stderr, status: r.status }
     }
     fail("ambergate: unknown command `${cmd}`\n${USAGE}", 2)
 }

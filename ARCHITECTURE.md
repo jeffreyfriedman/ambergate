@@ -56,10 +56,17 @@ the front end that chooses them.
 ### One outbound choke point
 
 Nothing in the engine opens a connection except through the session's `Fetcher`. A session wraps its Fetcher in a
-`GuardedFetcher` that carries the session's **capability grants** (today: the origins it may reach) and refuses every
+`GuardedFetcher` that carries the session's **capability grants** (today: the origins, files and read directories it may reach) and refuses every
 other request before the inner Fetcher sees it. Subresources, redirects, script-initiated fetches and, later,
 WebSockets and workers all pass the same gate, so "this agent may only touch these origins" is enforced in one place
-and is testable with an in-memory Fetcher. The grants grow with the engine (methods, cookies, storage areas, script
+and is testable with an in-memory Fetcher. Grants are parsed and normalized when the session is built and compared as parsed URLs, never as string prefixes: an
+http(s) request needs an equal origin tuple, and a `file:` request needs the exact normalized file or a place under a
+granted directory, so `..`, percent-encoded dots and encoded separators cannot step outside a grant. The command
+line reads a file in two steps, each with its own gate: the session grant (the target, plus `--allow fs.read=<dir>`
+for more read directories; the working directory is always readable) and the program's own `fs.read` capability from
+`wj.toml`, which the file adapter checks again on the final path and reports as a plain error. Reading outside the
+project therefore takes both `--allow fs.read=<dir>` and a wider `fs.read` in `wj.toml`.
+The grants grow with the engine (methods, cookies, storage areas, script
 on or off) without new choke points.
 
 ## Why not pure hexagonal

@@ -1,0 +1,34 @@
+// Prints the WPT encoding/ conformance report (the data-driven subset; see src/encoding/conformance.wj for exactly
+// what is counted) with per-file pass counts.
+//   wj run --interpret scripts/encoding_report.wj [-v] [file ...]
+// -v prints the first failures of each file.
+use std::env
+use crate::encoding::conformance::all_files
+use crate::encoding::conformance::run_file
+use crate::encoding::conformance::report_line
+
+fn main() {
+    let mut files: Vec<string> = []
+    let mut verbose = false
+    let mut first = true
+    for a in env::args() {
+        if first { first = false } else if a == "-v" { verbose = true } else { files.push(a) }
+    }
+    if files.len() == 0 { files = all_files() }
+    let mut cases = 0
+    let mut passed = 0
+    for f in files {
+        let r = run_file(f)
+        println(report_line(r))
+        if verbose {
+            let mut shown = 0
+            for line in r.failures {
+                if shown < 6 { println("    FAIL ${line}") }
+                shown += 1
+            }
+        }
+        cases += r.cases
+        passed += r.passed
+    }
+    println("TOTAL ${passed}/${cases}")
+}

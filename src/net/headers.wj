@@ -1,0 +1,76 @@
+//! Header list helpers over the Fetcher port's `Header` records (Fetch Standard section 2.2): case-insensitive
+//! names, combined values, deletion and replacement.
+
+use crate::ports::fetcher::Header
+
+fn ascii_lower(s: string) -> string {
+    s.to_lowercase()
+}
+
+/// The values of every header named `name` (ASCII case-insensitive), joined with `, ` as the standard's "get" does;
+/// None when there is none.
+pub fn get(headers: Vec<Header>, name: string) -> Option<string> {
+    let want = ascii_lower(name)
+    let mut found = false
+    let mut out = ""
+    for h in headers {
+        if ascii_lower(h.name) == want {
+            if found { out += ", " }
+            out += h.value
+            found = true
+        }
+    }
+    if found { Some(out) } else { None }
+}
+
+/// How many headers are named `name` (ASCII case-insensitive).
+pub fn count(headers: Vec<Header>, name: string) -> int {
+    let want = ascii_lower(name)
+    let mut n = 0
+    for h in headers {
+        if ascii_lower(h.name) == want { n += 1 }
+    }
+    n
+}
+
+/// `get`, or "" when absent.
+pub fn get_or_empty(headers: Vec<Header>, name: string) -> string {
+    match get(headers, name) {
+        Some(v) => v,
+        None => "",
+    }
+}
+
+pub fn has(headers: Vec<Header>, name: string) -> bool {
+    match get(headers, name) {
+        Some(_) => true,
+        None => false,
+    }
+}
+
+/// A copy of the list without any header named `name`.
+pub fn without(headers: Vec<Header>, name: string) -> Vec<Header> {
+    let want = ascii_lower(name)
+    let mut out: Vec<Header> = []
+    for h in headers {
+        if ascii_lower(h.name) != want {
+            out.push(Header { name: h.name, value: h.value })
+        }
+    }
+    out
+}
+
+/// A copy of the list with `name` set to a single `value`.
+pub fn with_set(headers: Vec<Header>, name: string, value: string) -> Vec<Header> {
+    let mut out = without(headers, name)
+    out.push(Header { name: name, value: value })
+    out
+}
+
+pub fn copy(headers: Vec<Header>) -> Vec<Header> {
+    let mut out: Vec<Header> = []
+    for h in headers {
+        out.push(Header { name: h.name, value: h.value })
+    }
+    out
+}

@@ -1,0 +1,89 @@
+// Encoders (Encoding Standard section 5 and the per-encoding encoders): code points to bytes for UTF-8, every
+// single-byte encoding and x-user-defined. The multi-byte legacy encoders are not written yet; `can_encode` says
+// which names are covered, and `encode_html` falls back to UTF-8 for the rest.
+use crate::encoding::labels::is_utf16
+use crate::encoding::single_byte
+use crate::encoding::text::utf8_encode_cp
+
+/// The "get an output encoding" step: UTF-16 and replacement encode as UTF-8, everything else as itself.
+pub fn output_encoding(name: string) -> string {
+    if is_utf16(name) || name == "replacement" { return "UTF-8" }
+    name
+}
+
+/// True when an encoder exists for the (output) encoding name.
+pub fn can_encode(name: string) -> bool {
+    name == "UTF-8" || name == "x-user-defined" || single_byte::is_single_byte(name)
+}
+
+// The byte for one code point, or -1 when the encoding cannot represent it. `index` is the single-byte index (empty
+// for UTF-8 and x-user-defined, which are handled by name).
+fn encode_byte(name: string, index: Vec<int>, cp: int) -> int {
+    if cp < 128 { return cp }
+    if name == "x-user-defined" {
+        if cp >= 0xF780 && cp <= 0xF7FF { return cp - 0xF780 + 128 }
+        return -1
+    }
+    let mut p = 0
+    while p < index.len() as int {
+        if index[p] == cp { return p + 128 }
+        p += 1
+    }
+    -1
+}
+
+/// For a single-byte encoder: one entry per code point, its byte or -1 when it cannot be represented. The index is
+/// built once per call. Empty for UTF-8 and the names with no encoder (callers handle those as UTF-8).
+pub fn single_byte_units(name0: string, cps: Vec<int>) -> Vec<int> {
+    let name = output_encoding(name0)
+    let mut out: Vec<int> = []
+    if name == "UTF-8" || !can_encode(name) { return out }
+    let index = single_byte::index_for(name)
+    for cp in cps { out.push(encode_byte(name, index, cp)) }
+    out
+}
+
+/// UTF-8 encoding of code points; a surrogate becomes U+FFFD.
+pub fn encode_utf8(cps: Vec<int>) -> Vec<int> {
+    let mut out: Vec<int> = []
+    for cp in cps {
+        for b in utf8_encode_cp(cp) { out.push(b) }
+    }
+    out
+}
+
+fn push_text(out: Vec<int>, s: string) {
+    for c in s.chars() { out.push(c as int) }
+}
+
+/// Encodes with the HTML/URL error mode: a code point the encoding cannot represent becomes `&#N;` (decimal), as
+/// form and URL query encoding require. The name is run through `output_encoding` first.
+pub fn encode_html(name0: string, cps: Vec<int>) -> Vec<int> {
+    let name = output_encoding(name0)
+    if name == "UTF-8" || !can_encode(name) { return encode_utf8(cps) }
+    let index = single_byte::index_for(name)
+    let mut out: Vec<int> = []
+    for cp in cps {
+        let b = encode_byte(name, index, cp)
+        if b >= 0 {
+            out.push(b)
+        } else {
+            push_text(out, "&#${cp};")
+        }
+    }
+    out
+}
+
+/// Encodes in fatal mode: Ok(bytes), or Err(the first code point the encoding cannot represent).
+pub fn encode_fatal(name0: string, cps: Vec<int>) -> Result<Vec<int>, int> {
+    let name = output_encoding(name0)
+    if name == "UTF-8" || !can_encode(name) { return Ok(encode_utf8(cps)) }
+    let index = single_byte::index_for(name)
+    let mut out: Vec<int> = []
+    for cp in cps {
+        let b = encode_byte(name, index, cp)
+        if b < 0 { return Err(cp) }
+        out.push(b)
+    }
+    Ok(out)
+}

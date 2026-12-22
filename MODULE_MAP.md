@@ -10,16 +10,17 @@ change.
 | `src/main.wj` | the `ambergate` program: hands its arguments to `shell::run_cli` | in place | `tests/shell/` |
 | `src/ports/` | the interfaces to the world and to swappable engines (Fetcher, Storage, JsEngine, FontSource, RenderSurface, Clock, Entropy, Trace), capability grants, and the in-memory adapters | in place | `tests/ports/` |
 | `src/url/` | WHATWG URL parsing and serialization, hosts, origins, percent-encoding | under way | `tests/url/` |
-| `src/html/` | encoding sniffing, the HTML tokenizer and the tree builder | tokenizer and tree builder in; encoding sniffing under way | `tests/html/` |
+| `src/encoding/` | WHATWG Encoding Standard (labels, UTF-8, UTF-16, single-byte decoders and encoders) and HTML encoding sniffing (BOM, transport charset, meta prescan, change the encoding) | in; the multi-byte legacy encodings are follow-ups | `tests/encoding/` |
+| `src/html/` | the HTML tokenizer and the tree builder, plus parsing from bytes (`parse_bytes.wj`) | in | `tests/html/` |
 | `src/dom/` | the DOM arena (nodes addressed by ids), mutation, traversal | in place | `tests/dom/` |
 | `src/css/` | CSS syntax, rules, Selectors Level 4 parsing, serialization and specificity, value grammars | under way | `tests/css/` |
 | `src/extract/` | extraction over the DOM: rendered text, deterministic Markdown, the accessibility outline with accessible names | in place | `tests/extract/` |
 | `src/style/` | selector matching (right-to-left, iterative) and query helpers; the cascade, inheritance and computed values | selector matching in place | `tests/style/` |
 | `src/layout/` | the box tree, block and inline flow, flex and grid through windjammer-ui, fragments with geometry | planned | `tests/layout/` |
 | `src/paint/` | display lists, painting and compositing through windjammer-ui, the accessibility tree | planned | `tests/paint/` |
-| `src/net/` | the Fetch algorithm above the Fetcher port: redirects, CORS, caching, cookies, MIME sniffing | planned | `tests/net/` |
+| `src/net/` | the Fetch algorithm above the Fetcher port (requests, responses, redirects with the 20-hop limit and the 301/302/303/307/308 method rules, `data:` and `about:blank`), MIME type parsing and serialization, content sniffing, `data:` URL processing; CORS, cookies and the HTTP cache are follow-ups | fetch, MIME, sniffing in; CORS, cookies, cache planned | `tests/net/` |
 | `src/js/` | DOM bindings, the event loop, timers and microtasks over the JsEngine port | planned | `tests/js/` |
 | `src/agent/` | DevTools Protocol and WebDriver BiDi, semantic snapshots, session record and replay, session grants | planned | `tests/agent/` |
-| `src/shell/` | front ends for people: the command line today (`cli.wj`), a windowed browser later | in place (CLI) | `tests/shell/` |
+| `src/shell/` | front ends for people: the command line (`cli.wj`, `extract_cmd.wj` for `ambergate extract`, `file_fetcher.wj` for the `file:` adapter), a windowed browser later | in place (CLI) | `tests/shell/` |
 | `src/conformance/` | shared conformance-data resolver: a suite's directory at the pin in tools/fetch-conformance.sh, or an error naming the fetch command | in place | `tests/conformance/` |
 | `tools/` | repository tools, a project of their own: the spelling gate, the private-names gate, the conformance fetcher | in place | self-tests in CI |

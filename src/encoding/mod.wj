@@ -1,0 +1,29 @@
+//! The WHATWG Encoding Standard and the HTML encoding sniffing algorithm, written from the specification text.
+//!
+//! - `labels` maps every label of the standard to its encoding (`get_encoding`), generated into `labels_table`.
+//! - `decoder` is the streaming `Decoder` (UTF-8, UTF-16LE/BE, every single-byte encoding, x-user-defined, replacement),
+//!   with the per-encoding steps in `dec_utf8`, `dec_utf16` and `dec_single`; the single-byte indexes are generated
+//!   into `single_byte_table` and read through `single_byte`.
+//! - `encoder` turns code points back into bytes (UTF-8 and the single-byte encodings), including the HTML
+//!   numeric-reference error mode URL query encoding uses.
+//! - `prescan` is the meta prescan of the first 1024 bytes and the "extract a character encoding from a meta
+//!   element" algorithm; `sniff` combines BOM sniffing, the transport charset, the prescan and the default into an
+//!   encoding with its confidence, and implements the "change the encoding" rule.
+//! - `conformance` runs the data-driven WPT `encoding/` tests (see scripts/encoding_report.wj).
+//!
+//! The multi-byte legacy encodings (gbk, gb18030, Big5, EUC-JP, ISO-2022-JP, Shift_JIS, EUC-KR) are labeled and
+//! sniffed but not decoded yet. Text is `Vec<int>` code points and bytes are `Vec<int>`, as in `url` and `html`.
+
+pub mod conformance
+pub mod dec_single
+pub mod dec_utf16
+pub mod dec_utf8
+pub mod decoder
+pub mod encoder
+pub mod labels
+pub mod labels_table
+pub mod prescan
+pub mod single_byte
+pub mod single_byte_table
+pub mod sniff
+pub mod text

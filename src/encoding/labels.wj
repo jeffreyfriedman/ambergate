@@ -1,0 +1,72 @@
+// The Encoding Standard's "get an encoding" (section 4.2): a label to the name of its encoding. Names are the
+// standard's own ("UTF-8", "windows-1252", "ISO-8859-8-I", "x-user-defined"), so a name doubles as the encoding's
+// identity everywhere in this module.
+use crate::encoding::labels_table::label_blob
+use crate::encoding::labels_table::name_blob
+use crate::encoding::text::ascii_lowercase
+use crate::encoding::text::is_ascii_ws
+use crate::encoding::text::to_cps
+use crate::encoding::text::from_cps
+
+/// The label without leading and trailing ASCII whitespace.
+pub fn strip_ascii_ws(s: string) -> string {
+    let cps = to_cps(s)
+    let n = cps.len() as int
+    let mut a = 0
+    while a < n && is_ascii_ws(cps[a]) { a += 1 }
+    let mut b = n
+    while b > a && is_ascii_ws(cps[b - 1]) { b -= 1 }
+    let mut mid: Vec<int> = []
+    let mut i = a
+    while i < b {
+        mid.push(cps[i])
+        i += 1
+    }
+    from_cps(mid)
+}
+
+/// The value after `key` in a "\n"-separated blob of `key=value` lines, or "".
+fn lookup_line(blob: string, key: string) -> string {
+    let needle = "\n${key}="
+    let hay = "\n${blob}"
+    match hay.find(needle) {
+        Some(at) => {
+            let start = at + needle.len()
+            let rest = hay[start..hay.len()]
+            match rest.find("\n") {
+                Some(end) => rest[0..end],
+                None => rest,
+            }
+        },
+        None => "",
+    }
+}
+
+/// get an encoding: strips ASCII whitespace, lowercases ASCII, looks the label up. "" when no encoding has it.
+pub fn get_encoding(label: string) -> string {
+    let key = ascii_lowercase(strip_ascii_ws(label))
+    if key.len() == 0 { return "" }
+    if key.contains("\n") || key.contains("=") { return "" }
+    lookup_line(label_blob(), key)
+}
+
+/// The group of an encoding name: "utf8", "single", "multi" or "misc"; "" for an unknown name.
+pub fn group_of(name: string) -> string {
+    lookup_line(name_blob(), name)
+}
+
+pub fn is_utf16(name: string) -> bool {
+    name == "UTF-16LE" || name == "UTF-16BE"
+}
+
+/// Every encoding name of the standard, in the standard's order.
+pub fn all_names() -> Vec<string> {
+    let mut out: Vec<string> = []
+    for line in name_blob().lines() {
+        match line.find("=") {
+            Some(at) => out.push(line[0..at]),
+            None => {},
+        }
+    }
+    out
+}

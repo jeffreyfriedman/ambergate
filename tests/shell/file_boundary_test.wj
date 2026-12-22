@@ -1,0 +1,244 @@
+use std::env
+use crate::shell::run_cli
+use crate::shell::run_cli_with
+use crate::shell::run_cli_in
+use crate::shell::run_cli_at
+use crate::shell::project_dir
+use crate::shell::extract_cmd::decode_utf8
+use crate::shell::extract_cmd::file_url_for_path
+use crate::shell::extract_cmd::parse_allow
+use crate::shell::file_fetcher::file_fetcher
+use crate::shell::file_fetcher::file_fetcher_within
+use crate::shell::file_fetcher::path_of_file_url
+use crate::shell::file_fetcher::plain_path
+use crate::shell::extract_cmd::foreign_host_message
+use crate::ports::fetcher::memory_fetcher
+use crate::ports::fetcher::Fetcher
+use crate::ports::fetcher::FetchError
+use crate::ports::fetcher::get
+use crate::ports::fetcher::grants
+use crate::ports::fetcher::guarded
+
+// The file boundary: symbolic links, file URL hosts and whole-disk grants. The links under tests/shell/fixtures are
+// committed symlinks: link_out.html (to wj.toml, inside the project but outside the fixtures directory),
+// link_in.html (to page.html next to it), link_dangling.html, link_loop_a.html and link_loop_b.html (a loop),
+// link_outside_project.html (to /etc/hosts) and dirlink (a directory link to .github).
+
+fn cwd() -> string {
+    match env.current_dir() { Ok(d) => d, Err(_) => "/" }
+}
+
+fn fixtures() -> string {
+    file_url_for_path("tests/shell/fixtures/", cwd())
+}
+
+fn fixture(name: string) -> string {
+    file_url_for_path("tests/shell/fixtures/${name}", cwd())
+}
+
+@test
+fn test_symlink_pointing_out_of_the_granted_directory_is_denied() {
+    let mut g = guarded(file_fetcher(), grants([fixtures()]))
+    match g.fetch(get(fixture("link_out.html"))) {
+        Err(FetchError::Denied(m)) => {
+            assert(m.contains("symlink"), m)
+            assert(m.contains("wj.toml"), m)
+        },
+        Err(FetchError::Unavailable(m)) => assert(false, "expected a denial: ${m}"),
+        Ok(r) => assert(false, "symlink escape read ${r.body.len()} bytes"),
+    }
+    assert_eq(g.inner.reads.len(), 0)
+}
+
+@test
+fn test_symlink_staying_inside_the_granted_directory_is_read() {
+    let mut g = guarded(file_fetcher(), grants([fixtures()]))
+    match g.fetch(get(fixture("link_in.html"))) {
+        Ok(r) => {
+            assert_eq(r.status, 200)
+            assert(r.body.len() > 0, "empty body")
+        },
+        Err(FetchError::Denied(m)) => assert(false, "denied: ${m}"),
+        Err(FetchError::Unavailable(m)) => assert(false, "unavailable: ${m}"),
+    }
+}
+
+@test
+fn test_a_symlinked_directory_component_cannot_leave_the_grant() {
+    let mut g = guarded(file_fetcher(), grants([fixtures()]))
+    match g.fetch(get(fixture("dirlink/workflows/ci.yml"))) {
+        Err(FetchError::Denied(_)) => {},
+        _ => assert(false, "a link in the middle of the path must not escape the grant"),
+    }
+    assert_eq(g.inner.reads.len(), 0)
+}
+
+@test
+fn test_dangling_links_and_link_loops_are_refused_and_nothing_is_read() {
+    let mut g = guarded(file_fetcher(), grants([fixtures()]))
+    for name in ["link_dangling.html", "link_loop_a.html", "link_loop_b.html"] {
+        match g.fetch(get(fixture(name))) {
+            Err(FetchError::Unavailable(m)) => assert(m.contains("symlink"), m),
+            Err(FetchError::Denied(_)) => {},
+            Ok(_) => assert(false, "${name} must not be read"),
+        }
+    }
+    assert_eq(g.inner.reads.len(), 0)
+}
+
+@test
+fn test_an_exact_file_grant_on_a_link_covers_what_the_link_names() {
+    let mut g = guarded(file_fetcher(), grants([fixture("link_in.html")]))
+    match g.fetch(get(fixture("link_in.html"))) {
+        Ok(r) => assert_eq(r.status, 200),
+        _ => assert(false, "the granted link must be readable"),
+    }
+}
+
+@test
+fn test_the_programs_own_read_capability_is_checked_on_the_real_path() {
+    let mut f = file_fetcher_within([fixtures()])
+    match f.fetch(get(fixture("link_out.html"))) {
+        Err(FetchError::Unavailable(m)) => {
+            assert(m.contains("symlink"), m)
+            assert(m.contains("fs.read"), m)
+        },
+        _ => assert(false, "a link out of the read capability must be refused with a message"),
+    }
+    assert_eq(f.reads.len(), 0)
+}
+
+@test
+fn test_extract_on_a_symlink_that_leaves_the_read_root_is_a_clean_denial() {
+    // The read root stands in for a program capability narrower than the project: link_out.html points at wj.toml,
+    // which lies outside tests/shell/fixtures. (A link that leaves the whole project cannot be tested in process:
+    // the interpreter aborts the program, exit 126, before any program code can see it; see the module header.)
+    let root = file_url_for_path("tests/shell/fixtures", cwd())
+    let out = run_cli_in(["extract", "tests/shell/fixtures/link_out.html"], file_fetcher_within(["${root}/"]), cwd(), "${cwd()}/tests/shell/fixtures", decode_utf8)
+    assert_eq(out.status, 1)
+    assert(out.stderr.starts_with("ambergate:"), out.stderr)
+    assert(out.stderr.contains("symlink"), out.stderr)
+    assert(out.stderr.contains("outside"), out.stderr)
+    assert(!out.stderr.contains("stack backtrace"), out.stderr)
+    assert_eq(out.stdout, "")
+}
+
+@test
+fn test_extract_on_a_symlink_inside_the_project_works() {
+    let out = run_cli(["extract", "tests/shell/fixtures/link_in.html"])
+    assert_eq(out.status, 0)
+    assert(out.stdout.contains("Welcome"), out.stdout)
+}
+
+@test
+fn test_extract_on_a_dangling_symlink_is_a_clean_error() {
+    let out = run_cli(["extract", "tests/shell/fixtures/link_dangling.html"])
+    assert_eq(out.status, 1)
+    assert(out.stderr.contains("link_dangling.html"), out.stderr)
+    assert(!out.stderr.contains("stack backtrace"), out.stderr)
+}
+
+@test
+fn test_extract_from_a_subdirectory_reads_a_project_file_above_it() {
+    // The working directory is only where relative paths start; reading is bounded by the project, not by it.
+    let sub = "${cwd()}/tests/net"
+    assert_eq(project_dir(sub), cwd())
+    let root = file_url_for_path(cwd(), cwd())
+    let out = run_cli_in(["extract", "../shell/fixtures/page.html"], file_fetcher_within(["${root}/"]), sub, project_dir(sub), decode_utf8)
+    assert_eq(out.status, 0)
+    assert(out.stdout.contains("Welcome"), out.stdout)
+}
+
+@test
+fn test_project_dir_is_the_nearest_directory_with_a_manifest() {
+    assert_eq(project_dir(cwd()), cwd())
+    assert_eq(project_dir("${cwd()}/tests/shell/fixtures"), cwd())
+    assert_eq(project_dir("${cwd()}/tools"), "${cwd()}/tools")
+}
+
+@test
+fn test_a_file_url_with_a_host_is_never_mapped_to_a_local_path() {
+    assert_eq(path_of_file_url("file://host/share/f.html") ?? "none", "none")
+    assert_eq(path_of_file_url("file://HOST/share/f.html") ?? "none", "none")
+    assert_eq(path_of_file_url("file://192.0.2.7/share/f.html") ?? "none", "none")
+    assert(foreign_host_message("file://host/share/f.html").contains("host"), "message names the host")
+    assert_eq(foreign_host_message("file:///share/f.html"), "")
+    assert_eq(foreign_host_message("https://host/share/f.html"), "")
+}
+
+@test
+fn test_a_localhost_file_url_is_local() {
+    assert_eq(path_of_file_url("file://localhost/w/x.html") ?? "none", "/w/x.html")
+    assert_eq(path_of_file_url("file:///w/x.html") ?? "none", "/w/x.html")
+    assert_eq(foreign_host_message("file://localhost/w/x.html"), "")
+}
+
+@test
+fn test_the_file_adapter_refuses_a_host_even_when_the_host_is_granted() {
+    // A grant on file://host/share/ is kept with its host; the adapter must not answer it from the local /share/.
+    let mut g = guarded(file_fetcher(), grants(["file://host/share/"]))
+    match g.fetch(get("file://host/share/f.html")) {
+        Err(FetchError::Unavailable(m)) => {
+            assert(m.contains("`host`"), m)
+            assert(m.contains("only local files"), m)
+        },
+        _ => assert(false, "a file URL with a host must be refused with a message"),
+    }
+    assert_eq(g.inner.reads.len(), 0)
+}
+
+@test
+fn test_extract_of_a_file_url_with_a_host_is_a_clean_refusal() {
+    let out = run_cli(["extract", "file://host/share/f.html", "--allow", "file://host/share/f.html"])
+    assert_eq(out.status, 1)
+    assert(out.stderr.contains("only local files"), out.stderr)
+    assert(!out.stderr.contains("stack backtrace"), out.stderr)
+}
+
+@test
+fn test_a_whole_disk_allow_is_a_usage_error() {
+    for bad in ["file:///", "fs.read=/", "file:///C:/", "FILE:///"] {
+        match parse_allow(bad, "/w") {
+            Ok(g) => assert(false, "${bad} granted ${g}"),
+            Err(m) => assert(m.contains("whole disk"), m),
+        }
+    }
+    let mut f = memory_fetcher()
+    let out = run_cli_with(["extract", "https://site.example/", "--allow", "file:///"], f, "/w", decode_utf8)
+    assert_eq(out.status, 2)
+    assert(out.stderr.contains("whole disk"), out.stderr)
+    assert(out.stderr.contains("--allow"), out.stderr)
+    let out2 = run_cli(["extract", "tests/shell/fixtures/page.html", "--allow", "fs.read=/"])
+    assert_eq(out2.status, 2)
+}
+
+@test
+fn test_a_named_directory_allow_still_works() {
+    assert_eq(parse_allow("fs.read=/w/pub", "/x") ?? "x", "file:///w/pub/")
+    assert_eq(parse_allow("file:///w/pub/page.html", "/x") ?? "x", "file:///w/pub/page.html")
+}
+
+@test
+fn test_grants_outside_the_read_capability_are_not_resolved() {
+    // Resolving a directory the runtime does not grant would abort the program; such a grant is compared as written.
+    let mut g = guarded(file_fetcher_within([fixtures()]), grants(["file:///no-such-dir-for-ambergate/", fixtures()]))
+    match g.fetch(get(fixture("page.html"))) {
+        Ok(r) => assert_eq(r.status, 200),
+        _ => assert(false, "a grant outside the read capability must not break a covered read"),
+    }
+}
+
+@test
+fn test_run_cli_from_a_subdirectory_of_the_project() {
+    // The working directory moves into tests/net; the project file two levels over is still inside the grant.
+    let out = run_cli_at(["extract", "../shell/fixtures/page.html"], "${cwd()}/tests/net")
+    assert_eq(out.status, 0)
+    assert(out.stdout.contains("Welcome"), out.stdout)
+}
+
+@test
+fn test_windows_verbatim_prefixes_are_removed_from_resolved_paths() {
+    assert_eq(plain_path("\\\\?\\C:\\x\\f.html"), "C:\\x\\f.html")
+    assert_eq(plain_path("\\\\?\\UNC\\h\\s\\f.html"), "\\\\h\\s\\f.html")
+    assert_eq(plain_path("/a/b"), "/a/b")
+}
