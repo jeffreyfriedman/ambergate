@@ -182,7 +182,7 @@ impl MdWriter {
     pub fn word(self, w: string) {
         self.begin_inline()
         let ls = self.line_start && self.heading == 0 && self.cell == 0
-        self.cur += md_escape::escape_word(w, ls, self.cell > 0)
+        self.cur += md_escape::escape_word(w, ls, self.cell > 0, self.heading > 0)
         self.line_start = false
     }
 

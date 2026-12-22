@@ -331,3 +331,15 @@ fn destinations_with_spaces_or_parentheses_use_angle_brackets() {
     eat(d, p, "a", ["href", "a b(c)"], "x")
     assert_eq(md(d, b), "[x](<a b(c)>)\n")
 }
+
+// ---- escaping holes found in review: closing hash runs, indented fences, pipes in cells ----
+
+@test
+fn heading_trailing_hash_run_is_escaped() {
+    let mut d = Document::new()
+    let b = page(d)
+    et(d, b, "h2", "C #")
+    et(d, b, "h3", "#")
+    et(d, b, "h4", "D ##")
+    assert_eq(md(d, b), "## C \\#\n\n### \\#\n\n#### D \\##\n")
+}
