@@ -1,0 +1,193 @@
+// Character reference states (13.2.5.72 - 13.2.5.80).
+use crate::html::core::Tokenizer
+use crate::html::entities
+use crate::html::input::{hex_value, is_alnum, is_digit, is_hex, is_noncharacter, is_surrogate, is_ws}
+use crate::html::state::State
+
+pub fn character_reference(t: Tokenizer) {
+    t.temp = [38]
+    let c = t.consume()
+    if is_alnum(c) {
+        t.reconsume()
+        t.state = State::NamedCharacterReference
+    } else if c == 35 {
+        t.temp.push(c)
+        t.state = State::NumericCharacterReference
+    } else {
+        t.flush_temp()
+        t.reconsume()
+        t.state = t.return_state
+    }
+}
+
+pub fn named_character_reference(t: Tokenizer) {
+    let m = entities::longest_match(t.entity_blob, t.input, t.pos)
+    match m {
+        None => {
+            t.flush_temp()
+            t.state = State::AmbiguousAmpersand
+        },
+        Some(found) => {
+            let last = t.input[t.pos + found.length - 1]
+            let next = t.peek(found.length)
+            if t.in_attribute_value() && last != 59 && (next == 61 || is_alnum(next)) {
+                // Historical quirk: leave "&name" as text inside attributes.
+                let mut i = 0
+                while i < found.length {
+                    t.temp.push(t.input[t.pos + i])
+                    i += 1
+                }
+                t.skip(found.length)
+                t.flush_temp()
+            } else {
+                t.skip(found.length)
+                if last != 59 {
+                    t.error_next("missing-semicolon-after-character-reference")
+                }
+                t.temp = found.code_points
+                t.flush_temp()
+            }
+            t.state = t.return_state
+        },
+    }
+}
+
+pub fn ambiguous_ampersand(t: Tokenizer) {
+    let c = t.consume()
+    if is_alnum(c) {
+        t.flush_code_point(c)
+    } else if c == 59 {
+        t.error("unknown-named-character-reference")
+        t.reconsume()
+        t.state = t.return_state
+    } else {
+        t.reconsume()
+        t.state = t.return_state
+    }
+}
+
+pub fn numeric_character_reference(t: Tokenizer) {
+    t.charref_code = 0
+    let c = t.consume()
+    if c == 120 || c == 88 {
+        t.temp.push(c)
+        t.state = State::HexadecimalCharacterReferenceStart
+    } else {
+        t.reconsume()
+        t.state = State::DecimalCharacterReferenceStart
+    }
+}
+
+pub fn hex_start(t: Tokenizer) {
+    let c = t.consume()
+    if is_hex(c) {
+        t.reconsume()
+        t.state = State::HexadecimalCharacterReference
+    } else {
+        t.error("absence-of-digits-in-numeric-character-reference")
+        t.flush_temp()
+        t.reconsume()
+        t.state = t.return_state
+    }
+}
+
+pub fn decimal_start(t: Tokenizer) {
+    let c = t.consume()
+    if is_digit(c) {
+        t.reconsume()
+        t.state = State::DecimalCharacterReference
+    } else {
+        t.error("absence-of-digits-in-numeric-character-reference")
+        t.flush_temp()
+        t.reconsume()
+        t.state = t.return_state
+    }
+}
+
+fn accumulate(t: Tokenizer, base: int, digit: int) {
+    // Saturate: anything above U+10FFFF is the same error.
+    if t.charref_code <= 1114111 {
+        t.charref_code = t.charref_code * base + digit
+    }
+}
+
+pub fn hex_reference(t: Tokenizer) {
+    let c = t.consume()
+    if is_hex(c) {
+        accumulate(t, 16, hex_value(c))
+    } else if c == 59 {
+        t.state = State::NumericCharacterReferenceEnd
+    } else {
+        t.error("missing-semicolon-after-character-reference")
+        t.reconsume()
+        t.state = State::NumericCharacterReferenceEnd
+    }
+}
+
+pub fn decimal_reference(t: Tokenizer) {
+    let c = t.consume()
+    if is_digit(c) {
+        accumulate(t, 10, c - 48)
+    } else if c == 59 {
+        t.state = State::NumericCharacterReferenceEnd
+    } else {
+        t.error("missing-semicolon-after-character-reference")
+        t.reconsume()
+        t.state = State::NumericCharacterReferenceEnd
+    }
+}
+
+// Windows-1252 replacements for the C1 range (spec table in 13.2.5.80).
+fn c1_replacement(code: int) -> int {
+    if code == 128 { 8364 }
+    else if code == 130 { 8218 }
+    else if code == 131 { 402 }
+    else if code == 132 { 8222 }
+    else if code == 133 { 8230 }
+    else if code == 134 { 8224 }
+    else if code == 135 { 8225 }
+    else if code == 136 { 710 }
+    else if code == 137 { 8240 }
+    else if code == 138 { 352 }
+    else if code == 139 { 8249 }
+    else if code == 140 { 338 }
+    else if code == 142 { 381 }
+    else if code == 145 { 8216 }
+    else if code == 146 { 8217 }
+    else if code == 147 { 8220 }
+    else if code == 148 { 8221 }
+    else if code == 149 { 8226 }
+    else if code == 150 { 8211 }
+    else if code == 151 { 8212 }
+    else if code == 152 { 732 }
+    else if code == 153 { 8482 }
+    else if code == 154 { 353 }
+    else if code == 155 { 8250 }
+    else if code == 156 { 339 }
+    else if code == 158 { 382 }
+    else if code == 159 { 376 }
+    else { code }
+}
+
+// Resolves the accumulated code, reporting the spec's errors. No input is consumed.
+pub fn numeric_end(t: Tokenizer) {
+    let mut code = t.charref_code
+    if code == 0 {
+        t.error_next("null-character-reference")
+        code = 65533
+    } else if code > 1114111 {
+        t.error_next("character-reference-outside-unicode-range")
+        code = 65533
+    } else if is_surrogate(code) {
+        t.error_next("surrogate-character-reference")
+        code = 65533
+    } else if is_noncharacter(code) {
+        t.error_next("noncharacter-character-reference")
+    } else if code == 13 || (code < 32 && !is_ws(code)) || (code >= 127 && code <= 159) {
+        t.error_next("control-character-reference")
+        code = c1_replacement(code)
+    }
+    t.temp = [code]
+    t.flush_temp()
+    t.state = t.return_state
+}

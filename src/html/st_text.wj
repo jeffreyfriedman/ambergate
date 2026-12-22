@@ -1,0 +1,214 @@
+// Data, RCDATA, RAWTEXT, script data and PLAINTEXT states, tag open states
+// and the shared "less-than sign / end tag" machinery (13.2.5.1 - 13.2.5.8,
+// 13.2.5.9 - 13.2.5.17).
+use crate::html::core::Tokenizer
+use crate::html::input::{is_alpha, is_upper, is_lower, is_ws, to_lower}
+use crate::html::state::State
+
+pub fn data(t: Tokenizer) {
+    let c = t.consume()
+    if c == 38 {
+        t.return_state = State::Data
+        t.state = State::CharacterReference
+    } else if c == 60 {
+        t.state = State::TagOpen
+    } else if c == 0 {
+        t.error("unexpected-null-character")
+        t.emit_char(0)
+    } else if c < 0 {
+        t.emit_eof()
+    } else {
+        t.emit_char(c)
+    }
+}
+
+pub fn rcdata(t: Tokenizer) {
+    let c = t.consume()
+    if c == 38 {
+        t.return_state = State::Rcdata
+        t.state = State::CharacterReference
+    } else if c == 60 {
+        t.state = State::RcdataLessThanSign
+    } else if c == 0 {
+        t.error("unexpected-null-character")
+        t.emit_char(65533)
+    } else if c < 0 {
+        t.emit_eof()
+    } else {
+        t.emit_char(c)
+    }
+}
+
+pub fn rawtext(t: Tokenizer) {
+    let c = t.consume()
+    if c == 60 {
+        t.state = State::RawtextLessThanSign
+    } else if c == 0 {
+        t.error("unexpected-null-character")
+        t.emit_char(65533)
+    } else if c < 0 {
+        t.emit_eof()
+    } else {
+        t.emit_char(c)
+    }
+}
+
+pub fn script_data(t: Tokenizer) {
+    let c = t.consume()
+    if c == 60 {
+        t.state = State::ScriptDataLessThanSign
+    } else if c == 0 {
+        t.error("unexpected-null-character")
+        t.emit_char(65533)
+    } else if c < 0 {
+        t.emit_eof()
+    } else {
+        t.emit_char(c)
+    }
+}
+
+pub fn plaintext(t: Tokenizer) {
+    let c = t.consume()
+    if c == 0 {
+        t.error("unexpected-null-character")
+        t.emit_char(65533)
+    } else if c < 0 {
+        t.emit_eof()
+    } else {
+        t.emit_char(c)
+    }
+}
+
+pub fn tag_open(t: Tokenizer) {
+    let c = t.consume()
+    if c == 33 {
+        t.state = State::MarkupDeclarationOpen
+    } else if c == 47 {
+        t.state = State::EndTagOpen
+    } else if is_alpha(c) {
+        t.begin_tag(false)
+        t.reconsume()
+        t.state = State::TagName
+    } else if c == 63 {
+        t.temp = []
+        t.state = State::ProcessingInstructionOpen
+    } else if c < 0 {
+        t.error("eof-before-tag-name")
+        t.emit_char(60)
+        t.emit_eof()
+    } else {
+        t.error("invalid-first-character-of-tag-name")
+        t.emit_char(60)
+        t.reconsume()
+        t.state = State::Data
+    }
+}
+
+pub fn end_tag_open(t: Tokenizer) {
+    let c = t.consume()
+    if is_alpha(c) {
+        t.begin_tag(true)
+        t.reconsume()
+        t.state = State::TagName
+    } else if c == 62 {
+        t.error("missing-end-tag-name")
+        t.state = State::Data
+    } else if c < 0 {
+        t.error("eof-before-tag-name")
+        t.emit_str("</")
+        t.emit_eof()
+    } else {
+        t.error("invalid-first-character-of-tag-name")
+        t.begin_comment("")
+        t.reconsume()
+        t.state = State::BogusComment
+    }
+}
+
+pub fn tag_name(t: Tokenizer) {
+    let c = t.consume()
+    if is_ws(c) {
+        t.state = State::BeforeAttributeName
+    } else if c == 47 {
+        t.state = State::SelfClosingStartTag
+    } else if c == 62 {
+        t.state = State::Data
+        t.emit_tag()
+    } else if is_upper(c) {
+        t.tag_name_push(to_lower(c))
+    } else if c == 0 {
+        t.error("unexpected-null-character")
+        t.tag_name_push(65533)
+    } else if c < 0 {
+        t.error("eof-in-tag")
+        t.emit_eof()
+    } else {
+        t.tag_name_push(c)
+    }
+}
+
+// "<" seen in RCDATA / RAWTEXT / script data / script data escaped:
+// a "/" starts a possible end tag, anything else is text.
+pub fn less_than_sign(t: Tokenizer, end_tag_open: State, fallback: State) {
+    let c = t.consume()
+    if c == 47 {
+        t.temp = []
+        t.state = end_tag_open
+    } else {
+        t.emit_char(60)
+        t.reconsume()
+        t.state = fallback
+    }
+}
+
+pub fn text_end_tag_open(t: Tokenizer, name_state: State, fallback: State) {
+    let c = t.consume()
+    if is_alpha(c) {
+        t.begin_tag(true)
+        t.reconsume()
+        t.state = name_state
+    } else {
+        t.emit_str("</")
+        t.reconsume()
+        t.state = fallback
+    }
+}
+
+fn abandon_end_tag(t: Tokenizer, fallback: State) {
+    t.emit_str("</")
+    t.emit_temp()
+    t.reconsume()
+    t.state = fallback
+}
+
+pub fn text_end_tag_name(t: Tokenizer, fallback: State) {
+    let c = t.consume()
+    if is_ws(c) {
+        if t.is_appropriate_end_tag() {
+            t.state = State::BeforeAttributeName
+        } else {
+            abandon_end_tag(t, fallback)
+        }
+    } else if c == 47 {
+        if t.is_appropriate_end_tag() {
+            t.state = State::SelfClosingStartTag
+        } else {
+            abandon_end_tag(t, fallback)
+        }
+    } else if c == 62 {
+        if t.is_appropriate_end_tag() {
+            t.state = State::Data
+            t.emit_tag()
+        } else {
+            abandon_end_tag(t, fallback)
+        }
+    } else if is_upper(c) {
+        t.tag_name_push(to_lower(c))
+        t.temp.push(c)
+    } else if is_lower(c) {
+        t.tag_name_push(c)
+        t.temp.push(c)
+    } else {
+        abandon_end_tag(t, fallback)
+    }
+}
