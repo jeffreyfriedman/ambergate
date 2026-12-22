@@ -1,5 +1,5 @@
 // Private-names gate: no tracked or new (not ignored) file name or file content may match a term of
-// the AMBERLIT_DENYLIST environment variable. This repository is public; private projects reach it only through ports.
+// the AMBERGATE_DENYLIST environment variable. This repository is public; private projects reach it only through ports.
 //
 //   wj run --interpret tools/private_names_gate.wj [repo-dir]       scan, exit 1 on any hit
 //   wj run --interpret tools/private_names_gate.wj --self-test      prove every term is caught when planted
@@ -112,18 +112,18 @@ fn self_test(terms: Vec<Term>) -> int {
     failures
 }
 
-// Terms come from the AMBERLIT_DENYLIST environment variable (CI: a repository secret), never from a file in this
-// repository. An empty variable fails closed, except on a pull request from a fork (AMBERLIT_FORK_PR=true), where
+// Terms come from the AMBERGATE_DENYLIST environment variable (CI: a repository secret), never from a file in this
+// repository. An empty variable fails closed, except on a pull request from a fork (AMBERGATE_FORK_PR=true), where
 // secrets are not available and the gate skips with a notice.
 fn load_terms() -> Vec<Term> {
-    let text = env.get("AMBERLIT_DENYLIST").unwrap_or("")
+    let text = env.get("AMBERGATE_DENYLIST").unwrap_or("")
     let terms = parse_patterns(text)
     if terms.len() == 0 {
-        if env.get("AMBERLIT_FORK_PR").unwrap_or("") == "true" {
+        if env.get("AMBERGATE_FORK_PR").unwrap_or("") == "true" {
             println("::notice::private-names gate skipped: no denylist on a pull request from a fork")
             process.exit(0)
         }
-        println("private-names gate: AMBERLIT_DENYLIST is empty or has no valid terms; failing closed")
+        println("private-names gate: AMBERGATE_DENYLIST is empty or has no valid terms; failing closed")
         process.exit(2)
     }
     terms

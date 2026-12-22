@@ -1,13 +1,13 @@
 [package]
-name = "amberlit"
+name = "ambergate"
 version = "0.1.0"
 edition = "2025"
 
-# The library (src/lib.wj) is the engine; the `amberlit` program is its command-line front end.
+# The library (src/lib.wj) is the engine; the `ambergate` program is its command-line front end.
 [lib]
 
 [[bin]]
-name = "amberlit"
+name = "ambergate"
 path = "src/main.wj"
 
 [dependencies]

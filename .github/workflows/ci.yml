@@ -91,8 +91,8 @@ jobs:
         run: wj test --interpret -j 2
       - name: CLI smoke
         run: |
-          wj run --interpret --bin amberlit . version | grep -qx 'amberlit 0.1.0'
-          wj run --interpret --bin amberlit . parse-html tests/shell/fixtures/hello.html | grep -q 'read 29 bytes'
+          wj run --interpret --bin ambergate . version | grep -qx 'ambergate 0.1.0'
+          wj run --interpret --bin ambergate . parse-html tests/shell/fixtures/hello.html | grep -q 'read 29 bytes'
 
   gates:
     name: Gates (spelling, private names, conformance fetch)
@@ -111,16 +111,16 @@ jobs:
           wj run --interpret tools/us_english_gate.wj --selftest
           wj run --interpret tools/us_english_gate.wj .
 
-      # The terms live in the AMBERLIT_DENYLIST secret, never in this repository. Without it the gate fails closed,
+      # The terms live in the AMBERGATE_DENYLIST secret, never in this repository. Without it the gate fails closed,
       # except on pull requests from forks, which receive no secrets: there it skips with a notice.
       - name: Private names (self-test, scan, planted term must fail)
         env:
-          AMBERLIT_DENYLIST: ${{ secrets.AMBERLIT_DENYLIST }}
-          AMBERLIT_FORK_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+          AMBERGATE_DENYLIST: ${{ secrets.AMBERGATE_DENYLIST }}
+          AMBERGATE_FORK_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
         run: |
           wj run --interpret tools/private_names_gate.wj --self-test
           wj run --interpret tools/private_names_gate.wj .
-          if [ "$AMBERLIT_FORK_PR" = "true" ] && [ -z "$AMBERLIT_DENYLIST" ]; then exit 0; fi
+          if [ "$AMBERGATE_FORK_PR" = "true" ] && [ -z "$AMBERGATE_DENYLIST" ]; then exit 0; fi
           # must-fail: the gate plants a term from the secret; the scan has to turn red, then pass once it is gone
           wj run --interpret tools/private_names_gate.wj --plant planted-private-name.md
           if wj run --interpret tools/private_names_gate.wj .; then

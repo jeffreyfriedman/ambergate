@@ -1,4 +1,4 @@
-//! Amberlit: an agent-first web browser engine.
+//! Ambergate: an agent-first web browser engine.
 //!
 //! The core is a staged pipeline (bytes, tokens, DOM, style, layout, display list, pixels); the edges are ports.
 //! Each stage is a function of its inputs plus the ports it is handed, so a page load is deterministic and can be

@@ -1,6 +1,6 @@
 # Roadmap
 
-Amberlit climbs a ladder. Each rung is useful on its own, and each has numeric gates: a rung is reached when its
+Ambergate climbs a ladder. Each rung is useful on its own, and each has numeric gates: a rung is reached when its
 numbers are met in CI, not when its features are written. Conformance numbers come from html5lib-tests and the
 web-platform-tests (WPT) at the commits pinned in `tools/fetch-conformance.sh`.
 

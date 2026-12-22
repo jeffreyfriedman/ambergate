@@ -1,8 +1,8 @@
-# Amberlit
+# Ambergate
 
 **An agent-first web browser engine, written in Windjammer.**
 
-Amberlit loads, parses, styles and lays out real web pages for software that browses on someone's behalf: test
+Ambergate loads, parses, styles and lays out real web pages for software that browses on someone's behalf: test
 runners, crawlers, research tools and AI agents. It is built for them from the first line, and it grows, rung by rung,
 toward a browser people use every day.
 
@@ -28,12 +28,12 @@ gates are in place; the URL parser and the HTML tokenizer are the first pipeline
 
 ## Try it
 
-Amberlit is a Windjammer package. With the pinned `wj` (see "Toolchain" below):
+Ambergate is a Windjammer package. With the pinned `wj` (see "Toolchain" below):
 
 ```sh
 wj test --interpret                                   # run the test suite in the interpreter
-wj run --interpret --bin amberlit . version           # amberlit 0.1.0
-wj run --interpret --bin amberlit . parse-html page.html
+wj run --interpret --bin ambergate . version           # ambergate 0.1.0
+wj run --interpret --bin ambergate . parse-html page.html
 tools/fetch-conformance.sh                            # html5lib-tests and WPT subsets into .cache/
 ```
 
