@@ -23,7 +23,15 @@ PY
     if [ "$rc" -ne 0 ]; then
         mv "$file.orig" "$file"; echo "MUTANT $name: pattern not found"; FAIL=1; return
     fi
-    if "$WJ" test --interpret -j 2 --timeout 20 "$target" >/dev/null 2>&1; then
+    if [ "$target" = "tools/private_names_gate.wj" ]; then
+        # The gate's own self-test is its suite: killed only when it reports a self-test FAIL line.
+        out=$(AMBERGATE_FORK_PR=true AMBERGATE_DENYLIST= "$WJ" run --interpret "$target" --self-test 2>&1)
+        if echo "$out" | grep -q "self-test FAIL"; then
+            echo "MUTANT $name: killed"
+        else
+            echo "MUTANT $name: SURVIVED (self-test stayed green)"; FAIL=1
+        fi
+    elif "$WJ" test --interpret -j 2 --timeout 20 "$target" >/dev/null 2>&1; then
         echo "MUTANT $name: SURVIVED (suite stayed green)"; FAIL=1
     else
         echo "MUTANT $name: killed"
@@ -75,5 +83,9 @@ run_mutant src/html/tree_quirks.wj 'p.starts_with("-//w3c//dtd xhtml 1.0 framese
 run_mutant src/html/tree_quirks.wj 'p == "-//w3o//dtd w3 html strict 3.0//en//" || ' '' quirks-exact-public-id tests/html/tree_quirks_test.wj
 run_mutant src/html/tree_quirks.wj 'if !has_system && (p.starts_with("-//w3c//dtd html 4.01 frameset//")' 'if has_system && (p.starts_with("-//w3c//dtd html 4.01 frameset//")' quirks-401-system-id-polarity tests/html/tree_quirks_test.wj
 run_mutant src/html/tree_quirks.wj '"-//ietf//dtd html//",' '"-//zzz//",' quirks-prefix-table-entry tests/html/tree_quirks_test.wj
+# Private-names gate: with the tracker-id check disabled, its self-test must go red.
+run_mutant tools/private_names_gate.wj "if tracker_at(c, i) {
+                return line_no" "if false && tracker_at(c, i) {
+                return line_no" tracker-id-check-disabled tools/private_names_gate.wj
 if [ "$FAIL" -ne 0 ]; then echo "must-fail gate: FAILED"; exit 1; fi
 echo "must-fail gate: ok"

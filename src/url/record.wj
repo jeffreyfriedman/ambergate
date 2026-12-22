@@ -90,14 +90,14 @@ impl Url {
     pub fn serialize(self, exclude_fragment: bool) -> string {
         let mut out = "${self.scheme}:"
         if self.has_host {
-            // t-8a27b0: push_str, not +=, in a branch (checker WJ0003 false positive)
+            // push_str, not +=, in a branch: checker WJ0003 false positive on += of a literal in if/else; revert when the toolchain fixes it
             out.push_str("//")
             if self.includes_credentials() {
                 out += self.username
                 if self.password.len() > 0 {
                     out += ":${self.password}"
                 }
-                // t-8a27b0: push_str, not +=, in a branch (checker WJ0003 false positive)
+                // push_str, not +=, in a branch: checker WJ0003 false positive on += of a literal in if/else; revert when the toolchain fixes it
                 out.push_str("@")
             }
             out += self.host
@@ -105,7 +105,7 @@ impl Url {
                 out += ":${self.port}"
             }
         } else if !self.opaque_path && self.path.len() > 1 && self.path[0] == "" {
-            // t-8a27b0: push_str, not +=, in a branch (checker WJ0003 false positive)
+            // push_str, not +=, in a branch: checker WJ0003 false positive on += of a literal in if/else; revert when the toolchain fixes it
             out.push_str("/.")
         }
         out += self.serialize_path()
