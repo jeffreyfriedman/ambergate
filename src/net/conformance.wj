@@ -1,0 +1,209 @@
+//! Conformance runners for the WPT mimesniff (`mime-types.json`) and fetch (`data-urls.json`, `base64.json`)
+//! suites. Data comes from tools/fetch-conformance.sh (gitignored cache), never from the repo. The runners live
+//! under src/ for the same reason src/url/conformance.wj does: test modules cannot import each other yet.
+
+use std::fs
+use std::json
+use crate::conformance::cache::suite_dir
+use crate::net::mime
+use crate::net::data_url
+use crate::url::parser::parse
+use crate::url::conformance::Report
+
+fn read_json(path: string) -> Result<json.Value, string> {
+    let text = fs.read_to_string(path)?
+    json.parse(text)
+}
+
+fn str_or_null(v: json.Value, key: string) -> Option<string> {
+    match json.get(v, key) {
+        Some(f) => json.as_str(f),
+        None => None,
+    }
+}
+
+/// mime-types.json: parse each input and compare the serialization with `output` (null means failure).
+pub fn mime_types_report() -> Result<Report, string> {
+    mime_file_report("mime-types.json")
+}
+
+/// generated-mime-types.json: the same shape, one case per code point class.
+pub fn generated_mime_types_report() -> Result<Report, string> {
+    mime_file_report("generated-mime-types.json")
+}
+
+fn sorted_join(items: Vec<string>) -> string {
+    let mut v: Vec<string> = []
+    for s in items { v.push(s) }
+    v.sort()
+    v.join("|")
+}
+
+/// mime-groups.json: each case lists the groups a parsed type belongs to.
+pub fn mime_groups_report() -> Result<Report, string> {
+    let dir = suite_dir("wpt")?
+    let doc = read_json("${dir}/mimesniff/mime-types/resources/mime-groups.json")?
+    let mut report = Report { total: 0, passed: 0, failures: [] }
+    let mut i = 0
+    while i < json.len(doc) {
+        let v = json.get_index(doc, i) ?? doc
+        i += 1
+        if json.is_string(v) { continue }
+        report.total += 1
+        let input = str_or_null(v, "input") ?? ""
+        let arr = json.get(v, "groups") ?? v
+        let mut want: Vec<string> = []
+        let mut k = 0
+        while k < json.len(arr) {
+            want.push(json.as_str(json.get_index(arr, k) ?? arr) ?? "")
+            k += 1
+        }
+        let got = match mime::parse(input) {
+            Some(m) => m.groups(),
+            None => [],
+        }
+        if sorted_join(got) == sorted_join(want) {
+            report.passed += 1
+        } else {
+            report.failures.push("${input}: want ${sorted_join(want)} got ${sorted_join(got)}")
+        }
+    }
+    Ok(report)
+}
+
+fn mime_file_report(file: string) -> Result<Report, string> {
+    let dir = suite_dir("wpt")?
+    let doc = read_json("${dir}/mimesniff/mime-types/resources/${file}")?
+    let mut report = Report { total: 0, passed: 0, failures: [] }
+    let mut i = 0
+    while i < json.len(doc) {
+        let v = json.get_index(doc, i) ?? doc
+        i += 1
+        if json.is_string(v) { continue }
+        report.total += 1
+        let input = str_or_null(v, "input") ?? ""
+        let want = str_or_null(v, "output")
+        let got = match mime::parse(input) {
+            Some(m) => Some(m.serialize()),
+            None => None,
+        }
+        let same = match want {
+            Some(w) => match got {
+                Some(g) => g == w,
+                None => false,
+            },
+            None => match got {
+                Some(_) => false,
+                None => true,
+            },
+        }
+        if same {
+            report.passed += 1
+        } else {
+            report.failures.push("${input}: want ${want ?? "failure"} got ${got ?? "failure"}")
+        }
+    }
+    Ok(report)
+}
+
+fn bytes_text(v: Vec<int>) -> string {
+    let mut s = ""
+    for b in v { s += "${b} " }
+    s
+}
+
+/// data-urls.json: each case is [url, mime or null, [body bytes]].
+pub fn data_urls_report() -> Result<Report, string> {
+    let dir = suite_dir("wpt")?
+    let doc = read_json("${dir}/fetch/data-urls/resources/data-urls.json")?
+    let mut report = Report { total: 0, passed: 0, failures: [] }
+    let mut i = 0
+    while i < json.len(doc) {
+        let c = json.get_index(doc, i) ?? doc
+        i += 1
+        report.total += 1
+        let input = json.as_str(json.get_index(c, 0) ?? c) ?? ""
+        let want_mime = json.get_index(c, 1)
+        let mut expect_failure = true
+        let mut want_body: Vec<int> = []
+        let mut want_type = ""
+        match want_mime {
+            Some(m) => {
+                if json.is_string(m) {
+                    expect_failure = false
+                    want_type = json.as_str(m) ?? ""
+                    let arr = json.get_index(c, 2) ?? c
+                    let mut k = 0
+                    while k < json.len(arr) {
+                        want_body.push((json.as_i64(json.get_index(arr, k) ?? arr) ?? -1) as int)
+                        k += 1
+                    }
+                }
+            },
+            None => {},
+        }
+        let why = match parse(input) {
+            Err(_) => if expect_failure { "" } else { "URL parse failed" },
+            Ok(u) => match data_url::process(u) {
+                None => if expect_failure { "" } else { "processor failed" },
+                Some(d) => if expect_failure {
+                    "expected failure"
+                } else if d.mime.serialize() != want_type {
+                    "mime: want ${want_type} got ${d.mime.serialize()}"
+                } else if bytes_text(d.body) != bytes_text(want_body) {
+                    "body: want ${bytes_text(want_body)} got ${bytes_text(d.body)}"
+                } else {
+                    ""
+                },
+            },
+        }
+        if why == "" {
+            report.passed += 1
+        } else {
+            report.failures.push("${input}: ${why}")
+        }
+    }
+    Ok(report)
+}
+
+/// base64.json: each case is [input, bytes or null].
+pub fn base64_report() -> Result<Report, string> {
+    let dir = suite_dir("wpt")?
+    let doc = read_json("${dir}/fetch/data-urls/resources/base64.json")?
+    let mut report = Report { total: 0, passed: 0, failures: [] }
+    let mut i = 0
+    while i < json.len(doc) {
+        let c = json.get_index(doc, i) ?? doc
+        i += 1
+        report.total += 1
+        let input = json.as_str(json.get_index(c, 0) ?? c) ?? ""
+        let want = json.get_index(c, 1) ?? c
+        let mut input_bytes: Vec<int> = []
+        for ch in input.chars() { input_bytes.push(ch as int) }
+        let got = data_url::forgiving_base64_decode(input_bytes)
+        let mut ok = false
+        if json.is_array(want) {
+            let mut wb: Vec<int> = []
+            let mut k = 0
+            while k < json.len(want) {
+                wb.push((json.as_i64(json.get_index(want, k) ?? want) ?? -1) as int)
+                k += 1
+            }
+            ok = match got {
+                Some(g) => bytes_text(g) == bytes_text(wb),
+                None => false,
+            }
+        } else {
+            ok = match got {
+                Some(_) => false,
+                None => true,
+            }
+        }
+        if ok {
+            report.passed += 1
+        } else {
+            report.failures.push("${input}: mismatch")
+        }
+    }
+    Ok(report)
+}

@@ -2,6 +2,10 @@
 //! the exit status, so every command is testable without starting a process.
 
 use std::fs
+use std::env
+use crate::ports::Fetcher
+use crate::shell::extract_cmd
+use crate::shell::file_fetcher::file_fetcher
 
 pub struct CliOutcome {
     pub stdout: string,
@@ -11,7 +15,7 @@ pub struct CliOutcome {
 
 pub const VERSION: string = "0.1.0"
 
-pub const USAGE: string = "usage: ambergate <command>\n\ncommands:\n  version            print the engine version\n  parse-html <file>  parse an HTML file (the parser lands in milestone M0)"
+pub const USAGE: string = "usage: ambergate <command>\n\ncommands:\n  version            print the engine version\n  parse-html <file>  parse an HTML file (the parser lands in milestone M0)\n  extract <url-or-file> [--format text|markdown|outline|json] [--allow <origin>]...\n                     fetch, parse and extract a page"
 
 fn ok(text: string) -> CliOutcome {
     CliOutcome { stdout: text, stderr: "", status: 0 }
@@ -22,6 +26,16 @@ fn fail(text: string, status: int) -> CliOutcome {
 }
 
 pub fn run_cli(args: Vec<string>) -> CliOutcome {
+    let cwd = match env.current_dir() {
+        Ok(d) => d,
+        Err(_) => "/",
+    }
+    run_cli_with(args, file_fetcher(), cwd, extract_cmd::decode_utf8)
+}
+
+/// `run_cli` over an explicit inner Fetcher, working directory and decoder: tests pass an in-memory Fetcher, and the
+/// encoding stage passes its own decoder.
+pub fn run_cli_with<F: Fetcher>(args: Vec<string>, fetcher: F, cwd: string, decoder: extract_cmd::Decoder) -> CliOutcome {
     if args.len() == 0 {
         return fail(USAGE, 2)
     }
@@ -37,6 +51,11 @@ pub fn run_cli(args: Vec<string>) -> CliOutcome {
             return fail("usage: ambergate parse-html <file>", 2)
         }
         return parse_html(args[1])
+    }
+    if cmd == "extract" {
+        let rest = args[1..args.len()].to_vec()
+        let r = extract_cmd::run_extract_with(rest, fetcher, cwd, decoder)
+        return CliOutcome { stdout: r.stdout, stderr: r.stderr, status: r.status }
     }
     fail("ambergate: unknown command `${cmd}`\n${USAGE}", 2)
 }

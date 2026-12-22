@@ -1,3 +1,21 @@
-//! Networking above the Fetcher port: the Fetch Standard algorithm (requests, responses, redirects, CORS, caching
-//! policy), cookies and MIME sniffing. Every outbound byte leaves through the session's Fetcher, which enforces its
-//! capability grants.
+//! Networking above the Fetcher port. Every outbound byte leaves through the session's Fetcher, which enforces its
+//! capability grants, and every URL decision is made on a parsed URL from `src/url`.
+//!
+//! - `fetch`: the Fetch Standard algorithm: scheme dispatch, `data:` and `about:blank` in place, and redirect
+//!   handling (301/302/303/307/308 method rules, a limit of 20, Location resolved through `url`).
+//! - `request`: the Request and Response models, the supplied MIME type and the transport-encoding label.
+//! - `headers`: case-insensitive header list helpers.
+//! - `mime`: MIME type parse, essence, parameters, serialization, and "extract a MIME type".
+//! - `sniff`: the computed MIME type from the supplied type and the first bytes (HTML, XML, text, binary, images).
+//! - `data_url`: the `data:` URL processor and forgiving base64.
+//! - `conformance`: runners for the WPT mimesniff and fetch data-url suites.
+//!
+//! Follow-ups: CORS, cookies, the HTTP cache, credentials, referrer policy, streaming bodies, feed sniffing.
+
+pub mod headers
+pub mod mime
+pub mod sniff
+pub mod data_url
+pub mod request
+pub mod fetch
+pub mod conformance

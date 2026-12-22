@@ -1,0 +1,195 @@
+//! Content sniffing per the WHATWG MIME Sniffing Standard (section 7): the computed MIME type of a resource from
+//! its supplied `Content-Type` and its first bytes. Covers the rules for an unknown or missing type (HTML, XML,
+//! PDF, PostScript, byte order marks, common image, audio, video and archive signatures, then text versus binary),
+//! the Apache-bug rule for `text/plain`, and signature checks for supplied image, audio and video types. Feed
+//! detection and the pattern-matching algorithm for scripts and styles are not part of this stage.
+
+use crate::net::mime
+use crate::net::mime::MimeType
+
+/// The standard examines at most this many bytes.
+pub const RESOURCE_HEADER_LEN: int = 1445
+
+fn is_ws_byte(b: int) -> bool {
+    b == 9 || b == 10 || b == 12 || b == 13 || b == 32
+}
+
+fn lower(b: int) -> int {
+    if b >= 65 && b <= 90 { b + 32 } else { b }
+}
+
+fn byte_at(bytes: Vec<int>, i: int) -> int {
+    if i < bytes.len() as int { bytes[i] } else { -1 }
+}
+
+/// True when `bytes` at `at` matches `pattern` exactly (a `?` in the pattern matches any byte).
+fn matches_at(bytes: Vec<int>, at: int, pattern: string) -> bool {
+    let mut i = 0
+    for ch in pattern.chars() {
+        let b = byte_at(bytes, at + i)
+        if b < 0 { return false }
+        if ch != '?' && b != (ch as int) { return false }
+        i += 1
+    }
+    true
+}
+
+fn matches_prefix(bytes: Vec<int>, pattern: string) -> bool {
+    matches_at(bytes, 0, pattern)
+}
+
+/// ASCII case-insensitive match of `tag` at `at`, followed by a tag-terminating byte (space or `>`).
+fn html_tag_at(bytes: Vec<int>, at: int, tag: string) -> bool {
+    let mut i = 0
+    for ch in tag.chars() {
+        let b = byte_at(bytes, at + i)
+        if b < 0 || lower(b) != lower(ch as int) { return false }
+        i += 1
+    }
+    let t = byte_at(bytes, at + i)
+    t == 32 || t == 62
+}
+
+fn matches_ci_at(bytes: Vec<int>, at: int, pattern: string) -> bool {
+    let mut i = 0
+    for ch in pattern.chars() {
+        let b = byte_at(bytes, at + i)
+        if b < 0 || lower(b) != lower(ch as int) { return false }
+        i += 1
+    }
+    true
+}
+
+fn skip_ws(bytes: Vec<int>) -> int {
+    let mut i = 0
+    while i < bytes.len() as int && is_ws_byte(bytes[i]) { i += 1 }
+    i
+}
+
+fn html_tags() -> Vec<string> {
+    ["<!DOCTYPE HTML", "<HTML", "<HEAD", "<SCRIPT", "<IFRAME", "<H1", "<DIV", "<FONT", "<TABLE", "<A", "<STYLE",
+     "<TITLE", "<B", "<BODY", "<BR", "<P"]
+}
+
+/// A binary data byte: C0 controls other than tab, line feed, form feed, carriage return and escape.
+pub fn is_binary_byte(b: int) -> bool {
+    (b >= 0 && b <= 8) || b == 11 || (b >= 14 && b <= 26) || (b >= 28 && b <= 31)
+}
+
+fn has_bom(bytes: Vec<int>) -> bool {
+    matches_prefix(bytes, "\u{FE}\u{FF}") || matches_prefix(bytes, "\u{FF}\u{FE}") || matches_prefix(bytes, "\u{EF}\u{BB}\u{BF}")
+}
+
+/// "Rules for distinguishing if a resource is text or binary".
+pub fn text_or_binary(bytes: Vec<int>) -> string {
+    if has_bom(bytes) { return "text/plain" }
+    for b in bytes {
+        if is_binary_byte(b) { return "application/octet-stream" }
+    }
+    "text/plain"
+}
+
+/// The HTML, XML, PDF and PostScript signatures that the unknown-type table lists with leading whitespace ignored.
+fn markup_signature(bytes: Vec<int>) -> string {
+    let at = skip_ws(bytes)
+    for tag in html_tags() {
+        if html_tag_at(bytes, at, tag) { return "text/html" }
+    }
+    if matches_at(bytes, at, "<!--") { return "text/html" }
+    if matches_at(bytes, at, "<?xml") { return "text/xml" }
+    ""
+}
+
+/// Image signatures (MIME Sniffing 6.1); "" when none matches.
+pub fn image_signature(bytes: Vec<int>) -> string {
+    if matches_prefix(bytes, "\u{0}\u{0}\u{1}\u{0}") { return "image/x-icon" }
+    if matches_prefix(bytes, "\u{0}\u{0}\u{2}\u{0}") { return "image/x-icon" }
+    if matches_prefix(bytes, "BM") { return "image/bmp" }
+    if matches_prefix(bytes, "GIF87a") || matches_prefix(bytes, "GIF89a") { return "image/gif" }
+    if matches_prefix(bytes, "RIFF") && matches_at(bytes, 8, "WEBPVP") { return "image/webp" }
+    if matches_prefix(bytes, "\u{89}PNG\r\n\u{1A}\n") { return "image/png" }
+    if matches_prefix(bytes, "\u{FF}\u{D8}\u{FF}") { return "image/jpeg" }
+    ""
+}
+
+/// Audio and video signatures (MIME Sniffing 6.2); "" when none matches.
+pub fn audio_video_signature(bytes: Vec<int>) -> string {
+    if matches_prefix(bytes, ".snd") { return "audio/basic" }
+    if matches_prefix(bytes, "FORM") && matches_at(bytes, 8, "AIFF") { return "audio/aiff" }
+    if matches_prefix(bytes, "ID3") { return "audio/mpeg" }
+    if matches_prefix(bytes, "OggS\u{0}") { return "application/ogg" }
+    if matches_prefix(bytes, "MThd\u{0}\u{0}\u{0}\u{6}") { return "audio/midi" }
+    if matches_prefix(bytes, "RIFF") && matches_at(bytes, 8, "AVI ") { return "video/avi" }
+    if matches_prefix(bytes, "RIFF") && matches_at(bytes, 8, "WAVE") { return "audio/wave" }
+    if matches_prefix(bytes, "\u{1A}\u{45}\u{DF}\u{A3}") { return "video/webm" }
+    ""
+}
+
+fn archive_signature(bytes: Vec<int>) -> string {
+    if matches_prefix(bytes, "\u{1F}\u{8B}\u{8}") { return "application/x-gzip" }
+    if matches_prefix(bytes, "PK\u{3}\u{4}") { return "application/zip" }
+    if matches_prefix(bytes, "Rar!\u{1A}\u{7}\u{0}") { return "application/x-rar-compressed" }
+    if matches_prefix(bytes, "\u{0}asm") { return "application/wasm" }
+    ""
+}
+
+/// "Rules for identifying an unknown MIME type" with the sniff-scripts flag set.
+pub fn identify_unknown(bytes0: Vec<int>) -> string {
+    let mut bytes: Vec<int> = []
+    for b in bytes0 {
+        if (bytes.len() as int) < RESOURCE_HEADER_LEN { bytes.push(b) }
+    }
+    let m = markup_signature(bytes)
+    if m != "" { return m }
+    if matches_prefix(bytes, "%PDF-") { return "application/pdf" }
+    if matches_prefix(bytes, "%!PS-Adobe-") { return "application/postscript" }
+    if has_bom(bytes) { return "text/plain" }
+    let img = image_signature(bytes)
+    if img != "" { return img }
+    let av = audio_video_signature(bytes)
+    if av != "" { return av }
+    let ar = archive_signature(bytes)
+    if ar != "" { return ar }
+    text_or_binary(bytes)
+}
+
+/// The four `Content-Type` values (exact bytes, as received) that older Apache servers attach to every file, which
+/// the standard treats as "probably mislabeled", so the body decides between text and binary.
+pub fn is_apache_bug_value(raw: string) -> bool {
+    raw == "text/plain" || raw == "text/plain; charset=ISO-8859-1" || raw == "text/plain; charset=iso-8859-1"
+        || raw == "text/plain; charset=UTF-8"
+}
+
+/// The computed MIME type, serialized. `raw_content_type` is the response's `Content-Type` header values combined
+/// as received ("" when the header is missing); `nosniff` is true for `X-Content-Type-Options: nosniff`.
+pub fn computed_type(raw_content_type: string, bytes: Vec<int>, nosniff: bool) -> string {
+    let supplied = mime::extract(raw_content_type)
+    match supplied {
+        None => {
+            if nosniff { return "" }
+            identify_unknown(bytes)
+        },
+        Some(m) => {
+            let e = m.essence()
+            if e == "unknown/unknown" || e == "application/unknown" || e == "*/*" {
+                if nosniff { return m.serialize() }
+                return identify_unknown(bytes)
+            }
+            if nosniff { return m.serialize() }
+            if is_apache_bug_value(raw_content_type) { return text_or_binary(bytes) }
+            if m.is_xml() { return m.serialize() }
+            if m.is_html() { return m.serialize() }
+            if m.is_image() {
+                let img = image_signature(bytes)
+                if img != "" { return img }
+                return m.serialize()
+            }
+            if m.is_audio_or_video() {
+                let av = audio_video_signature(bytes)
+                if av != "" { return av }
+                return m.serialize()
+            }
+            m.serialize()
+        },
+    }
+}

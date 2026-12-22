@@ -1,0 +1,310 @@
+use crate::ports::fetcher::Fetcher
+use crate::ports::fetcher::FetchRequest
+use crate::ports::fetcher::FetchError
+use crate::ports::fetcher::FetchResponse
+use crate::ports::fetcher::Header
+use crate::ports::fetcher::memory_fetcher
+use crate::ports::fetcher::MemoryFetcher
+use crate::ports::fetcher::grants
+use crate::ports::fetcher::guarded
+use crate::ports::fetcher::ok_response
+use crate::net::fetch
+use crate::net::request::new_request
+use crate::net::request::Request
+use crate::net::request::RedirectMode
+use crate::net::request::NetworkError
+
+fn redirect(status: int, location: string) -> FetchResponse {
+    FetchResponse { status: status, headers: [Header { name: "Location", value: location }], body: [] }
+}
+
+fn page(body: string, content_type: string) -> FetchResponse {
+    FetchResponse {
+        status: 200,
+        headers: [Header { name: "Content-Type", value: content_type }],
+        body: body.as_bytes().to_vec(),
+    }
+}
+
+fn body_text(b: Vec<int>) -> string {
+    let mut s = ""
+    for x in b { s += "${x},"}
+    s
+}
+
+@test
+fn test_plain_get_returns_the_response_and_its_encoding_label() {
+    let mut f = memory_fetcher()
+    f.route("https://a.example/", page("hi", "text/html; charset=Shift_JIS"))
+    match fetch::fetch(f, new_request("https://a.example/")) {
+        Ok(r) => {
+            assert_eq(r.status, 200)
+            assert(r.ok(), "2xx")
+            assert(!r.redirected, "no redirect")
+            assert_eq(r.transport_encoding(), "Shift_JIS")
+            assert_eq(body_text(r.body), "104,105,")
+        },
+        Err(e) => assert(false, e.message),
+    }
+}
+
+@test
+fn test_unroutable_url_is_a_network_error() {
+    let f = memory_fetcher()
+    match fetch::fetch(f, new_request("https://nowhere.example/")) {
+        Ok(_) => assert(false, "must fail"),
+        Err(e) => assert(e.message.contains("unavailable"), e.message),
+    }
+}
+
+@test
+fn test_redirect_resolves_relative_location_and_records_the_chain() {
+    let mut f = memory_fetcher()
+    f.route("https://a.example/one/start", redirect(302, "../two?x=1"))
+    f.route("https://a.example/two?x=1", ok_response("done"))
+    match fetch::fetch(f, new_request("https://a.example/one/start")) {
+        Ok(r) => {
+            assert(r.redirected, "redirected")
+            assert_eq(r.url, "https://a.example/two?x=1")
+            assert_eq(r.url_list.len(), 2)
+        },
+        Err(e) => assert(false, e.message),
+    }
+}
+
+fn chain(n: int) -> MemoryFetcher {
+    let mut f = memory_fetcher()
+    let mut i = 0
+    while i < n {
+        f.route("https://a.example/r${i}", redirect(301, "/r${i + 1}"))
+        i += 1
+    }
+    f.route("https://a.example/r${n}", ok_response("end"))
+    f
+}
+
+@test
+fn test_twenty_redirects_are_followed() {
+    match fetch::fetch(chain(20), new_request("https://a.example/r0")) {
+        Ok(r) => assert_eq(r.url, "https://a.example/r20"),
+        Err(e) => assert(false, e.message),
+    }
+}
+
+@test
+fn test_the_twenty_first_redirect_is_a_network_error() {
+    match fetch::fetch(chain(21), new_request("https://a.example/r0")) {
+        Ok(_) => assert(false, "21 redirects must fail"),
+        Err(e) => assert(e.message.contains("too many redirects"), e.message),
+    }
+}
+
+fn post_request(url: string) -> Request {
+    let mut r = new_request(url)
+    r.method = "POST"
+    r.body = [97, 98]
+    r.headers = [Header { name: "Content-Type", value: "text/plain" }, Header { name: "X-Keep", value: "1" }]
+    r
+}
+
+// A Fetcher that keeps every full request it was given, for header and body assertions.
+struct Recorder {
+    routes: Vec<(string, FetchResponse)>,
+    seen: Vec<FetchRequest>,
+}
+
+impl Fetcher for Recorder {
+    fn fetch(self, request: FetchRequest) -> Result<FetchResponse, FetchError> {
+        self.seen.push(FetchRequest {
+            method: request.method,
+            url: request.url,
+            headers: request.headers,
+            body: request.body,
+        })
+        for r in self.routes {
+            if r.0 == request.url {
+                return Ok(FetchResponse { status: r.1.status, headers: r.1.headers, body: r.1.body })
+            }
+        }
+        Err(FetchError::Unavailable(request.url))
+    }
+}
+
+fn recorder(routes: Vec<(string, FetchResponse)>) -> Recorder {
+    Recorder { routes: routes, seen: [] }
+}
+
+fn header_names(r: FetchRequest) -> string {
+    let mut s = ""
+    for h in r.headers { s += "${h.name};" }
+    s
+}
+
+@test
+fn test_303_turns_post_into_get_and_drops_body_and_content_headers() {
+    let probe = recorder([
+        ("https://a.example/form", redirect(303, "/done")),
+        ("https://a.example/done", ok_response("ok")),
+    ])
+    match fetch::fetch(probe, post_request("https://a.example/form")) {
+        Ok(_) => {},
+        Err(e) => assert(false, e.message),
+    }
+    assert_eq(probe.seen[0].method, "POST")
+    assert_eq(probe.seen[0].body.len(), 2)
+    assert_eq(probe.seen[1].method, "GET")
+    assert_eq(probe.seen[1].body.len(), 0)
+    assert_eq(header_names(probe.seen[1]), "X-Keep;")
+}
+
+@test
+fn test_307_and_308_keep_method_body_and_headers() {
+    let probe = recorder([
+        ("https://a.example/form", redirect(307, "/b")),
+        ("https://a.example/b", redirect(308, "/c")),
+        ("https://a.example/c", ok_response("ok")),
+    ])
+    match fetch::fetch(probe, post_request("https://a.example/form")) {
+        Ok(_) => {},
+        Err(e) => assert(false, e.message),
+    }
+    assert_eq(probe.seen.len(), 3)
+    assert_eq(probe.seen[1].method, "POST")
+    assert_eq(probe.seen[2].method, "POST")
+    assert_eq(probe.seen[2].body.len(), 2)
+    assert_eq(header_names(probe.seen[2]), "Content-Type;X-Keep;")
+}
+
+@test
+fn test_302_after_post_becomes_get() {
+    let probe = recorder([
+        ("https://a.example/form", redirect(302, "/b")),
+        ("https://a.example/b", ok_response("ok")),
+    ])
+    match fetch::fetch(probe, post_request("https://a.example/form")) {
+        Ok(_) => {},
+        Err(e) => assert(false, e.message),
+    }
+    assert_eq(probe.seen[1].method, "GET")
+}
+
+@test
+fn test_301_and_302_change_post_to_get_but_not_put() {
+    assert(fetch::redirect_changes_method(301, "POST"), "301 POST")
+    assert(fetch::redirect_changes_method(302, "POST"), "302 POST")
+    assert(!fetch::redirect_changes_method(301, "PUT"), "301 PUT")
+    assert(fetch::redirect_changes_method(303, "PUT"), "303 PUT")
+    assert(!fetch::redirect_changes_method(303, "HEAD"), "303 HEAD")
+    assert(!fetch::redirect_changes_method(307, "POST"), "307 POST")
+}
+
+@test
+fn test_redirect_modes_manual_and_error() {
+    let mut f = memory_fetcher()
+    f.route("https://a.example/r", redirect(302, "/x"))
+    let mut m = new_request("https://a.example/r")
+    m.redirect = RedirectMode::Manual
+    match fetch::fetch(f, m) {
+        Ok(r) => assert_eq(r.status, 302),
+        Err(e) => assert(false, e.message),
+    }
+    let mut g = memory_fetcher()
+    g.route("https://a.example/r", redirect(302, "/x"))
+    let mut e2 = new_request("https://a.example/r")
+    e2.redirect = RedirectMode::Error
+    match fetch::fetch(g, e2) {
+        Ok(_) => assert(false, "error mode must fail"),
+        Err(e) => assert(e.message.contains("redirect"), e.message),
+    }
+}
+
+@test
+fn test_redirect_to_a_non_http_scheme_fails() {
+    let mut f = memory_fetcher()
+    f.route("https://a.example/r", redirect(302, "data:text/plain,hi"))
+    match fetch::fetch(f, new_request("https://a.example/r")) {
+        Ok(_) => assert(false, "must fail"),
+        Err(e) => assert(e.message.contains("non-HTTP"), e.message),
+    }
+}
+
+@test
+fn test_redirect_without_location_returns_the_response() {
+    let mut f = memory_fetcher()
+    f.route("https://a.example/r", FetchResponse { status: 302, headers: [], body: [] })
+    match fetch::fetch(f, new_request("https://a.example/r")) {
+        Ok(r) => assert_eq(r.status, 302),
+        Err(e) => assert(false, e.message),
+    }
+}
+
+@test
+fn test_fragment_carries_through_a_redirect() {
+    let mut f = memory_fetcher()
+    f.route("https://a.example/r", redirect(302, "/x"))
+    f.route("https://a.example/x", ok_response("ok"))
+    match fetch::fetch(f, new_request("https://a.example/r#frag")) {
+        Ok(r) => assert_eq(r.url, "https://a.example/x#frag"),
+        Err(e) => assert(false, e.message),
+    }
+}
+
+@test
+fn test_every_redirect_hop_passes_the_capability_grant() {
+    let mut inner = memory_fetcher()
+    inner.route("https://a.example/r", redirect(302, "https://evil.example/x"))
+    inner.route("https://evil.example/x", ok_response("secret"))
+    let g = guarded(inner, grants(["https://a.example"]))
+    match fetch::fetch(g, new_request("https://a.example/r")) {
+        Ok(_) => assert(false, "the second hop is outside the grant"),
+        Err(e) => assert(e.message.contains("denied"), e.message),
+    }
+}
+
+@test
+fn test_cross_origin_redirect_drops_authorization_but_same_origin_keeps_it() {
+    let probe = recorder([
+        ("https://a.example/r", redirect(302, "/same")),
+        ("https://a.example/same", redirect(302, "https://b.example/x")),
+        ("https://b.example/x", ok_response("ok")),
+    ])
+    let mut req = new_request("https://a.example/r")
+    req.headers = [Header { name: "Authorization", value: "t" }, Header { name: "X-Other", value: "1" }]
+    match fetch::fetch(probe, req) {
+        Ok(r) => assert_eq(r.url, "https://b.example/x"),
+        Err(e) => assert(false, e.message),
+    }
+    assert_eq(header_names(probe.seen[1]), "Authorization;X-Other;")
+    assert_eq(header_names(probe.seen[2]), "X-Other;")
+}
+
+@test
+fn test_data_url_is_handled_without_the_fetcher() {
+    let f = memory_fetcher()
+    match fetch::fetch(f, new_request("data:text/html;charset=utf-8,<p>hi")) {
+        Ok(r) => {
+            assert_eq(r.status, 200)
+            assert_eq(r.transport_encoding(), "utf-8")
+            assert_eq(body_text(r.body), "60,112,62,104,105,")
+        },
+        Err(e) => assert(false, e.message),
+    }
+    assert_eq(f.log.len(), 0)
+}
+
+@test
+fn test_about_blank_and_unsupported_schemes() {
+    let f = memory_fetcher()
+    match fetch::fetch(f, new_request("about:blank")) {
+        Ok(r) => assert_eq(r.status, 200),
+        Err(e) => assert(false, e.message),
+    }
+    match fetch::fetch(f, new_request("ftp://a.example/x")) {
+        Ok(_) => assert(false, "ftp is not supported"),
+        Err(e) => assert(e.message.contains("unsupported scheme"), e.message),
+    }
+    match fetch::fetch(f, new_request("not a url")) {
+        Ok(_) => assert(false, "invalid"),
+        Err(e) => assert(e.message.contains("invalid URL"), e.message),
+    }
+}

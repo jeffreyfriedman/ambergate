@@ -1,0 +1,193 @@
+//! `ambergate extract <url-or-file> [--format text|markdown|outline|json] [--allow <origin>]...`: fetch, decode,
+//! parse, extract. The page is fetched through the Fetcher port with a capability grant that names exactly what the
+//! command line asked for (the origin of the URL, or the one file), plus any `--allow` origins for redirects. The
+//! decoder is a parameter: `decode_utf8` is the default, and the encoding stage plugs in through `run_extract_with`.
+
+use crate::ports::fetcher::Fetcher
+use crate::ports::fetcher::grants
+use crate::ports::fetcher::guarded
+use crate::net::fetch
+use crate::net::request::new_request
+use crate::net::request::Response
+use crate::net::sniff
+use crate::net::mime
+use crate::html::parse::parse_document
+use crate::extract::text
+use crate::extract::markdown
+use crate::extract::outline
+use crate::url::parser::parse
+use crate::url::parser::parse_relative
+use crate::url::origin::origin
+use crate::url::codepoints::utf8_decode
+use crate::url::codepoints::from_cps
+use crate::url::codepoints::cp_str
+use crate::url::codepoints::to_cps
+
+pub const EXTRACT_USAGE: string = "usage: ambergate extract <url-or-file> [--format text|markdown|outline|json] [--allow <origin>]..."
+
+/// Turns the body bytes and the transport-layer encoding label (the `charset` parameter, "" when absent) into text.
+pub type Decoder = fn(Vec<int>, string) -> string
+
+/// UTF-8 decoding with a leading byte order mark removed; the label is ignored.
+pub fn decode_utf8(bytes: Vec<int>, label: string) -> string {
+    let mut start = 0
+    if bytes.len() >= 3 && bytes[0] == 239 && bytes[1] == 187 && bytes[2] == 191 { start = 3 }
+    let mut body: Vec<int> = []
+    let mut i = start
+    while i < bytes.len() as int {
+        body.push(bytes[i])
+        i += 1
+    }
+    from_cps(utf8_decode(body))
+}
+
+pub struct ExtractResult {
+    pub stdout: string,
+    pub stderr: string,
+    pub status: int,
+}
+
+fn failure(text: string, status: int) -> ExtractResult {
+    ExtractResult { stdout: "", stderr: text, status: status }
+}
+
+fn has_url_scheme(arg: string) -> bool {
+    let l = arg.to_lowercase()
+    l.starts_with("http://") || l.starts_with("https://") || l.starts_with("data:") || l.starts_with("file:")
+        || l.starts_with("about:")
+}
+
+fn escape_path_char(c: int) -> string {
+    if c == 37 { return "%25" }
+    if c == 63 { return "%3F" }
+    if c == 35 { return "%23" }
+    cp_str(c)
+}
+
+/// The `file:` URL for a disk path given on the command line; relative paths resolve against `cwd`.
+pub fn file_url_for_path(path: string, cwd: string) -> string {
+    let mut escaped = ""
+    for c in to_cps(path) { escaped += escape_path_char(c) }
+    let mut dir = ""
+    for c in to_cps(cwd) { dir += escape_path_char(c) }
+    if !dir.ends_with("/") { dir += "/" }
+    let base = if dir.starts_with("/") { "file://${dir}" } else { "file:///${dir}" }
+    let rel = if escaped.starts_with("/") { "file://${escaped}" } else { "./${escaped}" }
+    match parse_relative(rel, base) {
+        Ok(u) => u.serialize(false),
+        Err(_) => "file://${escaped}",
+    }
+}
+
+/// The capability grant for the target: the origin for a network URL, the exact URL for a file, nothing for data:
+/// and about: (they never reach the Fetcher).
+pub fn grant_for(url: string) -> Vec<string> {
+    match parse(url) {
+        Err(_) => [],
+        Ok(u) => {
+            if u.scheme == "file" { return [u.serialize(true)] }
+            let o = origin(u)
+            if o == "null" { [] } else { [o] }
+        },
+    }
+}
+
+fn json_string(s: string) -> string {
+    let mut out = "\""
+    for c in to_cps(s) {
+        if c == 34 { out += "\\\"" }
+        else if c == 92 { out += "\\\\" }
+        else if c == 10 { out += "\\n" }
+        else if c == 13 { out += "\\r" }
+        else if c == 9 { out += "\\t" }
+        else if c < 32 { out += "\\u00${hex2(c)}" }
+        else { out += cp_str(c) }
+    }
+    "${out}\""
+}
+
+fn hex2(c: int) -> string {
+    let digits = "0123456789abcdef"
+    let cs = to_cps(digits)
+    "${cp_str(cs[c / 16])}${cp_str(cs[c % 16])}"
+}
+
+fn escape_html_text(s: string) -> string {
+    let mut out = ""
+    for c in to_cps(s) {
+        if c == 38 { out += "&amp;" } else if c == 60 { out += "&lt;" } else { out += cp_str(c) }
+    }
+    out
+}
+
+fn render(format: string, source: string, response: Response, computed: string) -> ExtractResult {
+    let parsed = parse_document(source)
+    let doc = parsed.dom
+    let root = parsed.root
+    if format == "text" {
+        return ExtractResult { stdout: text::render(doc, root), stderr: "", status: 0 }
+    }
+    if format == "markdown" {
+        return ExtractResult { stdout: markdown::render(doc, root, response.url), stderr: "", status: 0 }
+    }
+    let ol = outline::build(doc, root)
+    if format == "outline" {
+        return ExtractResult { stdout: outline::to_text(ol), stderr: "", status: 0 }
+    }
+    let body = "{\"url\":${json_string(response.url)},\"status\":${response.status},\"content_type\":${json_string(computed)},\"text\":${json_string(text::render(doc, root))},\"outline\":${outline::to_json(ol)}}"
+    ExtractResult { stdout: body, stderr: "", status: 0 }
+}
+
+/// The whole command over an inner Fetcher and a decoder. `args` are the arguments after `extract`.
+pub fn run_extract_with<F: Fetcher>(args: Vec<string>, inner: F, cwd: string, decoder: Decoder) -> ExtractResult {
+    let mut target = ""
+    let mut format = "text"
+    let mut allow: Vec<string> = []
+    let mut i = 0
+    while i < args.len() as int {
+        let a = args[i]
+        if a == "--format" || a == "--allow" {
+            if i + 1 >= args.len() as int { return failure("ambergate extract: ${a} needs a value\n${EXTRACT_USAGE}", 2) }
+            if a == "--format" { format = args[i + 1] } else { allow.push(args[i + 1]) }
+            i += 2
+        } else if a.starts_with("--format=") {
+            format = a[9..a.len()].to_string()
+            i += 1
+        } else if a.starts_with("--") {
+            return failure("ambergate extract: unknown option `${a}`\n${EXTRACT_USAGE}", 2)
+        } else if target == "" {
+            target = a
+            i += 1
+        } else {
+            return failure("ambergate extract: more than one target\n${EXTRACT_USAGE}", 2)
+        }
+    }
+    if target == "" { return failure(EXTRACT_USAGE, 2) }
+    if format != "text" && format != "markdown" && format != "outline" && format != "json" {
+        return failure("ambergate extract: unknown format `${format}` (text, markdown, outline or json)", 2)
+    }
+    let url = if has_url_scheme(target) { target } else { file_url_for_path(target, cwd) }
+    let mut origins = grant_for(url)
+    for o in allow { origins.push(o) }
+    let port = guarded(inner, grants(origins))
+    let response = match fetch::fetch(port, new_request(url)) {
+        Ok(r) => r,
+        Err(e) => return failure("ambergate: ${url}: ${e.message}", 1),
+    }
+    if !response.ok() {
+        return failure("ambergate: ${response.url}: HTTP ${response.status}", 1)
+    }
+    let computed = sniff::computed_type(response.header("content-type"), response.body, false)
+    let kind = match mime::parse(computed) {
+        Some(m) => m,
+        None => return failure("ambergate: ${response.url}: no usable content type", 1),
+    }
+    let decoded = decoder(response.body, response.transport_encoding())
+    if kind.is_html() || kind.is_xml() {
+        return render(format, decoded, response, computed)
+    }
+    if kind.type_name == "text" {
+        return render(format, "<pre>${escape_html_text(decoded)}</pre>", response, computed)
+    }
+    failure("ambergate: ${response.url}: cannot extract from content type ${computed}", 1)
+}

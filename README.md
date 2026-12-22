@@ -34,6 +34,7 @@ Ambergate is a Windjammer package. With the pinned `wj` (see "Toolchain" below):
 wj test --interpret                                   # run the test suite in the interpreter
 wj run --interpret --bin ambergate . version           # ambergate 0.1.0
 wj run --interpret --bin ambergate . parse-html page.html
+wj run --interpret --bin ambergate . extract page.html --format markdown   # or a URL; text|markdown|outline|json
 tools/fetch-conformance.sh                            # html5lib-tests and WPT subsets into .cache/
 ```
 

@@ -1,0 +1,82 @@
+use crate::net::mime
+use crate::net::mime::MimeType
+
+fn ser(input: string) -> string {
+    match mime::parse(input) {
+        Some(m) => m.serialize(),
+        None => "FAIL",
+    }
+}
+
+@test
+fn test_type_subtype_and_params_are_lowercased_but_values_keep_case() {
+    assert_eq(ser("TEXT/HTML;CHARSET=GBK"), "text/html;charset=GBK")
+}
+
+
+@test
+fn test_parameter_names_are_case_insensitive_and_first_wins() {
+    assert_eq(ser("text/html;Charset=a;CHARSET=b"), "text/html;charset=a")
+}
+
+@test
+fn test_missing_slash_or_empty_parts_fail() {
+    assert_eq(ser("text"), "FAIL")
+    assert_eq(ser("/html"), "FAIL")
+    assert_eq(ser("text/"), "FAIL")
+    assert_eq(ser(""), "FAIL")
+    assert_eq(ser("te xt/html"), "FAIL")
+}
+
+@test
+fn test_quoted_values_round_trip() {
+    assert_eq(ser("text/html;x=\"a b\\\"c\""), "text/html;x=\"a b\\\"c\"")
+    assert_eq(ser("text/html;x="), "text/html")
+    assert_eq(ser("text/html;x=\"\""), "text/html;x=\"\"")
+}
+
+@test
+fn test_whitespace_is_trimmed() {
+    assert_eq(ser("  text/html ; charset=utf-8  "), "text/html;charset=utf-8")
+}
+
+@test
+fn test_essence_and_charset_accessors() {
+    match mime::parse("Application/XHTML+xml; charset=\"UTF-8\"") {
+        Some(m) => {
+            assert_eq(m.essence(), "application/xhtml+xml")
+            assert_eq(m.charset(), "UTF-8")
+            assert(m.is_xml(), "xhtml is xml")
+            assert(!m.is_html(), "xhtml is not html")
+        },
+        None => assert(false, "should parse"),
+    }
+}
+
+@test
+fn test_extract_takes_the_last_type_and_inherits_charset() {
+    match mime::extract("text/html;charset=gbk, text/html") {
+        Some(m) => assert_eq(m.serialize(), "text/html;charset=gbk"),
+        None => assert(false, "extract"),
+    }
+    match mime::extract("text/html;charset=gbk, text/plain") {
+        Some(m) => assert_eq(m.serialize(), "text/plain"),
+        None => assert(false, "extract"),
+    }
+    match mime::extract("text/html, */*") {
+        Some(m) => assert_eq(m.serialize(), "text/html"),
+        None => assert(false, "extract"),
+    }
+    match mime::extract("garbage") {
+        Some(_) => assert(false, "no type"),
+        None => {},
+    }
+}
+
+@test
+fn test_split_keeps_commas_inside_quotes() {
+    let parts = mime::split_header_value("a/b;x=\"1,2\", c/d")
+    assert_eq(parts.len(), 2)
+    assert_eq(parts[0], "a/b;x=\"1,2\"")
+    assert_eq(parts[1], "c/d")
+}

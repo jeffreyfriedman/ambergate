@@ -1,0 +1,36 @@
+// Prints every failing WPT mimesniff and fetch data-url case and the pass/total lines; exits 1 when data cannot be
+// read. Run from the repo root after tools/fetch-conformance.sh wpt: wj run --interpret scripts/wpt_net.wj
+use std::process
+use crate::net::conformance::mime_types_report
+use crate::net::conformance::generated_mime_types_report
+use crate::net::conformance::mime_groups_report
+use crate::net::conformance::data_urls_report
+use crate::net::conformance::base64_report
+use crate::url::conformance::Report
+
+fn show(name: string, res: Result<Report, string>) -> bool {
+    match res {
+        Ok(r) => {
+            for f in r.failures {
+                println("FAIL ${f}")
+            }
+            println("WPT ${name}: ${r.passed}/${r.total}")
+            true
+        },
+        Err(e) => {
+            println("error: ${name}: ${e}")
+            false
+        },
+    }
+}
+
+fn main() {
+    let a = show("mime-types", mime_types_report())
+    let g = show("generated-mime-types", generated_mime_types_report())
+    let h = show("mime-groups", mime_groups_report())
+    let b = show("data-urls", data_urls_report())
+    let c = show("base64", base64_report())
+    if !(a && b && c && g && h) {
+        process.exit(1)
+    }
+}

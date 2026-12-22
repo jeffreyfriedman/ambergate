@@ -1,0 +1,107 @@
+//! The Fetch request and response models (Fetch Standard sections 2.2.5 and 2.2.6), reduced to what the engine
+//! uses today: method, URL, headers, body, redirect mode, the redirect count and the URL list. CORS, credentials,
+//! referrer and cache modes arrive with their own stages and add fields here.
+
+use crate::ports::fetcher::Header
+use crate::ports::fetcher::FetchResponse
+use crate::net::headers
+use crate::net::mime
+use crate::net::mime::MimeType
+
+/// How a redirect response is handled: follow it (up to the limit), return it untouched, or fail.
+pub enum RedirectMode {
+    Follow,
+    Manual,
+    Error,
+}
+
+pub struct Request {
+    pub method: string,
+    /// The serialized current URL; redirects replace it.
+    pub url: string,
+    pub headers: Vec<Header>,
+    pub body: Vec<int>,
+    pub redirect: RedirectMode,
+    pub redirect_count: int,
+    /// Every URL the request has visited, in order, ending with the current one.
+    pub url_list: Vec<string>,
+}
+
+/// A GET request for `url` that follows redirects.
+pub fn new_request(url: string) -> Request {
+    Request {
+        method: "GET",
+        url: url,
+        headers: [],
+        body: [],
+        redirect: RedirectMode::Follow,
+        redirect_count: 0,
+        url_list: [url],
+    }
+}
+
+/// A network error: the request produced no response. The text says why.
+pub struct NetworkError {
+    pub message: string,
+}
+
+pub fn network_error(message: string) -> NetworkError {
+    NetworkError { message: message }
+}
+
+pub struct Response {
+    pub status: int,
+    /// The final URL (the last entry of `url_list`).
+    pub url: string,
+    pub url_list: Vec<string>,
+    pub headers: Vec<Header>,
+    pub body: Vec<int>,
+    /// True when at least one redirect was followed.
+    pub redirected: bool,
+}
+
+pub fn bytes_to_ints(bytes: Vec<u8>) -> Vec<int> {
+    let mut out: Vec<int> = []
+    for b in bytes { out.push(b as int) }
+    out
+}
+
+pub fn response_from_port(r: FetchResponse, url_list: Vec<string>) -> Response {
+    let n = url_list.len() as int
+    Response {
+        status: r.status,
+        url: url_list[n - 1],
+        url_list: url_list,
+        headers: r.headers,
+        body: bytes_to_ints(r.body),
+        redirected: n > 1,
+    }
+}
+
+impl Response {
+    /// A 2xx status.
+    pub fn ok(self) -> bool {
+        self.status >= 200 && self.status <= 299
+    }
+
+    pub fn header(self, name: string) -> string {
+        headers::get_or_empty(self.headers, name)
+    }
+
+    /// The supplied MIME type: Fetch's "extract a MIME type" over `Content-Type`; None when missing or unusable.
+    pub fn mime_type(self) -> Option<MimeType> {
+        match headers::get(self.headers, "content-type") {
+            Some(v) => mime::extract(v),
+            None => None,
+        }
+    }
+
+    /// The transport-layer encoding label from the `charset` parameter of the supplied type, "" when there is none.
+    /// The decoder resolves the label; this stage only carries it.
+    pub fn transport_encoding(self) -> string {
+        match self.mime_type() {
+            Some(m) => m.charset(),
+            None => "",
+        }
+    }
+}

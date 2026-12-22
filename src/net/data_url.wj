@@ -1,0 +1,149 @@
+//! The `data:` URL processor of the Fetch Standard (section 3.2.2) and forgiving-base64 decode (Infra Standard).
+//! The input is a parsed URL record from `src/url`; the result is a MIME type and the decoded body.
+
+use crate::url::record::Url
+use crate::url::codepoints::to_cps
+use crate::url::codepoints::from_cps
+use crate::url::codepoints::utf8_encode
+use crate::url::encode::percent_decode_bytes
+use crate::net::mime
+use crate::net::mime::MimeType
+
+pub struct DataUrl {
+    pub mime: MimeType,
+    pub body: Vec<int>,
+}
+
+fn b64_value(c: int) -> int {
+    if c >= 65 && c <= 90 { return c - 65 }
+    if c >= 97 && c <= 122 { return c - 97 + 26 }
+    if c >= 48 && c <= 57 { return c - 48 + 52 }
+    if c == 43 { return 62 }
+    if c == 47 { return 63 }
+    -1
+}
+
+/// Forgiving-base64 decode: ASCII whitespace is dropped, one or two trailing `=` are allowed when the length is a
+/// multiple of four, and anything else outside the alphabet fails. Input is bytes (an isomorphic decode of a string).
+pub fn forgiving_base64_decode(input: Vec<int>) -> Option<Vec<int>> {
+    let mut data: Vec<int> = []
+    for c in input {
+        if c == 9 || c == 10 || c == 12 || c == 13 || c == 32 { continue }
+        data.push(c)
+    }
+    if data.len() % 4 == 0 {
+        if data.len() >= 1 && data[data.len() - 1] == 61 {
+            data.pop()
+            if data.len() >= 1 && data[data.len() - 1] == 61 { data.pop() }
+        }
+    }
+    if data.len() % 4 == 1 { return None }
+    let mut vals: Vec<int> = []
+    for c in data {
+        let v = b64_value(c)
+        if v < 0 { return None }
+        vals.push(v)
+    }
+    let mut out: Vec<int> = []
+    let mut i = 0
+    let n = vals.len() as int
+    while i + 3 < n {
+        let w = vals[i] * 262144 + vals[i + 1] * 4096 + vals[i + 2] * 64 + vals[i + 3]
+        out.push(w / 65536)
+        out.push((w / 256) % 256)
+        out.push(w % 256)
+        i += 4
+    }
+    let rest = n - i
+    if rest == 2 {
+        let w = vals[i] * 64 + vals[i + 1]
+        out.push(w / 16)
+    } else if rest == 3 {
+        let w = vals[i] * 4096 + vals[i + 1] * 64 + vals[i + 2]
+        out.push(w / 1024)
+        out.push((w / 4) % 256)
+    }
+    Some(out)
+}
+
+fn is_ascii_ws(c: int) -> bool {
+    c == 9 || c == 10 || c == 12 || c == 13 || c == 32
+}
+
+fn trim_ascii_ws(cps: Vec<int>) -> Vec<int> {
+    let mut a = 0
+    let mut b = cps.len() as int
+    while a < b && is_ascii_ws(cps[a]) { a += 1 }
+    while b > a && is_ascii_ws(cps[b - 1]) { b -= 1 }
+    let mut out: Vec<int> = []
+    while a < b {
+        out.push(cps[a])
+        a += 1
+    }
+    out
+}
+
+/// True when `cps` ends with `;`, zero or more spaces, then `base64` in any ASCII case. Returns the length of the
+/// part before that suffix, or -1.
+fn base64_suffix_start(cps: Vec<int>) -> int {
+    let mut end = cps.len() as int
+    let word = [98, 97, 115, 101, 54, 52]
+    if end < 6 { return -1 }
+    let mut k = 0
+    while k < 6 {
+        let c = cps[end - 6 + k]
+        let l = if c >= 65 && c <= 90 { c + 32 } else { c }
+        if l != word[k] { return -1 }
+        k += 1
+    }
+    end -= 6
+    while end > 0 && cps[end - 1] == 32 { end -= 1 }
+    if end > 0 && cps[end - 1] == 59 { end - 1 } else { -1 }
+}
+
+/// Runs the data: URL processor. None is the standard's failure.
+pub fn process(url: Url) -> Option<DataUrl> {
+    let input = to_cps(url.serialize(true))
+    let n = input.len() as int
+    let mut pos = 5
+    let mut mime_cps: Vec<int> = []
+    while pos < n && input[pos] != 44 {
+        mime_cps.push(input[pos])
+        pos += 1
+    }
+    mime_cps = trim_ascii_ws(mime_cps)
+    if pos >= n { return None }
+    pos += 1
+    let mut bytes: Vec<int> = []
+    while pos < n {
+        for b in utf8_encode(input[pos]) { bytes.push(b) }
+        pos += 1
+    }
+    let mut body = percent_decode_bytes(bytes)
+    let cut = base64_suffix_start(mime_cps)
+    if cut >= 0 {
+        match forgiving_base64_decode(body) {
+            None => return None,
+            Some(decoded) => {
+                body = decoded
+                let mut kept: Vec<int> = []
+                let mut i = 0
+                while i < cut {
+                    kept.push(mime_cps[i])
+                    i += 1
+                }
+                mime_cps = kept
+            },
+        }
+    }
+    if mime_cps.len() > 0 && mime_cps[0] == 59 {
+        mime_cps = to_cps("text/plain${from_cps(mime_cps)}")
+    }
+    match mime::parse(from_cps(mime_cps)) {
+        Some(m) => Some(DataUrl { mime: m, body: body }),
+        None => match mime::parse("text/plain;charset=US-ASCII") {
+            Some(m) => Some(DataUrl { mime: m, body: body }),
+            None => None,
+        },
+    }
+}

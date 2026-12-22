@@ -75,5 +75,34 @@ run_mutant src/html/tree_quirks.wj 'p.starts_with("-//w3c//dtd xhtml 1.0 framese
 run_mutant src/html/tree_quirks.wj 'p == "-//w3o//dtd w3 html strict 3.0//en//" || ' '' quirks-exact-public-id tests/html/tree_quirks_test.wj
 run_mutant src/html/tree_quirks.wj 'if !has_system && (p.starts_with("-//w3c//dtd html 4.01 frameset//")' 'if has_system && (p.starts_with("-//w3c//dtd html 4.01 frameset//")' quirks-401-system-id-polarity tests/html/tree_quirks_test.wj
 run_mutant src/html/tree_quirks.wj '"-//ietf//dtd html//",' '"-//zzz//",' quirks-prefix-table-entry tests/html/tree_quirks_test.wj
+# Fetch, MIME, sniffing and the extract command: each mutant must turn its suite red.
+run_mutant src/net/fetch.wj "if req.redirect_count >= REDIRECT_LIMIT {" "if req.redirect_count > REDIRECT_LIMIT {" fetch-redirect-limit-off-by-one tests/net/fetch_test.wj
+run_mutant src/net/fetch.wj "return Err(network_error(\"too many redirects\"))" "return Ok(response)" fetch-redirect-limit-returns-response tests/net/fetch_test.wj
+run_mutant src/net/fetch.wj "status == 303 && method != \"GET\" && method != \"HEAD\"" "status == 304 && method != \"GET\" && method != \"HEAD\"" fetch-303-keeps-post tests/net/fetch_test.wj
+run_mutant src/net/fetch.wj "(status == 301 || status == 302) && method == \"POST\"" "(status == 301 || status == 302) && method == \"GET\"" fetch-301-302-keep-post tests/net/fetch_test.wj
+run_mutant src/net/fetch.wj "if !same_origin(url, target) {" "if false {" fetch-authorization-kept-cross-origin tests/net/fetch_test.wj
+run_mutant src/net/fetch.wj "match parse_relative(loc, url.serialize(false))" "match parse(loc)" fetch-location-not-resolved tests/net/fetch_test.wj
+run_mutant src/net/fetch.wj "if !target.has_fragment {" "if false {" fetch-fragment-not-inherited tests/net/fetch_test.wj
+run_mutant src/net/fetch.wj "if !is_http_scheme(target.scheme) {" "if false {" fetch-redirect-to-any-scheme tests/net/fetch_test.wj
+run_mutant src/net/fetch.wj "Err(FetchError::Denied(u)) => return Err(network_error(\"denied by capability grant: \${u}\"))," "Err(FetchError::Denied(u)) => return Ok(synthetic(u, \"text/plain\", []))," fetch-denied-becomes-empty-page tests/net/fetch_test.wj
+run_mutant src/net/mime.wj "let name_cps = lower_ascii(slice(cps, name_start, pos))" "let name_cps = slice(cps, name_start, pos)" mime-parameter-name-case tests/net/mime_test.wj
+run_mutant src/net/mime.wj "if ok && !mime.has_param(name) {" "if ok {" mime-duplicate-parameter-last-wins tests/net/mime_test.wj
+run_mutant src/net/mime.wj "if plain {
+                out += self.values[i]" "if true {
+                out += self.values[i]" mime-serialize-never-quotes tests/net/mime_test.wj
+run_mutant src/net/mime.wj "type_name: from_cps(lower_ascii(type_cps))," "type_name: from_cps(type_cps)," mime-type-case tests/net/mime_test.wj
+run_mutant src/net/mime.wj "} else if !m.has_param(\"charset\") && have_charset {" "} else if false {" mime-extract-charset-inheritance tests/net/mime_test.wj
+run_mutant src/net/sniff.wj "t == 32 || t == 62" "t == 32" sniff-html-tag-terminator tests/net/sniff_test.wj
+run_mutant src/net/sniff.wj "if matches_at(bytes, at, \"<?xml\") { return \"text/xml\" }" "if matches_at(bytes, at, \"<?xmx\") { return \"text/xml\" }" sniff-xml-signature tests/net/sniff_test.wj
+run_mutant src/net/sniff.wj "let at = skip_ws(bytes)" "let at = 0" sniff-leading-whitespace tests/net/sniff_test.wj
+run_mutant src/net/sniff.wj "(b >= 14 && b <= 26)" "(b >= 14 && b <= 25)" sniff-binary-byte-range tests/net/sniff_test.wj
+run_mutant src/net/sniff.wj "if is_apache_bug_value(raw_content_type) { return text_or_binary(bytes) }" "" sniff-apache-bug tests/net/sniff_test.wj
+run_mutant src/net/data_url.wj "if data.len() % 4 == 1 { return None }" "" data-url-base64-bad-length tests/net/data_url_test.wj
+run_mutant src/net/data_url.wj "let mut pos = 5" "let mut pos = 4" data-url-scheme-prefix tests/net/data_url_test.wj
+run_mutant src/net/request.wj "Some(m) => m.charset()," "Some(m) => \"\"," transport-encoding-dropped tests/net/fetch_test.wj
+run_mutant src/shell/extract_cmd.wj "for o in allow { origins.push(o) }" "origins.push(\"https://other.example\")" extract-allow-ignored tests/shell/extract_test.wj
+run_mutant src/shell/extract_cmd.wj "if o == \"null\" { [] } else { [o] }" "if o == \"null\" { [] } else { [o, \"https://other.example\"] }" extract-grant-too-wide tests/shell/extract_test.wj
+run_mutant src/shell/extract_cmd.wj "if kind.is_html() || kind.is_xml() {" "if false {" extract-html-not-parsed tests/shell/extract_test.wj
+run_mutant src/shell/file_fetcher.wj "if request.method != \"GET\" {" "if false {" file-fetcher-any-method tests/shell/extract_test.wj
 if [ "$FAIL" -ne 0 ]; then echo "must-fail gate: FAILED"; exit 1; fi
 echo "must-fail gate: ok"

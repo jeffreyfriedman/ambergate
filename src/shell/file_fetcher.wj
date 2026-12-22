@@ -1,0 +1,79 @@
+//! The file-scheme Fetcher adapter of the command line: answers `file:` URLs from the local disk and refuses every
+//! other scheme (a build without a network adapter has nothing to answer http or https with). It is an inner Fetcher:
+//! the session wraps it in a `GuardedFetcher`, so a file is read only when a capability grant names it.
+
+use std::fs
+use crate::ports::fetcher::Fetcher
+use crate::ports::fetcher::FetchRequest
+use crate::ports::fetcher::FetchResponse
+use crate::ports::fetcher::FetchError
+use crate::ports::fetcher::Header
+use crate::url::parser::parse
+use crate::url::encode::percent_decode_bytes
+use crate::url::codepoints::utf8_decode
+use crate::url::codepoints::from_cps
+use crate::url::codepoints::to_cps
+use crate::url::codepoints::utf8_encode
+
+pub struct FileFetcher {
+    pub reads: Vec<string>,
+}
+
+pub fn file_fetcher() -> FileFetcher {
+    FileFetcher { reads: [] }
+}
+
+/// The content type a file extension implies; "" leaves the decision to content sniffing.
+pub fn type_for_path(path: string) -> string {
+    let p = path.to_lowercase()
+    if p.ends_with(".html") || p.ends_with(".htm") { return "text/html" }
+    if p.ends_with(".xhtml") { return "application/xhtml+xml" }
+    if p.ends_with(".xml") { return "text/xml" }
+    if p.ends_with(".txt") || p.ends_with(".md") { return "text/plain" }
+    ""
+}
+
+/// The disk path a `file:` URL names: its percent-decoded path, minus the leading slash of a drive-letter path.
+pub fn path_of_file_url(url: string) -> Option<string> {
+    match parse(url) {
+        Err(_) => None,
+        Ok(u) => {
+            if u.scheme != "file" { return None }
+            let mut bytes: Vec<int> = []
+            for c in to_cps(u.serialize_path()) {
+                for b in utf8_encode(c) { bytes.push(b) }
+            }
+            let mut path = from_cps(utf8_decode(percent_decode_bytes(bytes)))
+            if path.len() >= 3 && path.starts_with("/") {
+                let cps = to_cps(path)
+                let d = cps[1]
+                if ((d >= 65 && d <= 90) || (d >= 97 && d <= 122)) && cps[2] == 58 {
+                    path = from_cps(cps[1..cps.len()].to_vec())
+                }
+            }
+            Some(path)
+        },
+    }
+}
+
+impl Fetcher for FileFetcher {
+    fn fetch(self, request: FetchRequest) -> Result<FetchResponse, FetchError> {
+        if request.method != "GET" {
+            return Err(FetchError::Unavailable("${request.method} ${request.url}: files are read with GET only"))
+        }
+        let path = match path_of_file_url(request.url) {
+            Some(p) => p,
+            None => return Err(FetchError::Unavailable("${request.url}: no network adapter in this build")),
+        }
+        match fs.read_bytes(path) {
+            Ok(bytes) => {
+                self.reads.push(path)
+                let mut headers: Vec<Header> = []
+                let t = type_for_path(path)
+                if t != "" { headers.push(Header { name: "Content-Type", value: t }) }
+                Ok(FetchResponse { status: 200, headers: headers, body: bytes })
+            },
+            Err(e) => Err(FetchError::Unavailable("cannot read ${path}: ${e}")),
+        }
+    }
+}

@@ -1,0 +1,57 @@
+use crate::net::data_url
+use crate::url::parser::parse
+
+fn run(input: string) -> string {
+    match parse(input) {
+        Err(_) => "URLFAIL",
+        Ok(u) => match data_url::process(u) {
+            None => "FAIL",
+            Some(d) => {
+                let mut s = "${d.mime.serialize()}|"
+                for b in d.body { s += "${b}," }
+                s
+            },
+        },
+    }
+}
+
+@test
+fn test_plain_data_url_defaults_to_us_ascii_text() {
+    assert_eq(run("data:,hi"), "text/plain;charset=US-ASCII|104,105,")
+}
+
+@test
+fn test_percent_escapes_decode_to_bytes() {
+    assert_eq(run("data:text/plain,%C3%A9"), "text/plain|195,169,")
+}
+
+@test
+fn test_base64_body_and_marker_case() {
+    assert_eq(run("data:text/plain;base64,aGk="), "text/plain|104,105,")
+    assert_eq(run("data:text/plain;BASE64,aGk="), "text/plain|104,105,")
+    assert_eq(run("data:;base64,aGk"), "text/plain;charset=US-ASCII|104,105,")
+}
+
+@test
+fn test_bad_base64_and_missing_comma_fail() {
+    assert_eq(run("data:text/plain;base64,a"), "FAIL")
+    assert_eq(run("data:text/plain"), "FAIL")
+}
+
+@test
+fn test_fragment_is_not_part_of_the_body() {
+    assert_eq(run("data:,X#frag"), "text/plain;charset=US-ASCII|88,")
+}
+
+@test
+fn test_forgiving_base64_rules() {
+    let ok = data_url::forgiving_base64_decode([97, 98, 99, 100])
+    match ok {
+        Some(v) => assert_eq(v.len(), 3),
+        None => assert(false, "abcd decodes"),
+    }
+    match data_url::forgiving_base64_decode([97, 98, 61, 61, 61]) {
+        Some(_) => assert(false, "three equals fail"),
+        None => {},
+    }
+}
