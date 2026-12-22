@@ -1,7 +1,7 @@
 // Tree construction conformance runner: the .dat files of the pinned WPT checkout (html/syntax/parsing/resources),
 // parsed into tests, run through parse_document or parse_fragment and compared in the html5lib "| " tree format.
 // Data comes from the gitignored cache filled by tools/fetch-conformance.sh, never from the repository.
-// Like conformance.wj this lives under src/ (t-39dcaa: bare sibling test modules do not resolve with [lib]).
+// Like conformance.wj this lives under src/ (bare sibling test modules do not resolve with [lib]).
 use std::fs
 use crate::conformance::cache::suite_dir
 use crate::dom::node::*

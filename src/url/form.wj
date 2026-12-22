@@ -77,7 +77,7 @@ pub fn serialize_component(s: string) -> string {
     let mut out = ""
     for c in to_cps(s) {
         if c == 32 {
-            // t-8a27b0: push_str, not +=, in a branch (checker WJ0003 false positive)
+            // push_str, not +=, in a branch: checker WJ0003 false positive on += of a literal in if/else; revert when the toolchain fixes it
             out.push_str("+")
         } else {
             out += percent_encode_cp(c, EncodeSet::FormUrlencoded)

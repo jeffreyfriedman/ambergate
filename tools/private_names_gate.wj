@@ -5,7 +5,13 @@
 //   wj run --interpret tools/private_names_gate.wj --self-test      prove every term is caught when planted
 //   wj run --interpret tools/private_names_gate.wj --plant FILE     write the first term into FILE (must-fail fixture)
 //
-// Exit: 0 clean (or skipped on a fork pull request), 1 hits or a failed self-test, 2 no terms or no files.
+// A second, public rule needs no secret: no tracked file name or file content may carry an internal tracker id, that
+// is a token matching (^|[^a-z0-9])t-[0-9a-f]{6}([^0-9a-z]|$). The match is case-sensitive (lower-case t and lower-case
+// hex digits only), exactly as that regex reads, so an upper-case near miss is not an id. It runs on every invocation,
+// including with an empty AMBERGATE_DENYLIST.
+//
+// Exit: 0 clean (or the denylist part skipped on a fork pull request), 1 any hit or a failed self-test,
+// 2 no denylist terms (outside a fork pull request) or no files. A tracker hit outranks the empty-denylist exit 2.
 use std::env
 use std::fs
 use std::process
@@ -84,8 +90,72 @@ fn first_hit(terms: Vec<Term>, text: string) -> int {
     0
 }
 
-fn self_test(terms: Vec<Term>) -> int {
+const HEX: string = "0123456789abcdef"
+const ALNUM: string = "abcdefghijklmnopqrstuvwxyz0123456789"
+
+// Is there a tracker id starting at char index `i`: `t-` plus six lower-case hex digits, a boundary before and after?
+fn tracker_at(c: Vec<string>, i: int) -> bool {
+    if i + 8 > c.len() || c[i] != 't' || c[i + 1] != '-' {
+        return false
+    }
+    if i > 0 && strings.contains(ALNUM, c[i - 1]) {
+        return false
+    }
+    let mut k = 2
+    while k < 8 {
+        if !strings.contains(HEX, c[i + k]) {
+            return false
+        }
+        k = k + 1
+    }
+    if i + 8 < c.len() && strings.contains(ALNUM, c[i + 8]) {
+        return false
+    }
+    true
+}
+
+// The first line (1-based) of `text` holding a tracker id, or 0.
+fn tracker_line(text: string) -> int {
+    let mut line_no = 0
+    for line in strings.split_lines(text) {
+        line_no = line_no + 1
+        let c = strings.chars(line)
+        let mut i = 0
+        while i < c.len() {
+            if tracker_at(c, i) {
+                return line_no
+            }
+            i = i + 1
+        }
+    }
+    0
+}
+
+// The planted id is assembled from pieces so this file never contains one itself.
+fn tracker_self_test() -> int {
     let mut failures = 0
+    let id = "t" + "-abc123"
+    if tracker_line("line one\nsee " + id) != 2 {
+        println("self-test FAIL: planted tracker id not caught on line 2")
+        failures = failures + 1
+    }
+    if tracker_line(id) != 1 || tracker_line("(" + id + ")") != 1 || tracker_line("x " + id + ".") != 1 {
+        println("self-test FAIL: tracker id at a line edge or between punctuation not caught")
+        failures = failures + 1
+    }
+    // Near misses: a longer token, a letter or digit in front, a seventh hex digit, upper case, a non-hex digit.
+    let misses = ["st-abc123", "t-abc1234", "t-ABC123", "T-abc123", "content-abcdef", "t-abc12", "t-abcxyz", "t-abc123z"]
+    for miss in misses {
+        if tracker_line("see " + miss + " here") != 0 {
+            println("self-test FAIL: near miss flagged: ${miss}")
+            failures = failures + 1
+        }
+    }
+    failures
+}
+
+fn self_test(terms: Vec<Term>) -> int {
+    let mut failures = tracker_self_test()
     let clean = "An agent-first browser engine: ports, a staged pipeline, an embedded database adapter.\nshipping on time, a duel of wits"
     if first_hit(terms, clean) != 0 {
         println("self-test FAIL: clean text flagged")
@@ -113,20 +183,21 @@ fn self_test(terms: Vec<Term>) -> int {
 }
 
 // Terms come from the AMBERGATE_DENYLIST environment variable (CI: a repository secret), never from a file in this
-// repository. An empty variable fails closed, except on a pull request from a fork (AMBERGATE_FORK_PR=true), where
-// secrets are not available and the gate skips with a notice.
+// repository. The tracker-id rule does not need them. With no terms the denylist part fails closed (exit 2), except on
+// a pull request from a fork (AMBERGATE_FORK_PR=true), where secrets are not available and that part skips with a
+// notice; the tracker-id rule still runs and decides the exit code.
 fn load_terms() -> Vec<Term> {
-    let text = env.get("AMBERGATE_DENYLIST").unwrap_or("")
-    let terms = parse_patterns(text)
-    if terms.len() == 0 {
-        if env.get("AMBERGATE_FORK_PR").unwrap_or("") == "true" {
-            println("::notice::private-names gate skipped: no denylist on a pull request from a fork")
-            process.exit(0)
-        }
-        println("private-names gate: AMBERGATE_DENYLIST is empty or has no valid terms; failing closed")
-        process.exit(2)
+    parse_patterns(env.get("AMBERGATE_DENYLIST").unwrap_or(""))
+}
+
+// Called once the tracker rule has passed: the exit code for a run without denylist terms.
+fn no_terms_exit() {
+    if env.get("AMBERGATE_FORK_PR").unwrap_or("") == "true" {
+        println("::notice::private-names denylist part skipped: no denylist on a pull request from a fork")
+        return
     }
-    terms
+    println("private-names gate: AMBERGATE_DENYLIST is empty or has no valid terms; failing closed")
+    process.exit(2)
 }
 
 // Writes the first term, upper-cased and adjacent, into `path`, so CI can prove the scan turns red without the
@@ -151,10 +222,17 @@ fn main() {
             println("private-names self-test: FAILED (${failures})")
             process.exit(1)
         }
-        println("private-names self-test: all ${terms.len()} terms caught when planted, clean text passes")
+        println("private-names self-test: tracker ids caught, near misses pass; all ${terms.len()} terms caught when planted, clean text passes")
+        if terms.len() == 0 {
+            no_terms_exit()
+        }
         return
     }
     if args.len() > 2 && args[1] == "--plant" {
+        if terms.len() == 0 {
+            println("private-names gate: no terms to plant")
+            process.exit(2)
+        }
         plant(terms, args[2])
         return
     }
@@ -174,7 +252,12 @@ fn main() {
             continue
         }
         seen = seen + 1
-        if first_hit(terms, path) != 0 {
+        if tracker_line(path) != 0 {
+            println("${path}: file name carries an internal tracker id")
+            hits = hits + 1
+            continue
+        }
+        if terms.len() > 0 && first_hit(terms, path) != 0 {
             println("${path}: file name matches a private name")
             hits = hits + 1
             continue
@@ -183,7 +266,13 @@ fn main() {
             Ok(t) => t,
             Err(_) => continue,
         }
-        let line = first_hit(terms, text)
+        let tline = tracker_line(text)
+        if tline != 0 {
+            println("${path}:${tline}: carries an internal tracker id")
+            hits = hits + 1
+            continue
+        }
+        let line = if terms.len() > 0 { first_hit(terms, text) } else { 0 }
         if line != 0 {
             println("${path}:${line}: matches a private name")
             hits = hits + 1
@@ -194,8 +283,11 @@ fn main() {
         process.exit(2)
     }
     if hits > 0 {
-        println("private-names gate: FAILED, ${hits} file(s) name a private project, machine, path or attribution")
+        println("private-names gate: FAILED, ${hits} file(s) name a private project, machine, path or attribution, or carry an internal tracker id")
         process.exit(1)
+    }
+    if terms.len() == 0 {
+        no_terms_exit()
     }
     println("private-names gate: ${seen} files clean")
 }
