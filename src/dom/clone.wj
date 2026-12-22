@@ -61,6 +61,8 @@ pub fn clone_node(doc: Document, node: NodeId, deep: bool) -> Result<NodeId, Dom
 // Detaches `node` (with a record) and frees its whole subtree; every id into it goes stale.
 pub fn release(doc: Document, node: NodeId) -> Result<(), DomError> {
     if !doc.is_live(node) { return Err(DomError::StaleNode) }
+    // A template contents fragment lives and dies with its host template.
+    if doc.hosts[node.index] >= 0 { return Err(DomError::InvalidState) }
     insert::remove_node(doc, node, false)
     for i in tree::subtree_indexes(doc, node.index) {
         let c = doc.contents[i]

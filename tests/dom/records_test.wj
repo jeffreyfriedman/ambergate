@@ -165,3 +165,20 @@ fn failed_operations_emit_nothing() {
     assert(r1.is_err())
     assert_eq(d.take_records().len(), 0)
 }
+
+@test
+fn replace_child_record_carries_both_siblings() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let p = testkit::el(d, doc, "p")
+    let x = testkit::add(d, p, testkit::el(d, doc, "x"))
+    let a = testkit::add(d, p, testkit::el(d, doc, "a"))
+    let y = testkit::add(d, p, testkit::el(d, doc, "y"))
+    let b = testkit::el(d, doc, "b")
+    d.take_records()
+    testkit::must(insert::replace_child(d, p, b, a))
+    let r = d.take_records()
+    assert_eq(r.len(), 1)
+    assert(r[0].previous_sibling.same(x))
+    assert(r[0].next_sibling.same(y))
+}

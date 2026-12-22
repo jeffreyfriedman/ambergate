@@ -11,7 +11,7 @@ change.
 | `src/ports/` | the interfaces to the world and to swappable engines (Fetcher, Storage, JsEngine, FontSource, RenderSurface, Clock, Entropy, Trace), capability grants, and the in-memory adapters | in place | `tests/ports/` |
 | `src/url/` | WHATWG URL parsing and serialization, hosts, origins, percent-encoding | under way | `tests/url/` |
 | `src/html/` | encoding sniffing, the HTML tokenizer and the tree builder | under way | `tests/html/` |
-| `src/dom/` | the DOM arena (nodes addressed by ids), mutation, traversal, text and Markdown extraction | in place | `tests/dom/` |
+| `src/dom/` | the DOM arena (nodes addressed by ids), mutation, traversal (DOM-to-text and Markdown extraction are planned) | in place | `tests/dom/` |
 | `src/css/` | CSS syntax, rules, selectors and value grammars | planned | `tests/css/` |
 | `src/style/` | selector matching, the cascade, inheritance and computed values | planned | `tests/style/` |
 | `src/layout/` | the box tree, block and inline flow, flex and grid through windjammer-ui, fragments with geometry | planned | `tests/layout/` |

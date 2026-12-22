@@ -138,7 +138,7 @@ impl TreeWalker {
     pub fn last_child(self, doc: Document) -> NodeId { self.traverse_children(doc, false) }
 
     fn traverse_siblings(self, doc: Document, next: bool) -> NodeId {
-        let mut node = NodeId { index: self.current.index, gen: self.current.gen }
+        let mut node = NodeId { index: self.current.index, gen: self.current.gen, arena: self.current.arena }
         if node.same(self.root) { return NodeId::none() }
         loop {
             let mut sibling = if next { doc.next_sibling(node) } else { doc.previous_sibling(node) }

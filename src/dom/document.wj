@@ -8,12 +8,23 @@
 //   ProcessingInstruction: local = target, data = data
 //   DocumentType: local = name, data = public id, extra = system id
 //   Document: html (HTML document flag), extra = mode ("no-quirks", "quirks", "limited-quirks")
-//   DocumentFragment: nothing; `host` set for template contents
-// `owner` is the slot of the node's document (-1 for a Document itself).
+//   DocumentFragment: nothing; `hosts` holds the template slot for template contents (else -1)
+// `owners` is the slot of the node's document (-1 for a Document itself) and `owner_gens` the
+// generation that slot had, so a released-and-reused Document slot is not mistaken for the owner.
 //
 // Mutating operations live in the sibling modules (tree, insert, attrs, ...); this module holds the
 // storage, the constructors and the read accessors.
 use crate::dom::node::*
+
+// Process-wide arena numbering: every Document::new() takes the next number, so a NodeId can tell
+// which arena issued it (tracker t-1a1f44 covers a thread-safe counter in compiled mode).
+static mut NEXT_ARENA: int = 1
+
+fn next_arena_id() -> int {
+    let n = NEXT_ARENA
+    NEXT_ARENA = n + 1
+    n
+}
 
 pub struct Document {
     pub kinds: Vec<int>,
@@ -25,6 +36,9 @@ pub struct Document {
     pub prevs: Vec<int>,
     pub nexts: Vec<int>,
     pub owners: Vec<int>,
+    pub owner_gens: Vec<int>,
+    pub hosts: Vec<int>,
+    pub arena: int,
     pub nss: Vec<string>,
     pub prefixes: Vec<string>,
     pub locals: Vec<string>,
@@ -43,7 +57,7 @@ impl Document {
     pub fn new() -> Document {
         Document {
             kinds: [], gens: [], alive: [], parents: [], firsts: [], lasts: [], prevs: [], nexts: [],
-            owners: [], nss: [], prefixes: [], locals: [], datas: [], extras: [], attrs: [],
+            owners: [], owner_gens: [], hosts: [], arena: next_arena_id(), nss: [], prefixes: [], locals: [], datas: [], extras: [], attrs: [],
             contents: [], htmls: [], free: [], records: [], recording: true, iters: [],
         }
     }
@@ -51,7 +65,7 @@ impl Document {
     // ---- slots ----
 
     // Takes a slot (reusing a freed one) and resets it to a detached node of `kind`.
-    pub fn alloc(self, kind: int, owner: int) -> int {
+    pub fn alloc(self, kind: int, owner: NodeId) -> int {
         let mut i = -1
         if self.free.len() > 0 {
             i = self.free.pop().unwrap_or(0)
@@ -62,7 +76,9 @@ impl Document {
             self.lasts[i] = -1
             self.prevs[i] = -1
             self.nexts[i] = -1
-            self.owners[i] = owner
+            self.owners[i] = owner.index
+            self.owner_gens[i] = owner.gen
+            self.hosts[i] = -1
             self.nss[i] = ""
             self.prefixes[i] = ""
             self.locals[i] = ""
@@ -81,7 +97,9 @@ impl Document {
             self.lasts.push(-1)
             self.prevs.push(-1)
             self.nexts.push(-1)
-            self.owners.push(owner)
+            self.owners.push(owner.index)
+            self.owner_gens.push(owner.gen)
+            self.hosts.push(-1)
             self.nss.push("")
             self.prefixes.push("")
             self.locals.push("")
@@ -104,62 +122,63 @@ impl Document {
     }
 
     pub fn id_at(self, i: int) -> NodeId {
-        if i < 0 { NodeId::none() } else { NodeId { index: i, gen: self.gens[i] } }
+        if i < 0 { NodeId::none() } else { NodeId { index: i, gen: self.gens[i], arena: self.arena } }
     }
 
     // True when `id` names a live node of this arena.
     pub fn is_live(self, id: NodeId) -> bool {
-        id.index >= 0 && id.index < self.kinds.len() as int && self.alive[id.index] && self.gens[id.index] == id.gen
+        id.arena == self.arena && id.index >= 0 && id.index < self.kinds.len() as int && self.alive[id.index] && self.gens[id.index] == id.gen
     }
 
     // ---- constructors (unchecked; the name-validating forms are in create.wj) ----
 
     // A new Document node. `html` marks an HTML document (affects name case handling).
     pub fn new_document(self, html: bool) -> NodeId {
-        let i = self.alloc(DOCUMENT_NODE, -1)
+        let i = self.alloc(DOCUMENT_NODE, NodeId::none())
         self.htmls[i] = html
         self.extras[i] = "no-quirks"
         self.id_at(i)
     }
 
     pub fn new_element(self, doc: NodeId, ns: string, prefix: string, local: string) -> NodeId {
-        let i = self.alloc(ELEMENT_NODE, doc.index)
+        let i = self.alloc(ELEMENT_NODE, doc)
         self.nss[i] = ns
         self.prefixes[i] = prefix
         self.locals[i] = local
         if ns == HTML_NS && local == "template" && prefix.len() == 0 {
-            let f = self.alloc(DOCUMENT_FRAGMENT_NODE, doc.index)
+            let f = self.alloc(DOCUMENT_FRAGMENT_NODE, doc)
             self.contents[i] = f
+            self.hosts[f] = i
         }
         self.id_at(i)
     }
 
     pub fn new_text(self, doc: NodeId, data: string) -> NodeId {
-        let i = self.alloc(TEXT_NODE, doc.index)
+        let i = self.alloc(TEXT_NODE, doc)
         self.datas[i] = data
         self.id_at(i)
     }
 
     pub fn new_comment(self, doc: NodeId, data: string) -> NodeId {
-        let i = self.alloc(COMMENT_NODE, doc.index)
+        let i = self.alloc(COMMENT_NODE, doc)
         self.datas[i] = data
         self.id_at(i)
     }
 
     pub fn new_pi(self, doc: NodeId, target: string, data: string) -> NodeId {
-        let i = self.alloc(PROCESSING_INSTRUCTION_NODE, doc.index)
+        let i = self.alloc(PROCESSING_INSTRUCTION_NODE, doc)
         self.locals[i] = target
         self.datas[i] = data
         self.id_at(i)
     }
 
     pub fn new_fragment(self, doc: NodeId) -> NodeId {
-        let i = self.alloc(DOCUMENT_FRAGMENT_NODE, doc.index)
+        let i = self.alloc(DOCUMENT_FRAGMENT_NODE, doc)
         self.id_at(i)
     }
 
     pub fn new_doctype(self, doc: NodeId, name: string, public_id: string, system_id: string) -> NodeId {
-        let i = self.alloc(DOCUMENT_TYPE_NODE, doc.index)
+        let i = self.alloc(DOCUMENT_TYPE_NODE, doc)
         self.locals[i] = name
         self.datas[i] = public_id
         self.extras[i] = system_id
@@ -176,7 +195,13 @@ impl Document {
     pub fn next_sibling(self, id: NodeId) -> NodeId { if self.is_live(id) { self.id_at(self.nexts[id.index]) } else { NodeId::none() } }
 
     // The node's document (a Document's owner is none, as in the DOM).
-    pub fn owner_document(self, id: NodeId) -> NodeId { if self.is_live(id) { self.id_at(self.owners[id.index]) } else { NodeId::none() } }
+    pub fn owner_document(self, id: NodeId) -> NodeId {
+        if !self.is_live(id) { return NodeId::none() }
+        let o = self.owners[id.index]
+        if o < 0 { return NodeId::none() }
+        let owner = NodeId { index: o, gen: self.owner_gens[id.index], arena: self.arena }
+        if self.is_live(owner) { owner } else { NodeId::none() }
+    }
 
     pub fn is_element(self, id: NodeId) -> bool { self.kind(id) == ELEMENT_NODE }
     pub fn is_text(self, id: NodeId) -> bool { self.kind(id) == TEXT_NODE }

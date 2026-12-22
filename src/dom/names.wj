@@ -1,4 +1,6 @@
-// XML name productions (Name, NCName, QName) and the DOM "validate and extract" algorithm.
+// Name rules of the current DOM Standard (valid element local name, valid attribute local name,
+// valid namespace prefix, valid doctype name), the XML Name production (still used by
+// createProcessingInstruction), and the DOM "validate and extract" algorithm.
 use crate::dom::node::{DomError, HTML_NS, XML_NS, XMLNS_NS}
 
 fn in_range(c: int, lo: int, hi: int) -> bool { c >= lo && c <= hi }
@@ -17,20 +19,6 @@ pub fn is_ncname_char(c: int) -> bool {
         || in_range(c, 0x300, 0x36F) || in_range(c, 0x203F, 0x2040)
 }
 
-pub fn is_ncname(s: string) -> bool {
-    let mut first = true
-    for ch in s.chars() {
-        let c = ch as int
-        if first {
-            if !is_ncname_start(c) { return false }
-            first = false
-        } else if !is_ncname_char(c) {
-            return false
-        }
-    }
-    !first
-}
-
 // The Name production: like NCName but a colon is allowed anywhere.
 pub fn is_name(s: string) -> bool {
     let mut first = true
@@ -43,12 +31,61 @@ pub fn is_name(s: string) -> bool {
     !first
 }
 
-// The QName production: NCName, or NCName ":" NCName.
-pub fn is_qname(s: string) -> bool {
-    let parts: Vec<string> = s.split(":").collect()
-    if parts.len() == 1 { return is_ncname(s) }
-    if parts.len() == 2 { return is_ncname(parts[0]) && is_ncname(parts[1]) }
-    false
+// Code points the current DOM Standard excludes from attribute names, prefixes and doctype names.
+fn is_bad_name_char(c: int) -> bool { is_ascii_whitespace(c) || c == 0 || c == 62 }
+
+// Valid attribute local name: non-empty, no ASCII whitespace, NUL, "/", "=" or ">".
+pub fn is_valid_attribute_local_name(s: string) -> bool {
+    let mut any = false
+    for ch in s.chars() {
+        let c = ch as int
+        if is_bad_name_char(c) || c == 47 || c == 61 { return false }
+        any = true
+    }
+    any
+}
+
+// Valid element local name: starts with an ASCII alpha (then no ASCII whitespace, NUL, "/" or ">"),
+// or with ":", "_" or a code point from U+0080 up (then only alphas, digits, "-", ".", ":", "_" and
+// code points from U+0080 up).
+pub fn is_valid_element_local_name(s: string) -> bool {
+    let mut first = true
+    let mut alpha_start = false
+    for ch in s.chars() {
+        let c = ch as int
+        if first {
+            first = false
+            alpha_start = in_range(c, 65, 90) || in_range(c, 97, 122)
+            if !alpha_start && c != 58 && c != 95 && c < 0x80 { return false }
+        }
+        if alpha_start {
+            if is_bad_name_char(c) || c == 47 { return false }
+        } else {
+            let ok = in_range(c, 65, 90) || in_range(c, 97, 122) || in_range(c, 48, 57) || c == 45
+                || c == 46 || c == 58 || c == 95 || c >= 0x80
+            if !ok { return false }
+        }
+    }
+    !first
+}
+
+// Valid namespace prefix: non-empty, no ASCII whitespace, NUL, "/" or ">".
+pub fn is_valid_namespace_prefix(s: string) -> bool {
+    let mut any = false
+    for ch in s.chars() {
+        let c = ch as int
+        if is_bad_name_char(c) || c == 47 { return false }
+        any = true
+    }
+    any
+}
+
+// Valid doctype name: no ASCII whitespace, NUL or ">" (the empty string is valid).
+pub fn is_valid_doctype_name(s: string) -> bool {
+    for ch in s.chars() {
+        if is_bad_name_char(ch as int) { return false }
+    }
+    true
 }
 
 pub struct QName {
@@ -57,17 +94,32 @@ pub struct QName {
     pub local: string,
 }
 
-// DOM "validate and extract": checks a (namespace, qualifiedName) pair and splits the name.
+// DOM "validate and extract": splits `qname` at the FIRST colon and checks the parts. `element`
+// selects the context (valid element local name versus valid attribute local name).
 // A null namespace is "".
-pub fn validate_and_extract(ns: string, qname: string) -> Result<QName, DomError> {
-    if !is_qname(qname) { return Err(DomError::InvalidCharacter) }
+pub fn validate_and_extract(ns: string, qname: string, element: bool) -> Result<QName, DomError> {
     let mut prefix = ""
     let mut local = qname
-    if qname.contains(":") {
-        let parts: Vec<string> = qname.split(":").collect()
-        prefix = parts[0]
-        local = parts[1]
+    let mut at = -1
+    let mut k = 0
+    for ch in qname.chars() {
+        if at < 0 && ch == ':' { at = k }
+        k += 1
     }
+    if at >= 0 {
+        let mut p = ""
+        let mut l = ""
+        let mut j = 0
+        for ch in qname.chars() {
+            if j < at { p.push(ch) } else if j > at { l.push(ch) }
+            j += 1
+        }
+        if !is_valid_namespace_prefix(p) { return Err(DomError::InvalidCharacter) }
+        prefix = p
+        local = l
+    }
+    let local_ok = if element { is_valid_element_local_name(local) } else { is_valid_attribute_local_name(local) }
+    if !local_ok { return Err(DomError::InvalidCharacter) }
     if prefix.len() > 0 && ns.len() == 0 { return Err(DomError::Namespace) }
     if prefix == "xml" && ns != XML_NS { return Err(DomError::Namespace) }
     if (qname == "xmlns" || prefix == "xmlns") && ns != XMLNS_NS { return Err(DomError::Namespace) }

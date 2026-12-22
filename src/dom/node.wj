@@ -2,17 +2,20 @@
 // Kept free of logic so every other dom module can depend on it without cycles.
 
 // A handle to a node. `index` addresses the arena slot; `gen` is the slot's generation when the
-// id was issued, so an id that outlives its node (the slot was freed and maybe reused) is detected.
+// id was issued, so an id that outlives its node (the slot was freed and maybe reused) is detected;
+// `arena` names the issuing Document arena (arenas are numbered from 1; 0 is the "none" id), so an
+// id from another arena is refused.
 pub struct NodeId {
     pub index: int,
     pub gen: int,
+    pub arena: int,
 }
 
 impl NodeId {
-    pub fn none() -> NodeId { NodeId { index: -1, gen: 0 } }
+    pub fn none() -> NodeId { NodeId { index: -1, gen: 0, arena: 0 } }
     pub fn is_none(self) -> bool { self.index < 0 }
     pub fn is_some(self) -> bool { self.index >= 0 }
-    pub fn same(self, other: NodeId) -> bool { self.index == other.index && self.gen == other.gen }
+    pub fn same(self, other: NodeId) -> bool { self.index == other.index && self.gen == other.gen && self.arena == other.arena }
 }
 
 // Node kinds use the DOM `nodeType` values.

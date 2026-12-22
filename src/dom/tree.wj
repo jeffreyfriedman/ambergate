@@ -69,9 +69,10 @@ pub fn subtree_indexes(doc: Document, i: int) -> Vec<int> {
 }
 
 // Sets the owner document of `i` and all its descendants (and template contents).
-pub fn set_owner(doc: Document, i: int, owner: int) {
+pub fn set_owner(doc: Document, i: int, owner: NodeId) {
     for n in subtree_indexes(doc, i) {
-        doc.owners[n] = owner
+        doc.owners[n] = owner.index
+        doc.owner_gens[n] = owner.gen
         let c = doc.contents[n]
         if c >= 0 { set_owner(doc, c, owner) }
     }

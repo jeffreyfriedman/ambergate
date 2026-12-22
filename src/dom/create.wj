@@ -6,11 +6,11 @@ use crate::dom::node::*
 // A new Document node. `html` selects an HTML document (HTML-namespace elements, lowercased names).
 pub fn create_document(doc: Document, html: bool) -> NodeId { doc.new_document(html) }
 
-// Document.createElement: InvalidCharacterError unless `local` matches Name. In an HTML document the
+// Document.createElement: InvalidCharacterError unless `local` is a valid element local name. In an HTML document the
 // name is ASCII lowercased and the element is in the HTML namespace; otherwise the namespace is null.
 pub fn create_element(doc: Document, document: NodeId, local: string) -> Result<NodeId, DomError> {
     if !doc.is_document(document) { return Err(DomError::InvalidNodeType) }
-    if !names::is_name(local) { return Err(DomError::InvalidCharacter) }
+    if !names::is_valid_element_local_name(local) { return Err(DomError::InvalidCharacter) }
     if doc.is_html_document(document) {
         Ok(doc.new_element(document, HTML_NS, "", names::ascii_lower(local)))
     } else {
@@ -21,7 +21,7 @@ pub fn create_element(doc: Document, document: NodeId, local: string) -> Result<
 // Document.createElementNS: validate and extract, then build the element.
 pub fn create_element_ns(doc: Document, document: NodeId, ns: string, qname: string) -> Result<NodeId, DomError> {
     if !doc.is_document(document) { return Err(DomError::InvalidNodeType) }
-    let q = names::validate_and_extract(ns, qname)?
+    let q = names::validate_and_extract(ns, qname, true)?
     Ok(doc.new_element(document, q.ns, q.prefix, q.local))
 }
 
@@ -38,9 +38,8 @@ pub fn create_processing_instruction(doc: Document, document: NodeId, target: st
     Ok(doc.new_pi(document, target, data))
 }
 
-// DOMImplementation.createDocumentType: Name check, then QName check.
+// DOMImplementation.createDocumentType: only the valid doctype name rule applies (no NamespaceError).
 pub fn create_document_type(doc: Document, document: NodeId, name: string, public_id: string, system_id: string) -> Result<NodeId, DomError> {
-    if !names::is_name(name) { return Err(DomError::InvalidCharacter) }
-    if !names::is_qname(name) { return Err(DomError::Namespace) }
+    if !names::is_valid_doctype_name(name) { return Err(DomError::InvalidCharacter) }
     Ok(doc.new_doctype(document, name, public_id, system_id))
 }

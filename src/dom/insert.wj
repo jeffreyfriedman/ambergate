@@ -52,7 +52,7 @@ fn parent_kind_ok(k: int) -> bool {
 fn parent_checks(doc: Document, node: NodeId, parent: NodeId) -> Result<(), DomError> {
     if !doc.is_live(node) || !doc.is_live(parent) { return Err(DomError::StaleNode) }
     if !parent_kind_ok(doc.kind(parent)) { return Err(DomError::HierarchyRequest) }
-    if traverse::is_inclusive_ancestor(doc, node, parent) { return Err(DomError::HierarchyRequest) }
+    if traverse::is_host_including_inclusive_ancestor(doc, node, parent) { return Err(DomError::HierarchyRequest) }
     Ok(())
 }
 
@@ -233,7 +233,7 @@ pub fn replace_all(doc: Document, node: NodeId, parent: NodeId) {
 
 // Moves `node` and its subtree into `document` (internal: no checks, no removal).
 fn adopt_into(doc: Document, node: NodeId, document: NodeId) {
-    tree::set_owner(doc, node.index, document.index)
+    tree::set_owner(doc, node.index, document)
 }
 
 // Document.adoptNode: removes `node` from its parent and moves it to `document`.

@@ -103,11 +103,11 @@ fn need_element(doc: Document, el: NodeId) -> Result<(), DomError> {
     Ok(())
 }
 
-// Element.setAttribute: InvalidCharacterError unless `qname` matches Name; the name is lowercased
+// Element.setAttribute: InvalidCharacterError unless `qname` is a valid attribute local name; the name is lowercased
 // for an HTML element in an HTML document.
 pub fn set_attribute(doc: Document, el: NodeId, qname: string, value: string) -> Result<(), DomError> {
     need_element(doc, el)?
-    if !names::is_name(qname) { return Err(DomError::InvalidCharacter) }
+    if !names::is_valid_attribute_local_name(qname) { return Err(DomError::InvalidCharacter) }
     let name = fold(doc, el, qname)
     let mut k = index_of_qname(doc, el, name)
     if k < 0 {
@@ -121,7 +121,7 @@ pub fn set_attribute(doc: Document, el: NodeId, qname: string, value: string) ->
 // Element.setAttributeNS: validate and extract, then set by (namespace, local name).
 pub fn set_attribute_ns(doc: Document, el: NodeId, ns: string, qname: string, value: string) -> Result<(), DomError> {
     need_element(doc, el)?
-    let q = names::validate_and_extract(ns, qname)?
+    let q = names::validate_and_extract(ns, qname, false)?
     let mut k = index_of_ns(doc, el, q.ns, q.local)
     if k < 0 {
         append_attr(doc, el, Attr { ns: q.ns, prefix: q.prefix, local: q.local, value: value })
@@ -158,7 +158,7 @@ pub fn remove_attribute_ns(doc: Document, el: NodeId, ns: string, local: string)
 // Element.toggleAttribute: returns whether the attribute is present afterwards.
 pub fn toggle_attribute(doc: Document, el: NodeId, qname: string, force: Option<bool>) -> Result<bool, DomError> {
     need_element(doc, el)?
-    if !names::is_name(qname) { return Err(DomError::InvalidCharacter) }
+    if !names::is_valid_attribute_local_name(qname) { return Err(DomError::InvalidCharacter) }
     let name = fold(doc, el, qname)
     let mut k = index_of_qname(doc, el, name)
     let force_on = match force { Some(b) => b, None => !(k >= 0) }

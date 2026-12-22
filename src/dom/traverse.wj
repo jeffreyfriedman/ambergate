@@ -11,6 +11,19 @@ pub fn root_of(doc: Document, id: NodeId) -> NodeId {
     doc.id_at(n)
 }
 
+// Host-including inclusive ancestor: like `is_inclusive_ancestor`, but a template contents
+// fragment continues into its host template. Used by the pre-insertion cycle check.
+pub fn is_host_including_inclusive_ancestor(doc: Document, ancestor: NodeId, node: NodeId) -> bool {
+    if !doc.is_live(ancestor) || !doc.is_live(node) { return false }
+    let mut n = node.index
+    while n >= 0 {
+        if n == ancestor.index { return true }
+        let p = doc.parents[n]
+        n = if p >= 0 { p } else { doc.hosts[n] }
+    }
+    false
+}
+
 pub fn is_inclusive_ancestor(doc: Document, ancestor: NodeId, node: NodeId) -> bool {
     if !doc.is_live(ancestor) || !doc.is_live(node) { return false }
     let mut n = node.index

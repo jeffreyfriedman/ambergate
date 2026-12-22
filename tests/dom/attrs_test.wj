@@ -2,6 +2,7 @@
 use crate::dom::testkit
 use crate::dom::document::Document
 use crate::dom::node::*
+use crate::dom::names
 use crate::dom::attrs
 
 fn mk() -> Document { Document::new() }
@@ -60,8 +61,14 @@ fn set_attribute_rejects_invalid_names() {
     let e = testkit::el(d, doc, "div")
     assert_eq(testkit::err_of_unit(attrs::set_attribute(d, e, "", "v")), "InvalidCharacterError")
     assert_eq(testkit::err_of_unit(attrs::set_attribute(d, e, "a b", "v")), "InvalidCharacterError")
-    assert_eq(testkit::err_of_unit(attrs::set_attribute(d, e, "1a", "v")), "InvalidCharacterError")
-    assert_eq(testkit::err_of_unit(attrs::set_attribute(d, e, "a<b", "v")), "InvalidCharacterError")
+    assert_eq(testkit::err_of_unit(attrs::set_attribute(d, e, "1a", "v")), "ok")
+    assert_eq(testkit::err_of_unit(attrs::set_attribute(d, e, "a<b", "v")), "ok")
+    assert_eq(testkit::err_of_unit(attrs::set_attribute(d, e, "a@b", "v")), "ok")
+    assert_eq(testkit::err_of_unit(attrs::set_attribute(d, e, "a=b", "v")), "InvalidCharacterError")
+    assert_eq(testkit::err_of_unit(attrs::set_attribute(d, e, "a/b", "v")), "InvalidCharacterError")
+    assert_eq(testkit::err_of_unit(attrs::set_attribute(d, e, "a>b", "v")), "InvalidCharacterError")
+    assert(testkit::must(attrs::toggle_attribute(d, e, "1b", Some(true))))
+    assert(testkit::must(attrs::toggle_attribute(d, e, "a@c", Some(true))))
     assert_eq(testkit::err_of_unit(attrs::set_attribute(d, e, "a:b", "v")), "ok")
     assert_eq(testkit::err_of_unit(attrs::set_attribute(d, e, "_ok-1.x", "v")), "ok")
 }
@@ -122,7 +129,11 @@ fn namespace_validation_errors() {
     // XMLNS namespace needs an xmlns name
     assert_eq(testkit::err_of_unit(attrs::set_attribute_ns(d, e, XMLNS_NS, "a:b", "v")), "NamespaceError")
     // malformed QName
-    assert_eq(testkit::err_of_unit(attrs::set_attribute_ns(d, e, "http://x", "a:b:c", "v")), "InvalidCharacterError")
+    assert_eq(testkit::err_of_unit(attrs::set_attribute_ns(d, e, "http://x", "a:b:c", "v")), "ok")
+    // split at the FIRST colon: prefix "a", local name "b:c"
+    let q = testkit::must(names::validate_and_extract("http://x", "a:b:c", false))
+    assert_eq(q.prefix, "a")
+    assert_eq(q.local, "b:c")
     assert_eq(testkit::err_of_unit(attrs::set_attribute_ns(d, e, "http://x", ":a", "v")), "InvalidCharacterError")
     assert_eq(testkit::err_of_unit(attrs::set_attribute_ns(d, e, "http://x", "a:", "v")), "InvalidCharacterError")
     assert_eq(testkit::err_of_unit(attrs::set_attribute_ns(d, e, "http://x", "", "v")), "InvalidCharacterError")

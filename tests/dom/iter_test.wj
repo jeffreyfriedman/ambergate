@@ -236,3 +236,22 @@ fn walker_first_child_descends_through_skipped_nodes() {
     let fc = w.first_child(d)
     assert_eq(d.local_name(fc), "d")
 }
+
+fn skip_c_and_d(d: Document, n: NodeId) -> int {
+    if d.local_name(n) == "c" || d.local_name(n) == "d" { FILTER_SKIP } else { FILTER_ACCEPT }
+}
+
+@test
+fn walker_child_traversal_never_climbs_past_current_node() {
+    let mut d = Document::new()
+    let doc = build(d)
+    let a = d.first_child(doc)
+    let b = d.first_child(a)
+    // b's element children are all skipped; its sibling e (accepted) is outside b's subtree.
+    let mut w = TreeWalker::new(doc, SHOW_ELEMENT, Some(skip_c_and_d))
+    w.current = b
+    assert(w.first_child(d).is_none())
+    assert(w.current.same(b))
+    assert(w.last_child(d).is_none())
+    assert(w.current.same(b))
+}

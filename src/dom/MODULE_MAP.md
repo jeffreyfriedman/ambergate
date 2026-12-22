@@ -9,9 +9,9 @@ mutation records into `Document.records` (feed for MutationObserver and the reco
 | Module | Role |
 |---|---|
 | `node.wj` | Plain types: `NodeId`, `Attr`, `DomError`, `MutationRecord`, `IterState`, node-type and namespace constants |
-| `names.wj` | Name/NCName/QName productions, validate-and-extract, ASCII lowercase |
+| `names.wj` | valid element/attribute local name, prefix and doctype name rules (current DOM Standard), XML Name, validate-and-extract, ASCII lowercase |
 | `utf16.wj` | UTF-16 offset helpers for CharacterData |
-| `document.wj` | The arena: slot storage, factories (unchecked), read accessors |
+| `document.wj` | The arena: slot storage, arena numbering, generation-checked ids and owners, template host slots, factories (unchecked), read accessors |
 | `tree.wj` | Link primitives, subtree walks on indexes, mutation log, `take_records` |
 | `traverse.wj` | Tree order, ancestors, comparison, textContent getter, element queries |
 | `iter_steps.wj` | NodeIterator pre-removing steps |

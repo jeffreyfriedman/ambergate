@@ -111,3 +111,11 @@ fn fragment_children_serialize_at_depth_zero() {
     testkit::add(d, f, testkit::el(d, doc, "b"))
     assert_eq(serialize::serialize_children(d, f), "| <a>\n|   \"x\"\n| <b>")
 }
+
+@test
+fn doctype_with_only_a_system_id_keeps_it() {
+    let mut d = Document::new()
+    let doc = testkit::html_doc(d)
+    let f = d.new_doctype(doc, "html", "", "sys")
+    assert_eq(serialize::serialize_node(d, f), "| <!DOCTYPE html \"\" \"sys\">")
+}
