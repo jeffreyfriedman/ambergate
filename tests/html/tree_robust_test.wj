@@ -3,13 +3,13 @@
 use crate::dom::node::*
 use crate::html::parse
 
-fn depth_of_first_chain(r: parse::ParseResult, start: NodeId) -> int {
+fn depth_of_last_chain(r: parse::ParseResult, start: NodeId) -> int {
     let mut depth = 0
     let mut cur = start
     loop {
         let kids = r.dom.children(cur)
         if kids.len() == 0 { break }
-        cur = kids[0]
+        cur = kids[kids.len() - 1]
         depth += 1
     }
     depth
@@ -30,7 +30,7 @@ fn hundred_thousand_unclosed_divs_run_in_linear_time() {
     let n = 100000
     let r = parse::parse_document(repeat("<div>", n))
     // html, body and the divs: one chain, built without recursion.
-    assert_eq(depth_of_first_chain(r, r.root), n + 2)
+    assert_eq(depth_of_last_chain(r, r.root), n + 2)
     // Stack scans stay a small constant per token (a quadratic parser would reach billions here).
     assert(r.scan_steps < 4 * n, "scan steps ${r.scan_steps}")
     assert(r.tokens >= n)

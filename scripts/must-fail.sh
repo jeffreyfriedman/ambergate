@@ -1,12 +1,14 @@
 #!/bin/sh
 # Mutation gate: each mutant plants a bug in the DOM core or the HTML tree builder and its suite must turn red.
-# The file is restored after every mutant. Usage: scripts/must-fail.sh [wj-binary]
+# The file is restored after every mutant. Usage: [MUST_FAIL_ONLY=tests/html] scripts/must-fail.sh [wj-binary]
 set -u
 WJ="${1:-wj}"
 cd "$(dirname "$0")/.." || exit 2
 FAIL=0
 run_mutant() {
     file="$1"; from="$2"; to="$3"; name="$4"; target="${5:-tests/dom}"
+    # MUST_FAIL_ONLY=tests/html runs just the mutants whose test target starts with that prefix.
+    case "$target" in "${MUST_FAIL_ONLY:-}"*) ;; *) return ;; esac
     cp "$file" "$file.orig"
     python3 - "$file" "$from" "$to" <<'PY'
 import sys
