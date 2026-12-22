@@ -1,0 +1,236 @@
+// Accessible names from the simple parts of the Accessible Name and Description Computation (accname 1.2):
+//   1. `aria-labelledby`: the text alternatives of the referenced elements, joined with spaces (a referenced element
+//      may be hidden; references inside a reference are not followed);
+//   2. `aria-label`;
+//   3. the native source for the element: `alt` for images and image buttons, `value` (or the default "Submit" or
+//      "Reset", before `title`) for button-like inputs, `label` elements (`for` and wrapping) for form controls, the `legend` of a
+//      fieldset;
+//   4. the element's content, for roles that take their name from content (links, buttons, headings, tabs, menu
+//      items), where text nodes, `alt` of images and `aria-label` of descendants contribute, and block-level elements
+//      and `br` separate words;
+//   5. `title`, then `placeholder` for text controls.
+// Not covered: aria-describedby and descriptions, embedded control values inside a label, CSS generated content,
+// `aria-labelledby` on descendants, and name computation for table, figure and group roles.
+use crate::dom::document::Document
+use crate::dom::node::*
+use crate::extract::strings
+use crate::extract::html
+use crate::extract::walk
+
+// Element ids and label associations of one document, built in a single pass plus one pass over the labels, so a
+// lookup is a map access and naming N controls with N labels is linear.
+pub struct Index {
+    pub ids: HashMap<string, NodeId>,
+    pub labels_of: HashMap<string, Vec<NodeId>>,
+}
+
+fn key(n: NodeId) -> string { "${n.index}:${n.gen}" }
+
+// The first labelable element at or under `root` in tree order, or none.
+fn first_labelable(doc: Document, root: NodeId) -> NodeId {
+    let mut w = walk::start(root)
+    while !w.done {
+        let n = w.node
+        if w.entering {
+            if doc.is_element(n) && !n.same(root) && is_labelable(doc, n) { return n }
+            w.after_enter(doc)
+        } else {
+            w.after_exit(doc)
+        }
+    }
+    NodeId::none()
+}
+
+pub fn build_index(doc: Document, root: NodeId) -> Index {
+    let mut ids: HashMap<string, NodeId> = HashMap::new()
+    let mut labels: Vec<NodeId> = []
+    let mut w = walk::start(root)
+    while !w.done {
+        let n = w.node
+        if w.entering {
+            if doc.is_element(n) {
+                let id = html::attr(doc, n, "id")
+                if id.len() > 0 && !ids.contains_key(id) { ids.insert(id, n) }
+                if html::tag(doc, n) == "label" { labels.push(n) }
+            }
+            w.after_enter(doc)
+        } else {
+            w.after_exit(doc)
+        }
+    }
+    // A label labels one control: the first element with the id in its `for`, or without `for` its first labelable
+    // descendant. Labels are visited in tree order, so each control's list is in tree order.
+    let mut labels_of: HashMap<string, Vec<NodeId>> = HashMap::new()
+    for l in labels {
+        if html::is_hidden(doc, l) { continue }
+        let mut target = NodeId::none()
+        if html::has_attr(doc, l, "for") {
+            let want = html::attr(doc, l, "for")
+            if want.len() > 0 && ids.contains_key(want) { target = ids[want] }
+            if target.is_some() && !is_labelable(doc, target) { target = NodeId::none() }
+        } else {
+            target = first_labelable(doc, l)
+        }
+        if target.is_some() {
+            let k = key(target)
+            let mut list: Vec<NodeId> = if labels_of.contains_key(k) { labels_of[k] } else { [] }
+            list.push(l)
+            labels_of.insert(k, list)
+        }
+    }
+    Index { ids, labels_of }
+}
+
+// The first element in tree order with this id, or none.
+pub fn by_id(idx: Index, id: string) -> NodeId {
+    if id.len() == 0 || !idx.ids.contains_key(id) { return NodeId::none() }
+    idx.ids[id]
+}
+
+pub fn is_aria_hidden(doc: Document, el: NodeId) -> bool {
+    html::keyword(doc, el, "aria-hidden") == "true"
+}
+
+// Elements a `label` can label.
+pub fn is_labelable(doc: Document, el: NodeId) -> bool {
+    let t = html::tag(doc, el)
+    if t == "input" { return html::keyword(doc, el, "type") != "hidden" }
+    t == "button" || t == "meter" || t == "output" || t == "progress" || t == "select" || t == "textarea"
+}
+
+fn is_button_input(ty: string) -> bool { ty == "button" || ty == "submit" || ty == "reset" }
+
+// The text of a subtree, as name-from-content reads it: text nodes, image alt text, descendants' `aria-label`;
+// subtrees that are not rendered or hidden from assistive technology are left out; `skip` (the control being named)
+// is left out. The result has its white space collapsed.
+pub fn content_text(doc: Document, root: NodeId, skip: NodeId) -> string {
+    let mut parts: Vec<string> = []
+    let mut w = walk::start(root)
+    while !w.done {
+        let n = w.node
+        let k = doc.kind(n)
+        if w.entering {
+            if k == TEXT_NODE {
+                parts.push(doc.data(n))
+                w.after_enter(doc)
+            } else if k == ELEMENT_NODE && !n.same(root) {
+                let t = html::tag(doc, n)
+                if html::is_hidden(doc, n) || is_aria_hidden(doc, n) || n.same(skip) {
+                    w.skip_subtree(doc)
+                } else if strings::trim_ws(html::attr(doc, n, "aria-label")).len() > 0 {
+                    parts.push(" ${strings::trim_ws(html::attr(doc, n, "aria-label"))} ")
+                    w.skip_subtree(doc)
+                } else if t == "img" || (t == "input" && html::keyword(doc, n, "type") == "image") {
+                    parts.push(" ${html::attr(doc, n, "alt")} ")
+                    w.skip_subtree(doc)
+                } else if t == "input" || t == "select" || t == "textarea" {
+                    w.skip_subtree(doc)
+                } else {
+                    if t == "br" || html::is_block(t) { parts.push(" ") }
+                    w.after_enter(doc)
+                }
+            } else {
+                w.after_enter(doc)
+            }
+        } else {
+            if k == ELEMENT_NODE && !n.same(root) && html::is_block(html::tag(doc, n)) { parts.push(" ") }
+            w.after_exit(doc)
+        }
+    }
+    strings::collapse_ws(parts.join(""))
+}
+
+// The text alternative of an element named by `aria-labelledby` (hidden elements allowed at the top): its
+// `aria-label`, its native text (image alt, button value) or its content.
+fn reference_text(doc: Document, el: NodeId) -> string {
+    let al = strings::collapse_ws(html::attr(doc, el, "aria-label"))
+    if al.len() > 0 { return al }
+    let t = html::tag(doc, el)
+    if t == "img" || (t == "input" && html::keyword(doc, el, "type") == "image") { return strings::collapse_ws(html::attr(doc, el, "alt")) }
+    if t == "input" && is_button_input(html::keyword(doc, el, "type")) { return strings::collapse_ws(html::attr(doc, el, "value")) }
+    if t == "input" || t == "textarea" || t == "select" { return "" }
+    content_text(doc, el, NodeId::none())
+}
+
+fn labeled_by(doc: Document, idx: Index, el: NodeId) -> string {
+    let mut parts: Vec<string> = []
+    for id in strings::words(html::attr(doc, el, "aria-labelledby")) {
+        let r = by_id(idx, id)
+        if r.is_some() {
+            let s = reference_text(doc, r)
+            if s.len() > 0 { parts.push(s) }
+        }
+    }
+    parts.join(" ")
+}
+
+// The names of the `label` elements that label `el`, in tree order, joined with spaces.
+fn label_text(doc: Document, idx: Index, el: NodeId) -> string {
+    let k = key(el)
+    if !idx.labels_of.contains_key(k) { return "" }
+    let mut parts: Vec<string> = []
+    for l in idx.labels_of[k] {
+        let s = content_text(doc, l, el)
+        if s.len() > 0 { parts.push(s) }
+    }
+    parts.join(" ")
+}
+
+fn legend_text(doc: Document, el: NodeId) -> string {
+    let mut c = doc.first_child(el)
+    while c.is_some() {
+        if html::tag(doc, c) == "legend" { return content_text(doc, c, NodeId::none()) }
+        c = doc.next_sibling(c)
+    }
+    ""
+}
+
+// True for roles that take their name from content.
+pub fn takes_name_from_content(role: string) -> bool {
+    role == "link" || role == "button" || role == "heading" || role == "tab" || role == "menuitem"
+        || role == "menuitemcheckbox" || role == "menuitemradio" || role == "option" || role == "switch"
+        || role == "checkbox" || role == "radio"
+}
+
+// The accessible name of `el` for `role`, "" when it has none.
+pub fn name_of(doc: Document, idx: Index, el: NodeId, role: string) -> string {
+    let by_ref = labeled_by(doc, idx, el)
+    if by_ref.len() > 0 { return by_ref }
+    let al = strings::collapse_ws(html::attr(doc, el, "aria-label"))
+    if al.len() > 0 { return al }
+    let t = html::tag(doc, el)
+    let ty = html::keyword(doc, el, "type")
+    if t == "input" {
+        if ty == "image" {
+            let alt = strings::collapse_ws(html::attr(doc, el, "alt"))
+            if alt.len() > 0 { return alt }
+        } else if is_button_input(ty) {
+            let v = strings::collapse_ws(html::attr(doc, el, "value"))
+            if v.len() > 0 { return v }
+            if ty == "submit" { return "Submit" }
+            if ty == "reset" { return "Reset" }
+            let title = strings::collapse_ws(html::attr(doc, el, "title"))
+            if title.len() > 0 { return title }
+            return ""
+        }
+    }
+    if is_labelable(doc, el) {
+        let l = label_text(doc, idx, el)
+        if l.len() > 0 { return l }
+    }
+    if t == "fieldset" {
+        let g = legend_text(doc, el)
+        if g.len() > 0 { return g }
+    }
+    if takes_name_from_content(role) && t != "input" {
+        let c = content_text(doc, el, NodeId::none())
+        if c.len() > 0 { return c }
+    }
+    let title = strings::collapse_ws(html::attr(doc, el, "title"))
+    if title.len() > 0 { return title }
+    if t == "input" || t == "textarea" {
+        let ph = strings::collapse_ws(html::attr(doc, el, "placeholder"))
+        if ph.len() > 0 { return ph }
+    }
+    ""
+}

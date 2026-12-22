@@ -1,0 +1,20 @@
+//! The extraction stage: reads a finished DOM and produces the three views an agent or a person wants of a page.
+//! `text` is an `innerText`-style plain rendering, `markdown` is deterministic Markdown, and `outline` is an
+//! accessibility-style tree of landmarks, headings, links, buttons and form controls with accessible names. The
+//! stage reads the DOM only through its public API, walks it iteratively (a 100,000-deep tree needs no recursion),
+//! and is a pure function of the DOM and its inputs: the same DOM gives the same bytes. Rules that need computed
+//! style (display, visibility, white-space from CSS) are approximated by tag name until src/style/ exists; each such
+//! step is listed in the module docs of the file that approximates it.
+
+pub mod strings
+pub mod html
+pub mod walk
+pub mod text
+pub mod collect
+pub mod resolve
+pub mod md_escape
+pub mod md_writer
+pub mod markdown
+pub mod testkit
+pub mod accname
+pub mod outline

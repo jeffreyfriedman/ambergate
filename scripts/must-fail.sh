@@ -1,6 +1,7 @@
 #!/bin/sh
-# Mutation gate: each mutant plants a bug in the DOM core or the HTML tree builder and its suite must turn red.
-# The file is restored after every mutant. Usage: [MUST_FAIL_ONLY=tests/html] scripts/must-fail.sh [wj-binary]
+# Mutation gate: each mutant plants a bug in the DOM core, the HTML tree builder or the extraction stage and its
+# suite must turn red. The file is restored after every mutant.
+# Usage: [MUST_FAIL_ONLY=tests/html] scripts/must-fail.sh [wj-binary]
 set -u
 WJ="${1:-wj}"
 cd "$(dirname "$0")/.." || exit 2
@@ -45,6 +46,26 @@ run_mutant src/dom/iter.wj " || parent.same(self.current) { return NodeId::none(
 run_mutant src/dom/insert.wj "tree::queue_child_list(doc, parent, added, removed, prev, reference)" "tree::queue_child_list(doc, parent, added, removed, prev, NodeId::none())" replace-child-record-next-sibling
 run_mutant src/dom/serialize.wj "if pub_id.len() > 0 || sys_id.len() > 0 {" "if pub_id.len() > 0 {" doctype-system-id-only
 run_mutant src/dom/names.wj "if element { is_valid_element_local_name(local) } else" "if false { is_valid_element_local_name(local) } else" extract-element-uses-attribute-rule
+run_mutant src/extract/text.wj "self.pending_space = true" "self.pending_space = false" text-drops-whitespace-collapse tests/extract/text_test.wj
+run_mutant src/extract/text.wj "if t == \"p\" { out.require(2) } else if html::is_block(t) { out.require(1) }
+" "if html::is_block(t) { out.require(1) }
+" text-paragraph-line-count tests/extract/text_test.wj
+run_mutant src/extract/md_writer.wj "self.cur += md_escape::escape_word(w, ls, self.cell > 0, self.heading > 0)" "self.cur += w" markdown-skips-escape tests/extract/markdown_test.wj
+run_mutant src/extract/markdown.wj "strings::spaces(marker.len() as int)" "strings::spaces(0)" markdown-list-nesting-indent tests/extract/markdown_test.wj
+run_mutant src/extract/md_escape.wj "if c == 124 && cell { esc = true }" "" markdown-table-pipe-escape tests/extract/markdown_test.wj
+run_mutant src/extract/accname.wj "let by_ref = labeled_by(doc, idx, el)
+    if by_ref.len() > 0 { return by_ref }
+    let al = strings::collapse_ws(html::attr(doc, el, \"aria-label\"))
+    if al.len() > 0 { return al }" "let al = strings::collapse_ws(html::attr(doc, el, \"aria-label\"))
+    if al.len() > 0 { return al }
+    let by_ref = labeled_by(doc, idx, el)
+    if by_ref.len() > 0 { return by_ref }" outline-name-precedence tests/extract/outline_test.wj
+run_mutant src/extract/outline.wj "html::is_hidden(doc, n) || accname::is_aria_hidden(doc, n)" "html::is_hidden(doc, n)" outline-shows-aria-hidden tests/extract/outline_test.wj
+run_mutant src/extract/md_escape.wj "if i == 0 && hash_only { esc = true }" "" markdown-heading-trailing-hash tests/extract/markdown_test.wj
+run_mutant src/extract/md_escape.wj "if n == 0 && c == 32 && spaces < 3 { spaces += 1 }" "if false { spaces += 1 }" markdown-fence-indented-ticks tests/extract/markdown_test.wj
+run_mutant src/extract/md_escape.wj "else if c == 124 && cell { out += \"%7C\" }" "" markdown-cell-destination-pipe tests/extract/markdown_test.wj
+run_mutant src/extract/md_escape.wj "escape_word(strings::collapse_ws(s), false, cell, false)" "escape_word(strings::collapse_ws(s), false, false, false)" markdown-cell-alt-pipe tests/extract/markdown_test.wj
+run_mutant src/extract/markdown.wj "code_span(if w.cell > 0 { flat.replace" "code_span(if false { flat.replace" markdown-cell-pre-pipe tests/extract/markdown_test.wj
 # HTML tree builder: each mutant must turn its focused test file red.
 run_mutant src/html/tree_adoption.wj "pub const OUTER_LOOP_LIMIT: int = 8" "pub const OUTER_LOOP_LIMIT: int = 9" adoption-outer-loop-limit tests/html/tree_adoption_test.wj
 run_mutant src/html/tree_adoption.wj "pub const OUTER_LOOP_LIMIT: int = 8" "pub const OUTER_LOOP_LIMIT: int = 7" adoption-outer-loop-limit-low tests/html/tree_adoption_test.wj

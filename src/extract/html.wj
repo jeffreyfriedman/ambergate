@@ -1,0 +1,72 @@
+// Element classification by tag name: what the HTML rendering section's user agent style sheet decides without
+// running CSS. These tables are the whole of the "no style stage yet" approximation; when src/style/ lands, the
+// callers switch from these functions to computed `display`, `visibility` and `white-space`.
+use crate::dom::document::Document
+use crate::dom::node::*
+use crate::dom::attrs
+use crate::extract::strings
+
+// The lowercase local name of an HTML-namespace element; "" for every other node.
+pub fn tag(doc: Document, id: NodeId) -> string {
+    if doc.is_element(id) && doc.namespace(id) == HTML_NS { doc.local_name(id) } else { "" }
+}
+
+pub fn attr(doc: Document, id: NodeId, name: string) -> string {
+    attrs::attribute_value_or(doc, id, name, "")
+}
+
+pub fn has_attr(doc: Document, id: NodeId, name: string) -> bool {
+    attrs::has_attribute(doc, id, name)
+}
+
+// Lowercased, trimmed attribute value (for keyword attributes such as `type`).
+pub fn keyword(doc: Document, id: NodeId, name: string) -> string {
+    strings::ascii_lower(strings::trim_ws(attr(doc, id, name)))
+}
+
+// Elements the user agent style sheet gives `display: none`.
+pub fn is_none_tag(t: string) -> bool {
+    t == "area" || t == "base" || t == "basefont" || t == "datalist" || t == "head" || t == "link" || t == "meta"
+        || t == "noembed" || t == "noframes" || t == "param" || t == "rp" || t == "script" || t == "style"
+        || t == "template" || t == "title"
+}
+
+// True when the element and its subtree are not rendered, judged from the element alone: a `display: none` tag,
+// the `hidden` attribute, `input type=hidden`, a closed `dialog`. A hidden ancestor hides its subtree because the
+// walkers do not descend into it.
+pub fn is_hidden(doc: Document, id: NodeId) -> bool {
+    if !doc.is_element(id) { return false }
+    let t = tag(doc, id)
+    if t == "" { return false }
+    if is_none_tag(t) { return true }
+    if has_attr(doc, id, "hidden") { return true }
+    if t == "input" && keyword(doc, id, "type") == "hidden" { return true }
+    if t == "dialog" && !has_attr(doc, id, "open") { return true }
+    false
+}
+
+// Elements with a block-level `display` in the user agent style sheet (block, list-item, table, table-caption).
+pub fn is_block(t: string) -> bool {
+    t == "html" || t == "body" || t == "address" || t == "blockquote" || t == "center" || t == "dialog" || t == "div"
+        || t == "figure" || t == "figcaption" || t == "footer" || t == "form" || t == "header" || t == "hr"
+        || t == "legend" || t == "listing" || t == "main" || t == "p" || t == "plaintext" || t == "pre"
+        || t == "search" || t == "xmp" || t == "article" || t == "aside" || t == "h1" || t == "h2" || t == "h3"
+        || t == "h4" || t == "h5" || t == "h6" || t == "hgroup" || t == "nav" || t == "section" || t == "dir"
+        || t == "dd" || t == "dl" || t == "dt" || t == "menu" || t == "ol" || t == "ul" || t == "li"
+        || t == "table" || t == "caption" || t == "details" || t == "summary" || t == "fieldset"
+        || t == "optgroup"
+}
+
+// Elements whose text keeps its white space (`white-space: pre` or `pre-wrap` in the user agent style sheet).
+pub fn is_preformatted(t: string) -> bool {
+    t == "pre" || t == "listing" || t == "xmp" || t == "plaintext" || t == "textarea"
+}
+
+pub fn heading_level(t: string) -> int {
+    if t == "h1" { 1 } else if t == "h2" { 2 } else if t == "h3" { 3 } else if t == "h4" { 4 }
+    else if t == "h5" { 5 } else if t == "h6" { 6 } else { 0 }
+}
+
+pub fn is_cell(t: string) -> bool { t == "td" || t == "th" }
+
+pub fn is_section(t: string) -> bool { t == "thead" || t == "tbody" || t == "tfoot" }

@@ -1,0 +1,13 @@
+// Resolving hrefs and image sources against a base URL through src/url.
+use crate::url::parser
+
+// `reference` resolved against `base` (a URL string). An empty base, a base that does not parse, or a reference that
+// does not parse leaves the reference as written (trimmed). A resolved URL is the serialization of the parsed record.
+pub fn resolve(reference: string, base: string) -> string {
+    let r = reference.trim()
+    if base.len() == 0 { return r.to_string() }
+    match parser::parse_relative(r, base) {
+        Ok(u) => u.href(),
+        Err(_) => r.to_string(),
+    }
+}

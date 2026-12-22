@@ -1,0 +1,328 @@
+// The Markdown line writer: block containers (quotes and list items) with their line prefixes, an inline buffer for
+// the paragraph being built, and the spans (emphasis, strong, links) that wrap inline text.
+//
+// Design points that keep the output valid and byte-stable:
+//   - Blank lines between blocks are decided when a block begins (`begin_block`), never when it ends, and a container
+//     that has not yet emitted a line (`fresh`) takes no blank line before its first block.
+//   - A span opens when its first word is written and closes when its element ends, so a marker always hugs text
+//     and an empty span writes nothing. A paragraph break inside an open span closes it and reopens it afterward.
+//   - White space is carried as a flag (`pending_space`) and written only between two words.
+use crate::extract::strings
+use crate::extract::md_escape
+
+pub const QUOTE: int = 1
+pub const ITEM: int = 2
+
+pub struct MdWriter {
+    pub lines: Vec<string>,
+    pub cur: string,
+    pub prefixes: Vec<string>,
+    pub markers: Vec<string>,
+    pub fresh: Vec<bool>,
+    pub kinds: Vec<int>,
+    pub para_open: bool,
+    pub heading: int,
+    pub cell: int,
+    pub cells: Vec<string>,
+    pub pending_space: bool,
+    pub pending_br: bool,
+    pub line_start: bool,
+    pub last_blank: bool,
+    pub span_open: Vec<string>,
+    pub span_close: Vec<string>,
+    pub span_is_open: Vec<bool>,
+    pub unopened: int,
+    pub list_end_lines: int,
+    pub list_end_depth: int,
+}
+
+pub fn new_writer() -> MdWriter {
+    MdWriter {
+        lines: [], cur: "", prefixes: [], markers: [], fresh: [], kinds: [], para_open: false, heading: 0, cell: 0,
+        cells: [], pending_space: false, pending_br: false, line_start: true, last_blank: false, span_open: [],
+        span_close: [], span_is_open: [], unopened: 0, list_end_lines: -1, list_end_depth: -1,
+    }
+}
+
+fn trim_end_spaces(s: string) -> string {
+    let cs = strings::cps(s)
+    let mut b = cs.len() as int
+    while b > 0 && cs[b - 1] == 32 { b -= 1 }
+    if b == cs.len() as int { return s }
+    let mut out = ""
+    let mut i = 0
+    while i < b {
+        out += "${strings::cp_char(cs[i])}"
+        i += 1
+    }
+    out
+}
+
+impl MdWriter {
+    // True inside a table cell or a heading, where block boundaries are only spaces.
+    pub fn soft(self) -> bool { self.heading > 0 || self.cell > 0 }
+
+    pub fn top_kind(self) -> int {
+        let n = self.kinds.len() as int
+        if n == 0 { 0 } else { self.kinds[n - 1] }
+    }
+
+    fn top_fresh(self) -> bool {
+        let n = self.fresh.len() as int
+        n > 0 && self.fresh[n - 1]
+    }
+
+    // The prefix of the next line; the first line of a container uses its marker.
+    fn line_prefix(self) -> string {
+        let mut out = ""
+        let mut i = 0
+        while i < self.prefixes.len() as int {
+            if self.markers[i].len() > 0 {
+                out += self.markers[i]
+                self.markers[i] = ""
+            } else {
+                out += self.prefixes[i]
+            }
+            i += 1
+        }
+        out
+    }
+
+    // Writes one finished line under the current containers.
+    pub fn emit(self, text: string) {
+        let p = self.line_prefix()
+        if text.len() == 0 { self.lines.push(trim_end_spaces(p)) } else { self.lines.push("${p}${text}") }
+        let mut i = 0
+        while i < self.fresh.len() as int {
+            self.fresh[i] = false
+            i += 1
+        }
+        self.last_blank = false
+    }
+
+    fn blank(self) {
+        if self.last_blank || self.lines.len() == 0 { return }
+        let mut p = ""
+        for x in self.prefixes { p += x }
+        self.lines.push(trim_end_spaces(p))
+        self.last_blank = true
+    }
+
+    // Starts a block: closes the paragraph in progress and, for `want` 2, separates it from the previous block with
+    // a blank line. `want` 1 only ends the line.
+    pub fn begin_block(self, want: int) {
+        self.flush_inline()
+        if want >= 2 && self.lines.len() > 0 && !self.top_fresh() { self.blank() }
+    }
+
+    pub fn push_container(self, prefix: string, marker: string, kind: int) {
+        self.prefixes.push(prefix)
+        self.markers.push(marker)
+        self.fresh.push(true)
+        self.kinds.push(kind)
+    }
+
+    pub fn pop_container(self) {
+        self.flush_inline()
+        self.prefixes.pop()
+        self.markers.pop()
+        self.fresh.pop()
+        self.kinds.pop()
+    }
+
+    // ---- inline ----
+
+    pub fn open_span(self, open: string, close: string) {
+        self.span_open.push(open)
+        self.span_close.push(close)
+        self.span_is_open.push(false)
+        self.unopened += 1
+    }
+
+    pub fn close_span(self) {
+        let n = self.span_open.len() as int
+        if n == 0 { return }
+        if self.span_is_open[n - 1] { self.cur += self.span_close[n - 1] } else { self.unopened -= 1 }
+        self.span_open.pop()
+        self.span_close.pop()
+        self.span_is_open.pop()
+    }
+
+    // Runs before the first word, image or code span after a boundary: opens the paragraph, writes a pending hard
+    // break or space, then opens the spans that wait for text.
+    fn begin_inline(self) {
+        if !self.para_open && !self.soft() {
+            self.begin_block(2)
+            self.para_open = true
+        }
+        if self.pending_br {
+            self.cur += "\\\n"
+            self.line_start = true
+            self.pending_br = false
+            self.pending_space = false
+        } else if self.pending_space {
+            if self.cur.len() > 0 && !self.line_start { self.cur += " " }
+            self.pending_space = false
+        }
+        if self.unopened > 0 {
+            let mut i = 0
+            while i < self.span_open.len() as int {
+                if !self.span_is_open[i] {
+                    self.cur += self.span_open[i]
+                    self.span_is_open[i] = true
+                }
+                i += 1
+            }
+            self.unopened = 0
+            self.line_start = false
+        }
+    }
+
+    // One word of text, escaped.
+    pub fn word(self, w: string) {
+        self.begin_inline()
+        let ls = self.line_start && self.heading == 0 && self.cell == 0
+        self.cur += md_escape::escape_word(w, ls, self.cell > 0, self.heading > 0)
+        self.line_start = false
+    }
+
+    // Text with its white space collapsed to flags between words.
+    pub fn text(self, data: string) {
+        let mut w = ""
+        let mut have = false
+        for ch in data.chars() {
+            if strings::is_ws(ch as int) {
+                if have {
+                    self.word(w)
+                    w = ""
+                    have = false
+                }
+                self.pending_space = true
+            } else {
+                w += "${ch}"
+                have = true
+            }
+        }
+        if have { self.word(w) }
+    }
+
+    // Already-formed Markdown (an image, a code span, `<br>`).
+    pub fn raw(self, s: string) {
+        self.begin_inline()
+        self.cur += s
+        self.line_start = false
+    }
+
+    pub fn soft_break(self) { self.pending_space = true }
+
+    pub fn br(self) {
+        if self.cell > 0 {
+            self.raw("<br>")
+            self.pending_space = false
+        } else if self.heading > 0 {
+            self.pending_space = true
+        } else if self.cur.len() > 0 {
+            self.pending_br = true
+        }
+    }
+
+    pub fn start_heading(self, level: int) {
+        self.begin_block(2)
+        self.heading = level
+        self.para_open = true
+    }
+
+    pub fn end_heading(self) {
+        self.flush_inline()
+        self.heading = 0
+    }
+
+    // Closes the paragraph in progress: the buffered inline text becomes lines.
+    pub fn flush_inline(self) {
+        let mut i = self.span_open.len() as int - 1
+        while i >= 0 {
+            if self.span_is_open[i] {
+                self.cur += self.span_close[i]
+                self.span_is_open[i] = false
+                self.unopened += 1
+            }
+            i -= 1
+        }
+        if self.cur.len() > 0 {
+            let mut first = true
+            for piece in strings::split_lines(self.cur) {
+                if self.heading > 0 && first {
+                    self.emit("${strings::repeat("#", self.heading)} ${piece}")
+                } else {
+                    self.emit(piece)
+                }
+                first = false
+            }
+        }
+        self.cur = ""
+        self.para_open = false
+        self.pending_space = false
+        self.pending_br = false
+        self.line_start = true
+    }
+
+    // ---- table cells ----
+
+    pub fn begin_cell(self) {
+        self.cells.push(self.cur)
+        self.cur = ""
+        self.cell += 1
+        self.pending_space = false
+        self.pending_br = false
+        self.line_start = true
+    }
+
+    pub fn end_cell(self) -> string {
+        let text = self.cur
+        self.cur = self.cells.pop().unwrap_or("")
+        self.cell -= 1
+        self.pending_space = false
+        self.pending_br = false
+        self.line_start = true
+        text
+    }
+
+    // ---- blocks ----
+
+    pub fn fenced(self, lang: string, body: string) {
+        self.begin_block(2)
+        let n = md_escape::longest_line_start_ticks(body)
+        let ticks = if n >= 3 { n + 1 } else { 3 }
+        let fence = strings::repeat("`", ticks)
+        self.emit("${fence}${lang}")
+        if body.len() > 0 {
+            for line in strings::split_lines(body) { self.emit(line) }
+        }
+        self.emit(fence)
+    }
+
+    pub fn note_list_end(self) {
+        self.flush_inline()
+        self.list_end_lines = self.lines.len() as int
+        self.list_end_depth = self.prefixes.len() as int
+    }
+
+    // True when a list ends exactly where another begins at the same depth: the two would merge without a separator.
+    pub fn lists_touch(self) -> bool {
+        self.lines.len() > 0 && self.list_end_lines == self.lines.len() as int && self.list_end_depth == self.prefixes.len() as int
+    }
+
+    pub fn finish(self) -> string {
+        self.flush_inline()
+        let mut n = self.lines.len() as int
+        while n > 0 && self.lines[n - 1].len() == 0 { n -= 1 }
+        if n == 0 { return "" }
+        let mut out: Vec<string> = []
+        let mut i = 0
+        while i < n {
+            out.push(self.lines[i])
+            i += 1
+        }
+        "${out.join("\n")}\n"
+    }
+}

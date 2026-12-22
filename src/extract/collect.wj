@@ -1,0 +1,33 @@
+// Text gathering for code spans and preformatted blocks: the descendant text of an element in tree order, without
+// collapsing, skipping subtrees that are not rendered; `br` is a line feed.
+use crate::dom::document::Document
+use crate::dom::node::*
+use crate::extract::html
+use crate::extract::walk
+
+pub fn raw_text(doc: Document, root: NodeId) -> string {
+    let mut parts: Vec<string> = []
+    let mut w = walk::start(root)
+    while !w.done {
+        let n = w.node
+        if w.entering {
+            let k = doc.kind(n)
+            if k == TEXT_NODE {
+                parts.push(doc.data(n))
+                w.after_enter(doc)
+            } else if k == ELEMENT_NODE {
+                if html::is_hidden(doc, n) && !n.same(root) {
+                    w.skip_subtree(doc)
+                } else {
+                    if html::tag(doc, n) == "br" { parts.push("\n") }
+                    w.after_enter(doc)
+                }
+            } else {
+                w.after_enter(doc)
+            }
+        } else {
+            w.after_exit(doc)
+        }
+    }
+    parts.join("")
+}

@@ -1,0 +1,58 @@
+// Golden outputs over one small hand-built article, for each of the three extraction stages.
+use crate::dom::document::Document
+use crate::dom::node::*
+use crate::extract::testkit::*
+use crate::extract::text
+use crate::extract::markdown
+use crate::extract::outline
+
+fn article(d: Document) -> NodeId {
+    let b = page(d)
+    let header = e(d, b, "header")
+    et(d, header, "h1", "Field   notes")
+    let nav = ea(d, b, "nav", ["aria-label", "Sections"])
+    eat(d, nav, "a", ["href", "/one"], "One")
+    let main = e(d, b, "main")
+    let p = e(d, main, "p")
+    t(d, p, "Plain, ")
+    et(d, p, "em", "slanted")
+    t(d, p, " and ")
+    et(d, p, "strong", "heavy")
+    t(d, p, " text with a_b and ")
+    eat(d, p, "a", ["href", "more/page"], "a link")
+    t(d, p, ".")
+    let ul = e(d, main, "ul")
+    et(d, ul, "li", "first")
+    let li = e(d, ul, "li")
+    t(d, li, "second")
+    let inner = e(d, li, "ol")
+    et(d, inner, "li", "nested")
+    et(d, main, "pre", "let x = 1\nlet y = 2")
+    let form = ea(d, main, "form", ["aria-label", "Subscribe"])
+    eat(d, form, "label", ["for", "m"], "Email")
+    ea(d, form, "input", ["id", "m", "type", "email"])
+    eat(d, form, "button", [], "Join")
+    b
+}
+
+@test
+fn golden_text() {
+    let mut d = Document::new()
+    let b = article(d)
+    assert_eq(text::inner_text(d, b), "Field notes\nOne\n\nPlain, slanted and heavy text with a_b and a link.\n\nfirst\nsecond\nnested\nlet x = 1\nlet y = 2\nEmailJoin")
+}
+
+@test
+fn golden_markdown() {
+    let mut d = Document::new()
+    let b = article(d)
+    assert_eq(markdown::render(d, b, "https://example.com/docs/"), "# Field notes\n\n[One](https://example.com/one)\n\nPlain, *slanted* and **heavy** text with a\\_b and [a link](https://example.com/docs/more/page).\n\n- first\n- second\n  1. nested\n\n```\nlet x = 1\nlet y = 2\n```\n\nEmailJoin\n")
+}
+
+@test
+fn golden_outline() {
+    let mut d = Document::new()
+    let b = article(d)
+    let o = outline::build(d, b)
+    assert_eq(outline::to_text(o), "banner #n4\n  heading \"Field notes\" level=1 #n5\nnavigation \"Sections\" #n7\n  link \"One\" href=\"/one\" #n8\nmain #n10\n  link \"a link\" href=\"more/page\" #n19\n  form \"Subscribe\" #n32\n    textbox \"Email\" type=email #n35\n    button \"Join\" #n36\n")
+}

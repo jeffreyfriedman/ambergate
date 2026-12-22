@@ -9,6 +9,7 @@ pub mod conformance
 pub mod url
 pub mod html
 pub mod dom
+pub mod extract
 pub mod css
 pub mod style
 pub mod layout
