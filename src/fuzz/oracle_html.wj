@@ -1,0 +1,241 @@
+// The HTML fragment serialization algorithm (HTML Standard 13.3), written from the spec as an oracle: serialize a
+// parsed tree, parse the text again, serialize again. For trees the standard says survive the trip, the two texts must
+// be equal. The serializer is iterative so deep trees cannot overflow the stack.
+use crate::dom::document::Document
+use crate::dom::node::*
+
+fn is_void(local: string) -> bool {
+    match local {
+        "area" | "base" | "basefont" | "bgsound" | "br" | "col" | "embed" | "frame" | "hr" | "img" | "input" | "keygen" |
+        "link" | "meta" | "param" | "source" | "track" | "wbr" => true,
+        _ => false,
+    }
+}
+
+fn is_raw_text_parent(local: string) -> bool {
+    match local {
+        "style" | "script" | "xmp" | "iframe" | "noembed" | "noframes" | "plaintext" => true,
+        _ => false,
+    }
+}
+
+fn escape(s: string, attribute: bool) -> string {
+    let mut out = ""
+    for c in s.chars() {
+        let cp = c as int
+        if cp == 38 { out += "&amp;" }
+        else if cp == 160 { out += "&nbsp;" }
+        else if cp == 34 && attribute { out += "&quot;" }
+        else if cp == 60 && !attribute { out += "&lt;" }
+        else if cp == 62 && !attribute { out += "&gt;" }
+        else if cp == 60 && attribute { out += "&lt;" }
+        else if cp == 62 && attribute { out += "&gt;" }
+        else { out += "${c}" }
+    }
+    out
+}
+
+fn attr_name(a: Attr) -> string {
+    if a.ns == "" { return a.local }
+    if a.ns == XML_NS { return "xml:${a.local}" }
+    if a.ns == XMLNS_NS { return if a.local == "xmlns" { "xmlns" } else { "xmlns:${a.local}" } }
+    if a.ns == XLINK_NS { return "xlink:${a.local}" }
+    a.qualified_name()
+}
+
+fn tag_name(d: Document, n: NodeId) -> string {
+    let ns = d.namespace(n)
+    if ns == HTML_NS || ns == MATHML_NS || ns == SVG_NS { d.local_name(n) } else { d.qualified_name(n) }
+}
+
+/// A serialization and the branches of the algorithm it took: void elements written without an end tag or children,
+/// text written unescaped under a raw-text parent, and template contents serialized in place of the template's children.
+pub struct Serialized {
+    pub text: string,
+    pub voids: int,
+    pub raws: int,
+    pub templates: int,
+}
+
+/// The serialization of the children of `root` (and of template contents), with scripting disabled.
+pub fn serialize_children_html(d: Document, root: NodeId) -> string {
+    serialize_counted(d, root).text
+}
+
+/// Like `serialize_children_html`, and counts the branches taken.
+pub fn serialize_counted(d: Document, root: NodeId) -> Serialized {
+    let mut voids = 0
+    let mut raws = 0
+    let mut templates = 0
+    // A work stack of nodes (kind 0) and literal text (kind 1) so the walk needs no recursion.
+    let mut kinds: Vec<int> = []
+    let mut nodes: Vec<NodeId> = []
+    let mut lits: Vec<string> = []
+    let mut kids = d.children(root)
+    let mut k = kids.len() as int - 1
+    while k >= 0 {
+        kinds.push(0)
+        nodes.push(kids[k])
+        lits.push("")
+        k -= 1
+    }
+    let mut out = ""
+    while kinds.len() > 0 {
+        let kind = kinds.pop().unwrap_or(1)
+        let node = nodes.pop().unwrap_or(NodeId::none())
+        let lit = lits.pop().unwrap_or("")
+        if kind == 1 {
+            out += lit
+            continue
+        }
+        let nk = d.kind(node)
+        if nk == TEXT_NODE {
+            let parent = d.parent(node)
+            if d.is_element(parent) && d.namespace(parent) == HTML_NS && is_raw_text_parent(d.local_name(parent)) {
+                out += d.data(node)
+                raws += 1
+            } else {
+                out += escape(d.data(node), false)
+            }
+        } else if nk == COMMENT_NODE {
+            out += "<!--${d.data(node)}-->"
+        } else if nk == PROCESSING_INSTRUCTION_NODE {
+            out += "<?${d.local_name(node)} ${d.data(node)}>"
+        } else if nk == DOCUMENT_TYPE_NODE {
+            out += "<!DOCTYPE ${d.local_name(node)}>"
+        } else if nk == ELEMENT_NODE {
+            let name = tag_name(d, node)
+            let mut open = "<${name}"
+            for a in d.attributes(node) {
+                open += " ${attr_name(a)}=\"${escape(a.value, true)}\""
+            }
+            open += ">"
+            out += open
+            let html = d.namespace(node) == HTML_NS
+            if html && is_void(d.local_name(node)) {
+                voids += 1
+                continue
+            }
+            kinds.push(1)
+            nodes.push(NodeId::none())
+            lits.push("</${name}>")
+            let mut from = node
+            if html && d.local_name(node) == "template" && d.template_contents(node).is_some() {
+                from = d.template_contents(node)
+                templates += 1
+            }
+            kids = d.children(from)
+            k = kids.len() as int - 1
+            while k >= 0 {
+                kinds.push(0)
+                nodes.push(kids[k])
+                lits.push("")
+                k -= 1
+            }
+        }
+    }
+    Serialized { text: out, voids: voids, raws: raws, templates: templates }
+}
+
+// Elements whose serialization survives parsing again, by branch of the algorithm.
+
+fn is_container(local: string) -> bool {
+    match local {
+        // Containers and phrasing elements.
+        "div" | "span" | "b" | "i" | "em" | "strong" | "u" | "s" | "small" | "big" | "code" | "tt" | "strike" | "sub" |
+        "sup" | "abbr" | "cite" | "mark" | "q" | "kbd" | "var" | "samp" | "dfn" | "bdi" | "bdo" | "data" | "time" |
+        "ins" | "del" | "label" |
+        // Block elements.
+        "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "ul" | "ol" | "li" | "dl" | "dt" | "dd" | "blockquote" |
+        "address" | "article" | "aside" | "section" | "nav" | "header" | "footer" | "main" => true,
+        _ => false,
+    }
+}
+
+fn is_round_trip_void(local: string) -> bool {
+    match local {
+        "br" | "hr" | "img" | "wbr" | "input" => true,
+        _ => false,
+    }
+}
+
+fn is_round_trip_raw(local: string) -> bool {
+    match local {
+        "style" | "script" | "xmp" | "iframe" | "noembed" | "noframes" => true,
+        _ => false,
+    }
+}
+
+/// True when the subtree under `root` holds only what the standard lets survive serialize-then-parse:
+///   - containers, phrasing and block elements (see `is_container`), text and comments;
+///   - void elements br, hr, img, wbr, input (written without an end tag or children);
+///   - raw-text parents style, script (scripting off), xmp, iframe, noembed, noframes (children written unescaped);
+///   - template, whose contents are serialized from the template contents.
+/// Left out, each for a reason in HTML Standard 13.2 and 13.3:
+///   - pre, textarea, listing: the parser drops a newline that starts the content;
+///   - plaintext: it swallows every following token, so nothing after it can be compared;
+///   - tables, select, forms, a, button, nobr: the parser restructures them (foster parenting, nesting rules, the
+///     adoption agency), so a tree that came out of the parser need not parse back to itself;
+///   - foreign content (svg, math): attribute and tag name adjustment and integration points do not invert;
+///   - noscript: its content parses as markup or as text depending on the scripting flag;
+///   - script text holding "<!--": the double-escaped state can swallow the end tag the serializer writes;
+///   - a carriage return anywhere in text, a comment or an attribute: input preprocessing turns it into a line feed.
+pub fn round_trip_applies(d: Document, root: NodeId) -> bool {
+    let mut stack: Vec<NodeId> = d.children(root)
+    while stack.len() > 0 {
+        let n = stack.pop().unwrap_or(NodeId::none())
+        let k = d.kind(n)
+        if k == ELEMENT_NODE {
+            if d.namespace(n) != HTML_NS { return false }
+            let local = d.local_name(n)
+            let void = is_round_trip_void(local)
+            let raw = is_round_trip_raw(local)
+            if !is_container(local) && !void && !raw && local != "template" { return false }
+            // A carriage return in an attribute is normalized to a line feed on the way back in, as in text.
+            for a in d.attributes(n) {
+                if a.local.contains("\r") || a.value.contains("\r") { return false }
+            }
+            if raw {
+                for c in d.children(n) {
+                    if d.kind(c) != TEXT_NODE { return false }
+                    if d.data(c).contains("\r") { return false }
+                    if local == "script" && d.data(c).contains("<!--") { return false }
+                }
+                continue
+            }
+            if void {
+                if d.children(n).len() > 0 { return false }
+                continue
+            }
+            if local == "template" {
+                if d.template_contents(n).is_none() { return false }
+                for c in d.children(d.template_contents(n)) { stack.push(c) }
+                if d.children(n).len() > 0 { return false }
+                continue
+            }
+            for c in d.children(n) { stack.push(c) }
+        } else if k == TEXT_NODE || k == COMMENT_NODE {
+            // Input preprocessing turns a carriage return into a line feed, so text that holds one cannot survive.
+            if d.data(n).contains("\r") { return false }
+        } else {
+            return false
+        }
+    }
+    true
+}
+
+/// The number of nodes under `root`, template contents included. A serialization that drops content shows up as a
+/// reparsed tree with fewer nodes, which the text comparison alone cannot see (it is stable once the content is gone).
+pub fn node_count(d: Document, root: NodeId) -> int {
+    let mut stack: Vec<NodeId> = d.children(root)
+    let mut n = 0
+    while stack.len() > 0 {
+        let node = stack.pop().unwrap_or(NodeId::none())
+        n += 1
+        for c in d.children(node) { stack.push(c) }
+        if d.kind(node) == ELEMENT_NODE && d.namespace(node) == HTML_NS && d.local_name(node) == "template" && d.template_contents(node).is_some() {
+            for c in d.children(d.template_contents(node)) { stack.push(c) }
+        }
+    }
+    n
+}

@@ -1,0 +1,277 @@
+// Mutation strategies, all driven by an Rng. Text is edited as code points, so every result is a valid string; the
+// "byte flip" is a bit flip of a code point, with the surrogate and out-of-range results mapped to U+FFFD.
+use crate::fuzz::rng::Rng
+use crate::fuzz::vocab
+use crate::url::codepoints::from_cps
+use crate::url::codepoints::to_cps
+
+/// The longest input a case may grow to (code points). Keeps interpreted runs fast and findings small.
+pub const MAX_LEN: int = 3000
+
+fn sane(cp: int) -> int {
+    if cp < 0 || cp > 1114111 || (cp >= 55296 && cp <= 57343) { 65533 } else { cp }
+}
+
+fn insert_at(cps: Vec<int>, at: int, piece: Vec<int>) -> Vec<int> {
+    let mut out: Vec<int> = []
+    let mut i = 0
+    let n = cps.len() as int
+    while i < at && i < n {
+        out.push(cps[i])
+        i += 1
+    }
+    for p in piece { out.push(p) }
+    while i < n {
+        out.push(cps[i])
+        i += 1
+    }
+    out
+}
+
+fn concat(a: Vec<int>, b: Vec<int>) -> Vec<int> {
+    let mut out: Vec<int> = []
+    for x in a { out.push(x) }
+    for x in b { out.push(x) }
+    out
+}
+
+fn slice(cps: Vec<int>, from: int, to: int) -> Vec<int> {
+    let mut out: Vec<int> = []
+    let mut i = from
+    while i < to && i < cps.len() as int {
+        out.push(cps[i])
+        i += 1
+    }
+    out
+}
+
+fn repeat_cps(piece: Vec<int>, times: int) -> Vec<int> {
+    let mut out: Vec<int> = []
+    let mut t = 0
+    while t < times {
+        for p in piece { out.push(p) }
+        t += 1
+    }
+    out
+}
+
+/// A tag-shaped snippet chosen from the vocabulary: bare, with attributes, or an end tag.
+pub fn random_tag(rng: Rng) -> string {
+    let t = rng.pick(vocab::tags())
+    let form = rng.below(6)
+    if form == 0 { return "</${t}>" }
+    if form == 1 { return "<${t} ${rng.pick(vocab::attributes())}>" }
+    if form == 2 { return "<${t} ${rng.pick(vocab::attributes())} ${rng.pick(vocab::attributes())}/>" }
+    "<${t}>"
+}
+
+/// A structural mix: nesting stress, unclosed formatting, and table, template and foreign-content combinations.
+pub fn structural(rng: Rng) -> string {
+    let kind = rng.below(8)
+    if kind == 7 { return balanced(rng, 3) }
+    if kind == 0 {
+        // Deep nesting of one element.
+        let t = rng.pick(vocab::tags())
+        let n = rng.range(20, 300)
+        let mut s = ""
+        let mut i = 0
+        while i < n {
+            s += "<${t}>"
+            i += 1
+        }
+        return s
+    }
+    if kind == 1 {
+        // Unclosed formatting elements, misnested.
+        let n = rng.range(3, 60)
+        let mut s = ""
+        let mut i = 0
+        while i < n {
+            let f = rng.pick(vocab::formatting())
+            s += "<${f}>"
+            if rng.chance(30) { s += "<p>" }
+            if rng.chance(20) { s += "</${rng.pick(vocab::formatting())}>" }
+            i += 1
+        }
+        return s
+    }
+    if kind == 2 {
+        return "<table>" + rng.pick(vocab::snippets()) + "<tr>" + rng.pick(vocab::snippets()) + "<td>" + rng.pick(vocab::snippets())
+    }
+    if kind == 3 {
+        return "<template>" + rng.pick(vocab::snippets()) + "<table>" + rng.pick(vocab::snippets()) + "</template>" + rng.pick(vocab::snippets())
+    }
+    if kind == 4 {
+        return "<svg>" + rng.pick(vocab::snippets()) + "<math>" + rng.pick(vocab::snippets()) + "<foreignObject>" + rng.pick(vocab::snippets())
+    }
+    if kind == 5 {
+        // Many identical formatting elements with the same attributes: the Noah's Ark clause.
+        let f = rng.pick(vocab::formatting())
+        let a = rng.pick(vocab::attributes())
+        let n = rng.range(4, 40)
+        let mut s = ""
+        let mut i = 0
+        while i < n {
+            s += "<${f} ${a}>"
+            i += 1
+        }
+        return s
+    }
+    // A run of one snippet.
+    let piece = rng.pick(vocab::snippets())
+    let n = rng.range(2, 50)
+    let mut s = ""
+    let mut i = 0
+    while i < n {
+        s += piece
+        i += 1
+    }
+    s
+}
+
+fn balanced_text(rng: Rng) -> string {
+    rng.pick(vocab::balanced_texts())
+}
+
+fn balanced_attrs(rng: Rng) -> string {
+    let k = rng.below(6)
+    if k == 0 { return " id=a" }
+    if k == 1 { return " class=\"x y\"" }
+    if k == 2 { return " title=\"a &amp; &quot;b&quot; &lt;\"" }
+    if k == 3 { return " data-x='1'" }
+    ""
+}
+
+/// Well-formed markup built from the round-trip subset: containers and blocks, void elements, raw-text parents,
+/// templates, text and comments, nested up to `depth`. The tree builder keeps it as written, so it reaches the
+/// oracle's void, raw-text and template branches, which random mutation of conformance inputs seldom does.
+pub fn balanced(rng: Rng, depth: int) -> string {
+    let items = rng.range(1, 5)
+    let mut s = ""
+    let mut i = 0
+    while i < items {
+        let k = rng.below(12)
+        if k < 3 { s += balanced_text(rng) }
+        else if k < 4 { s += "<!--${rng.pick(["c", " c ", "a<b", ""])}-->" }
+        else if k < 6 { s += "<${rng.pick(vocab::balanced_voids())}${balanced_attrs(rng)}>" }
+        else if k < 8 {
+            let t = rng.pick(vocab::balanced_raws())
+            s += "<${t}${balanced_attrs(rng)}>${balanced_text(rng)}</${t}>"
+        }
+        else if k < 9 && depth > 0 { s += "<template>${balanced(rng, depth - 1)}</template>" }
+        else if depth > 0 {
+            let t = rng.pick(vocab::balanced_containers())
+            s += "<${t}${balanced_attrs(rng)}>${balanced(rng, depth - 1)}</${t}>"
+        }
+        else { s += balanced_text(rng) }
+        i += 1
+    }
+    s
+}
+
+/// A piece of markup from the vocabulary.
+pub fn markup_piece(rng: Rng) -> string {
+    let k = rng.below(10)
+    if k < 4 { return rng.pick(vocab::snippets()) }
+    if k < 6 { return random_tag(rng) }
+    if k < 7 { return rng.pick(vocab::entities()) }
+    if k < 8 { return from_cps([vocab::special_cps()[rng.below(vocab::special_cps().len() as int)]]) }
+    structural(rng)
+}
+
+/// Input flavors: 0 HTML, 1 CSS, 2 URL.
+pub const HTML: int = 0
+pub const CSS: int = 1
+pub const URL: int = 2
+
+fn url_piece(rng: Rng) -> string {
+    if rng.chance(50) { return rng.pick(vocab::urls()) }
+    rng.pick(["/", "//", ":", "@", "#", "?", "%", "%2e", "%zz", "\\", "..", "/./", "[", "]", ".", "..", "http:", "file:", "\u{0}", " ", "\t", "\n",
+              "xn--", "0x", "::", "1.2.3.4", ":80", ":0", "~", "|", "{", "}", "^", "`", "\"", "'"])
+}
+
+fn piece_for(rng: Rng, flavor: int) -> string {
+    if flavor == CSS { return rng.pick(vocab::css_snippets()) }
+    if flavor == URL { return url_piece(rng) }
+    markup_piece(rng)
+}
+
+/// One mutation of `cps`. `others` are corpus inputs for splicing; `flavor` selects the vocabulary.
+fn mutate_once(rng: Rng, cps: Vec<int>, others: Vec<string>, flavor: int) -> Vec<int> {
+    let n = cps.len() as int
+    let at = if n == 0 { 0 } else { rng.below(n + 1) }
+    let strategy = rng.below(10)
+    if strategy == 0 && n > 0 {
+        // Bit flip of one code point.
+        let i = rng.below(n)
+        let mut out = cps
+        out[i] = sane(cps[i] ^ (1 << rng.below(8)))
+        return out
+    }
+    if strategy == 1 && n > 0 {
+        // Delete a range.
+        let len = rng.range(1, 12)
+        return concat(slice(cps, 0, at), slice(cps, at + len, n))
+    }
+    if strategy == 2 && n > 0 {
+        // Duplicate a range several times.
+        let len = rng.range(1, 24)
+        let times = rng.range(2, 12)
+        return insert_at(cps, at, repeat_cps(slice(cps, at, at + len), times))
+    }
+    if strategy == 3 && others.len() > 0 {
+        // Splice a slice of another corpus input.
+        let o = to_cps(rng.pick(others))
+        let m = o.len() as int
+        let from = if m == 0 { 0 } else { rng.below(m) }
+        return insert_at(cps, at, slice(o, from, from + rng.range(1, 80)))
+    }
+    if strategy == 4 {
+        // A special character.
+        let sp = vocab::special_cps()
+        return insert_at(cps, at, [sp[rng.below(sp.len() as int)]])
+    }
+    if strategy == 5 && n > 1 {
+        // Swap two chunks.
+        let b = rng.below(n)
+        let a = rng.below(n)
+        let lo = if a < b { a } else { b }
+        let hi = if a < b { b } else { a }
+        return concat(concat(slice(cps, 0, lo), slice(cps, hi, n)), slice(cps, lo, hi))
+    }
+    if strategy == 6 && flavor == HTML {
+        return insert_at(cps, at, to_cps(structural(rng)))
+    }
+    if strategy == 7 && flavor == HTML {
+        return insert_at(cps, at, to_cps(rng.pick(vocab::entities())))
+    }
+    insert_at(cps, at, to_cps(piece_for(rng, flavor)))
+}
+
+/// Mutates `text` one to four times, then caps the length.
+pub fn mutate(rng: Rng, text: string, others: Vec<string>, flavor: int) -> string {
+    let mut cps = to_cps(text)
+    let rounds = rng.range(1, 4)
+    let mut r = 0
+    while r < rounds {
+        cps = mutate_once(rng, cps, others, flavor)
+        r += 1
+    }
+    if cps.len() as int > MAX_LEN { cps = slice(cps, 0, MAX_LEN) }
+    from_cps(cps)
+}
+
+/// A fresh input with no seed: a random run of vocabulary pieces and text.
+pub fn generate(rng: Rng, flavor: int) -> string {
+    if flavor == HTML && rng.chance(35) { return balanced(rng, 3) }
+    let n = rng.range(1, 24)
+    let mut s = ""
+    let mut i = 0
+    while i < n {
+        s += piece_for(rng, flavor)
+        i += 1
+    }
+    let mut cps = to_cps(s)
+    if cps.len() as int > MAX_LEN { cps = slice(cps, 0, MAX_LEN) }
+    from_cps(cps)
+}

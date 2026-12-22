@@ -15,6 +15,7 @@ change.
 | `src/dom/` | the DOM arena (nodes addressed by ids), mutation, traversal | in place | `tests/dom/` |
 | `src/css/` | CSS syntax, rules, Selectors Level 4 parsing, serialization and specificity, value grammars | under way | `tests/css/` |
 | `src/extract/` | extraction over the DOM: rendered text, deterministic Markdown, the accessibility outline with accessible names | in place | `tests/extract/` |
+| `src/fuzz/` | the parser fuzzing library: a seedable mutator over the Entropy port, oracles (tree links, serialize-parse-serialize, URL and CSS round trips, Markdown fences, step budgets), a delta-debugging minimizer, case files; the runner is `tools/fuzz` | in place | `tests/fuzz/` |
 | `src/style/` | selector matching (right-to-left, iterative) and query helpers; the cascade, inheritance and computed values | selector matching in place | `tests/style/` |
 | `src/layout/` | the box tree, block and inline flow, flex and grid through windjammer-ui, fragments with geometry | planned | `tests/layout/` |
 | `src/paint/` | display lists, painting and compositing through windjammer-ui, the accessibility tree | planned | `tests/paint/` |

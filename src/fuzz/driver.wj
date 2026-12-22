@@ -1,0 +1,98 @@
+// Case generation and the run loop. A case is a pure function of (target, seed, iteration) and the corpus, so any
+// finding replays from those three numbers and names. The loop itself never writes files: callers (the runner in
+// tools/fuzz, the tests) decide what to do with the findings.
+use std::time
+use crate::fuzz::case::Case
+use crate::fuzz::case::new_case
+use crate::fuzz::corpus::Corpus
+use crate::fuzz::mutate
+use crate::fuzz::rng::rng_for
+use crate::fuzz::targets
+use crate::fuzz::vocab
+use crate::fuzz::violation::Violation
+use crate::fuzz::violation::violation
+
+pub struct Finding {
+    pub case: Case,
+    pub seed: int,
+    pub iteration: int,
+    pub kind: string,
+    pub value: int,
+    pub detail: string,
+}
+
+fn flavor_of(target: string) -> int {
+    if target == "css-tokenizer" || target == "css-parser" { mutate::CSS }
+    else if target == "url" { mutate::URL }
+    else { mutate::HTML }
+}
+
+/// The case for (target, seed, iteration).
+pub fn make_case(target: string, seed: int, iteration: int, corpus: Corpus) -> Case {
+    let mut rng = rng_for(target, seed, iteration)
+    let flavor = flavor_of(target)
+    let mut pool: Vec<string> = []
+    if flavor == mutate::CSS { pool = corpus.css } else if flavor == mutate::URL { pool = corpus.urls } else { pool = corpus.html }
+    let mut input = ""
+    let mut context = ""
+    let tree = target == "tree-document" || target == "tree-fragment"
+    let mut balanced = false
+    if tree && rng.chance(25) {
+        balanced = true
+        // Well-formed markup from the round-trip subset, so that oracle's branches are reached at every seed.
+        input = mutate::balanced(rng, 3)
+        if target == "tree-fragment" { context = rng.pick(["html div", "html body", "html span"]) }
+    } else if pool.len() > 0 && rng.chance(80) {
+        let i = rng.below(pool.len() as int)
+        input = mutate::mutate(rng, pool[i], pool, flavor)
+        if flavor == mutate::HTML && (i as int) < corpus.html_contexts.len() as int { context = corpus.html_contexts[i] }
+    } else if rng.chance(15) && pool.len() > 0 {
+        // An unmodified seed: the plain conformance input must be clean too.
+        input = pool[rng.below(pool.len() as int)]
+    } else {
+        input = mutate::generate(rng, flavor)
+    }
+    let mut c = new_case(target, input)
+    if target == "tree-fragment" {
+        if context == "" || (!balanced && rng.chance(40)) { context = rng.pick(vocab::contexts()) }
+        c.context = context
+    } else if target == "extract" {
+        if rng.chance(25) { c.context = rng.pick(vocab::contexts()) }
+        if rng.chance(50) { c.base = rng.pick(corpus.url_bases) }
+    } else if target == "url" {
+        if rng.chance(60) { c.base = rng.pick(corpus.url_bases) }
+    }
+    if target == "tree-document" || target == "tree-fragment" {
+        c.scripting = rng.chance(15)
+    }
+    c
+}
+
+/// Runs one case and returns its findings. A positive `time_budget_ms` also makes a case that takes longer a finding
+/// (wall time: leave it 0 in runs that must not depend on the machine).
+pub fn run_case(c: Case, seed: int, iteration: int, time_budget_ms: int) -> Vec<Finding> {
+    let started = time::now().timestamp_millis()
+    let vs = targets::check(c)
+    let elapsed = time::now().timestamp_millis() - started
+    let mut out: Vec<Finding> = []
+    for v in vs {
+        out.push(Finding { case: c, seed: seed, iteration: iteration, kind: v.kind, value: v.value, detail: v.detail })
+    }
+    if time_budget_ms > 0 && elapsed > time_budget_ms {
+        out.push(Finding { case: c, seed: seed, iteration: iteration, kind: "time-budget", value: elapsed, detail: "took ${elapsed} ms, budget ${time_budget_ms} ms" })
+    }
+    out
+}
+
+/// Runs iterations start..start+count of one target and returns every finding. Stops early past `stop_ms` (a wall
+/// clock reading from `time::now().timestamp_millis()`; 0 means no deadline). `last` receives the next iteration.
+pub fn run(target: string, seed: int, start: int, count: int, corpus: Corpus, time_budget_ms: int) -> Vec<Finding> {
+    let mut out: Vec<Finding> = []
+    let mut i = start
+    while i < start + count {
+        let c = make_case(target, seed, i, corpus)
+        for f in run_case(c, seed, i, time_budget_ms) { out.push(f) }
+        i += 1
+    }
+    out
+}

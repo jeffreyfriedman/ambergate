@@ -1,0 +1,52 @@
+// The fuzzer's only source of randomness: the Entropy port, seeded. A case is addressed by (target, seed, iteration),
+// so `rng_for` derives one fresh stream per case and any finding replays without running the cases before it.
+use crate::ports::Entropy
+use crate::ports::entropy::seeded_entropy
+use crate::ports::entropy::SeededEntropy
+
+pub struct Rng {
+    pub src: SeededEntropy,
+}
+
+fn name_hash(s: string) -> int {
+    let mut h = 7
+    for c in s.chars() {
+        h = (h * 31 + (c as int)) % 1000003
+    }
+    h
+}
+
+/// The stream for one case. Different targets, seeds and iterations give unrelated streams.
+pub fn rng_for(target: string, seed: int, iteration: int) -> Rng {
+    let mixed = ((seed % 1000003) * 7919 + (iteration % 100000007) * 104729 + name_hash(target) * 31 + 12345) % 2147483648
+    let mut r = Rng { src: seeded_entropy(mixed) }
+    // The first outputs of a linear congruential generator track the seed closely; skip them.
+    let mut i = 0
+    while i < 4 {
+        r.src.next_u31()
+        i += 1
+    }
+    r
+}
+
+impl Rng {
+    /// A value in 0..n (n >= 1). Uses the high bits: the low bits of the generator have short periods.
+    pub fn below(self, n: int) -> int {
+        if n <= 1 { return 0 }
+        (self.src.next_u31() / 64) % n
+    }
+
+    /// True with probability `pct` percent.
+    pub fn chance(self, pct: int) -> bool {
+        self.below(100) < pct
+    }
+
+    /// A value in lo..=hi.
+    pub fn range(self, lo: int, hi: int) -> int {
+        lo + self.below(hi - lo + 1)
+    }
+
+    pub fn pick(self, items: Vec<string>) -> string {
+        items[self.below(items.len() as int)]
+    }
+}

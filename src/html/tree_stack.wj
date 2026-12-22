@@ -2,6 +2,7 @@
 // membership set kept in step, the "has an element in scope" family, "generate implied end tags", "clear the stack
 // back to a context" and the pop-until helpers. All stack changes go through this module.
 use crate::dom::node::*
+use crate::html::tree_sites
 use crate::html::tree_sets
 use crate::html::tree_state::TreeBuilder
 
@@ -63,7 +64,7 @@ pub fn index_of_open(tb: TreeBuilder, el: NodeId) -> int {
     if !is_open(tb, el) { return -1 }
     let mut i = tb.open.len() as int - 1
     while i >= 0 {
-        tb.scan_steps += 1
+        tb.step(tree_sites::STACK_INDEX_OF)
         if tb.open[i].same(el) { return i }
         i -= 1
     }
@@ -83,7 +84,7 @@ pub fn in_scope(tb: TreeBuilder, key: string, kind: int) -> bool {
     if key == "template" && tb.template_count == 0 { return false }
     let mut i = tb.keys.len() as int - 1
     while i >= 0 {
-        tb.scan_steps += 1
+        tb.step(tree_sites::STACK_IN_SCOPE)
         let k = tb.keys[i]
         if k == key { return true }
         if tree_sets::is_scope_boundary(kind, k) { return false }
@@ -97,7 +98,7 @@ pub fn node_in_scope(tb: TreeBuilder, el: NodeId, kind: int) -> bool {
     if !is_open(tb, el) { return false }
     let mut i = tb.open.len() as int - 1
     while i >= 0 {
-        tb.scan_steps += 1
+        tb.step(tree_sites::STACK_NODE_IN_SCOPE)
         if tb.open[i].same(el) { return true }
         if tree_sets::is_scope_boundary(kind, tb.keys[i]) { return false }
         i -= 1
@@ -109,7 +110,7 @@ pub fn node_in_scope(tb: TreeBuilder, el: NodeId, kind: int) -> bool {
 pub fn heading_in_scope(tb: TreeBuilder) -> bool {
     let mut i = tb.keys.len() as int - 1
     while i >= 0 {
-        tb.scan_steps += 1
+        tb.step(tree_sites::STACK_HEADING_IN_SCOPE)
         let k = tb.keys[i]
         if tree_sets::is_heading(k) { return true }
         if tree_sets::is_scope_boundary(tree_sets::SC_DEFAULT, k) { return false }
@@ -123,7 +124,7 @@ pub fn has_key_anywhere(tb: TreeBuilder, key: string) -> bool {
     if key == "template" { return tb.template_count > 0 }
     let mut i = tb.keys.len() as int - 1
     while i >= 0 {
-        tb.scan_steps += 1
+        tb.step(tree_sites::STACK_HAS_KEY)
         if tb.keys[i] == key { return true }
         i -= 1
     }
@@ -153,7 +154,7 @@ pub fn generate_implied_thorough(tb: TreeBuilder) {
 pub fn pop_until_key(tb: TreeBuilder, key: string) {
     loop {
         if tb.open.len() == 0 { break }
-        tb.scan_steps += 1
+        tb.step(tree_sites::STACK_POP_UNTIL_KEY)
         let k = tb.current_key()
         pop_open(tb)
         if k == key { break }
@@ -163,7 +164,7 @@ pub fn pop_until_key(tb: TreeBuilder, key: string) {
 pub fn pop_until_heading(tb: TreeBuilder) {
     loop {
         if tb.open.len() == 0 { break }
-        tb.scan_steps += 1
+        tb.step(tree_sites::STACK_POP_UNTIL_HEADING)
         let k = tb.current_key()
         pop_open(tb)
         if tree_sets::is_heading(k) { break }
@@ -174,7 +175,7 @@ pub fn pop_until_heading(tb: TreeBuilder) {
 pub fn pop_until_node(tb: TreeBuilder, el: NodeId) {
     loop {
         if tb.open.len() == 0 { break }
-        tb.scan_steps += 1
+        tb.step(tree_sites::STACK_POP_UNTIL_NODE)
         let popped = pop_open(tb)
         if popped.same(el) { break }
     }

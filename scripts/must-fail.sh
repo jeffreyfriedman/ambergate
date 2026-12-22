@@ -83,6 +83,48 @@ run_mutant src/html/tree_quirks.wj 'p.starts_with("-//w3c//dtd xhtml 1.0 framese
 run_mutant src/html/tree_quirks.wj 'p == "-//w3o//dtd w3 html strict 3.0//en//" || ' '' quirks-exact-public-id tests/html/tree_quirks_test.wj
 run_mutant src/html/tree_quirks.wj 'if !has_system && (p.starts_with("-//w3c//dtd html 4.01 frameset//")' 'if has_system && (p.starts_with("-//w3c//dtd html 4.01 frameset//")' quirks-401-system-id-polarity tests/html/tree_quirks_test.wj
 run_mutant src/html/tree_quirks.wj '"-//ietf//dtd html//",' '"-//zzz//",' quirks-prefix-table-entry tests/html/tree_quirks_test.wj
+# The fuzzer's oracles and harness: each planted fault must turn tests/fuzz red.
+run_mutant src/fuzz/oracle_tree.wj 'pub fn link_problem(d: Document) -> string {
+' 'pub fn link_problem(d: Document) -> string {
+    return ""
+' fuzz-link-oracle-always-clean tests/fuzz
+run_mutant src/fuzz/oracle_tree.wj 'if (f < 0) != (l < 0) {' 'if false {' fuzz-oracle-ignores-half-empty-child-list tests/fuzz
+run_mutant src/fuzz/oracle_html.wj 'else if cp == 60 && !attribute { out += "&lt;" }' 'else if cp == 60 && !attribute { out += "<" }' fuzz-serializer-skips-text-escape tests/fuzz
+run_mutant src/fuzz/oracle_html.wj 'else if cp == 34 && attribute { out += "&quot;" }' 'else if cp == 34 && attribute { out += "\"" }' fuzz-serializer-skips-attribute-quote tests/fuzz
+run_mutant src/fuzz/oracle_text.wj 'if open_ch != "" { return' 'if false { return' fuzz-oracle-accepts-open-fence tests/fuzz
+run_mutant src/fuzz/oracle_text.wj 'violation("outline-json", ' 'violation("outline-json-ignored", ' fuzz-oracle-renames-json-kind tests/fuzz
+run_mutant src/fuzz/minimize.wj 'checks += 1
+            if still(from_cps(candidate)) {
+                cps = candidate
+                parts' 'checks += 0
+            if still(from_cps(candidate)) {
+                cps = candidate
+                parts' fuzz-minimizer-ignores-check-budget tests/fuzz
+run_mutant src/fuzz/rng.wj '(self.src.next_u31() / 64) % n' 'self.src.next_u31() % 4' fuzz-rng-loses-range tests/fuzz
+run_mutant src/fuzz/casefile.wj 'let input = text[at + 5..]' 'let input = text[at + 4..]' fuzz-casefile-input-offset tests/fuzz
+run_mutant src/extract/markdown.wj 'if strike_depth == 0 {' 'if true {' markdown-nested-strike-fence tests/fuzz
+run_mutant src/css/serialize.wj '"#${serialize_name(value, is_id)}"' '"#${serialize_name(value, false)}"' css-id-hash-start-escape tests/css
+# The step budget: a new quadratic scan must fail the run even with known.txt in force (known.txt covers no site that
+# deep nesting uses), whether it reports no site or borrows the name of a site that is listed elsewhere.
+run_mutant src/html/tree_stack.wj 'tb.keys.push(key)
+    tb.on_stack.insert(el.index)' 'tb.keys.push(key)
+    for _k in tb.keys { tb.scan_steps += 1 }
+    tb.on_stack.insert(el.index)' fuzz-step-budget-new-quadratic-scan tests/fuzz
+run_mutant src/html/tree_stack.wj 'tb.keys.push(key)
+    tb.on_stack.insert(el.index)' 'tb.keys.push(key)
+    for _k in tb.keys { tb.step(tree_sites::STACK_IN_SCOPE) }
+    tb.on_stack.insert(el.index)' fuzz-step-budget-quadratic-scan-under-a-site-name tests/fuzz
+run_mutant src/fuzz/known.wj 'if value <= k.ceiling { return KNOWN }' 'if true { return KNOWN }' fuzz-known-ignores-ceiling tests/fuzz
+run_mutant src/fuzz/known.wj 'if k.target == target && k.kind == kind {' 'if k.target == target {' fuzz-known-matches-whole-target tests/fuzz
+run_mutant src/fuzz/targets.wj 'let steps = if site == 0 { r.scan_steps - attributed } else { r.site_steps[site] }' 'let steps = if site == 0 { 0 } else { r.site_steps[site] }' fuzz-step-budget-drops-unattributed-work tests/fuzz
+# Deterministic output: a wall-clock reading in the report must turn the same-seed test red.
+run_mutant src/fuzz/session.wj '${r.total} cases, seed' '${r.total} cases in ${std::time::now().timestamp_millis()} ms, seed' fuzz-report-prints-wall-clock tests/fuzz
+# The round-trip oracle's void, raw-text and template branches: each fault must turn tests/fuzz red.
+run_mutant src/fuzz/oracle_html.wj 'if html && is_void(d.local_name(node)) {' 'if html && false && is_void(d.local_name(node)) {' fuzz-serializer-closes-void-elements tests/fuzz
+run_mutant src/fuzz/oracle_html.wj 'out += d.data(node)
+                raws += 1' 'out += escape(d.data(node), false)
+                raws += 1' fuzz-serializer-escapes-raw-text tests/fuzz
+run_mutant src/fuzz/oracle_html.wj 'from = d.template_contents(node)' 'from = node' fuzz-serializer-drops-template-contents tests/fuzz
 # Selectors Level 4: matcher and specificity mutants must turn the focused suites red.
 run_mutant src/style/matcher.wj "if comb == COMB_DESCENDANT || comb == COMB_CHILD { traverse::parent_element(doc, cur) }" "if comb == COMB_DESCENDANT || comb == COMB_NEXT { traverse::parent_element(doc, cur) }" selector-combinator-child-next-mixed tests/style/match_test.wj
 run_mutant src/style/matcher.wj "let mut pos = 1

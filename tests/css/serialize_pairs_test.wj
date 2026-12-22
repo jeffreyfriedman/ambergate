@@ -99,3 +99,14 @@ fn named_separator_rows() {
     assert_eq(serialize::serialize_tokens([Token::Delim(60), Token::Delim(33)]), "</**/!")
     assert_eq(serialize::serialize_tokens([num("1", 1.0, true), Token::Ident("a")]), "1/**/a")
 }
+
+// Found by the parser fuzzer: an id hash whose name is "-" or starts with "-" and a digit serialized without the
+// identifier-start escape, so it came back as an unrestricted hash.
+@test
+fn id_hash_names_keep_their_identifier_start_escape() {
+    assert_eq(serialize::serialize_tokens([Token::Hash { value: "-", is_id: true }]), "#\\-")
+    assert_eq(serialize::serialize_tokens([Token::Hash { value: "-0red", is_id: true }]), "#-\\30 red")
+    assert_eq(serialize::serialize_tokens([Token::Hash { value: "1x", is_id: false }]), "#1x")
+    let back = lexer::tokenize("#\\-")
+    assert_eq(serialize::serialize_tokens(back), "#\\-")
+}

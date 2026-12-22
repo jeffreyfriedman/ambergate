@@ -1,0 +1,101 @@
+name: Fuzz (long)
+
+# A longer parser fuzz run on a schedule or on demand. The seed defaults to the day of the year so each night
+# explores new cases; a finding replays from the printed (target, seed, iteration) or from the uploaded case file.
+#
+# A hang or a timeout must not lose its case. The runner writes the case it is about to run to
+# .wj-cache/fuzz/findings/current.case before every case, the fuzz step has a time limit of its own that ends well
+# before the job's, and the upload step runs always (also after a failure, a timeout or a cancellation), so the case
+# that was running is in the artifact.
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: Wall-clock minutes to fuzz
+        default: "60"
+      seed:
+        description: Seed (empty means the day of the year)
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    name: Parser fuzz (long)
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: The pinned compiler commit, as CI builds it
+        id: pin
+        run: echo "ref=$(sed -n 's/^  WINDJAMMER_REF: *//p' .github/workflows/ci.yml)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore wj from cache
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: wj-bin
+          key: wj-${{ runner.os }}-${{ steps.pin.outputs.ref }}
+
+      - name: Check out Windjammer at the pinned commit
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: jeffreyfriedman/windjammer
+          ref: ${{ steps.pin.outputs.ref }}
+          path: windjammer
+
+      - name: Install Rust
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build wj
+        if: steps.cache.outputs.cache-hit != 'true'
+        working-directory: windjammer
+        run: |
+          unset CARGO_TARGET_DIR
+          cargo build --release -p windjammer --bin wj
+          mkdir -p ../wj-bin
+          cp target/release/wj ../wj-bin/wj
+
+      - run: chmod +x wj-bin/wj && echo "$PWD/wj-bin" >> "$GITHUB_PATH"
+
+      # A cache entry is keyed by the pinned commit, but a stale or foreign binary under that key would fuzz another
+      # compiler: compare the binary's own version with the pin in wj.toml, as ci.yml does, and stop on a difference.
+      - name: The wj in use carries the wj.toml pin
+        run: |
+          pin=$(sed -n 's/^wj *= *"\([0-9a-f]*\)".*/\1/p' wj.toml | head -1)
+          version=$(wj-bin/wj --version)
+          echo "pin $pin, $version"
+          case "$version" in
+            *"+$pin "*|*"+$pin") ;;
+            *) echo "::error::wj.toml pins $pin but the wj in use reports: $version"; exit 1 ;;
+          esac
+
+      - name: Fetch conformance data
+        run: tools/fetch-conformance.sh html5lib wpt css
+
+      - name: Fuzz
+        # Ends 30 minutes before the job does, so the upload below still has time to run after a hang.
+        timeout-minutes: 330
+        env:
+          MINUTES: ${{ inputs.minutes || '300' }}
+          SEED_IN: ${{ inputs.seed }}
+        run: |
+          seed="${SEED_IN:-$(date +%j | sed 's/^0*//')}"
+          wj run --interpret tools/fuzz --seed "$seed" --minutes "$MINUTES" --time-budget-ms 20000
+
+      # always(): a failure, a step timeout and a cancellation all leave the case that was running (current.case) behind.
+      # The folder starts with a dot, so hidden files must be included or nothing is uploaded.
+      - name: Findings
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-findings
+          path: .wj-cache/fuzz/findings
+          include-hidden-files: true
+          if-no-files-found: ignore

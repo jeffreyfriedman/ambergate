@@ -1,0 +1,121 @@
+// Token-aware building blocks for the mutators: tags, attributes, entities, special characters and the structural
+// mixes that stress the tree builder (tables, templates, foreign content, formatting elements). Plain data.
+
+/// Start-tag names, weighted toward the elements the tree builder treats specially.
+pub fn tags() -> Vec<string> {
+    ["html", "head", "body", "div", "span", "p", "a", "b", "i", "em", "strong", "u", "s", "nobr", "font", "big",
+     "small", "code", "tt", "strike", "table", "caption", "colgroup", "col", "thead", "tbody", "tfoot", "tr", "td",
+     "th", "form", "input", "button", "select", "option", "optgroup", "textarea", "template", "svg", "math", "mi",
+     "mo", "mn", "ms", "mtext", "annotation-xml", "foreignObject", "desc", "title", "style", "script", "noscript",
+     "noembed", "noframes", "iframe", "xmp", "plaintext", "frameset", "frame", "ul", "ol", "li", "dl", "dt", "dd",
+     "h1", "h2", "h3", "h6", "pre", "listing", "hr", "br", "img", "base", "link", "meta", "marquee", "object",
+     "applet", "ruby", "rb", "rt", "rp", "rtc", "details", "summary", "dialog", "menu", "fieldset", "legend",
+     "label", "article", "section", "main", "nav", "address", "center", "blockquote", "isindex", "image", "video",
+     "audio", "source", "track", "wbr", "keygen", "selectedcontent", "slot", "bgsound", "basefont"]
+}
+
+pub fn attributes() -> Vec<string> {
+    ["id=a", "class=\"x y\"", "href=\"http://x/\"", "src=//h/p", "style=\"color:red\"", "type=hidden", "name=n",
+     "value=''", "action=/", "encoding=text/html", "definitionURL=u", "viewBox=\"0 0 1 1\"", "xlink:href=x",
+     "xml:lang=en", "xmlns=http://www.w3.org/2000/svg", "color=red", "face=f", "size=3", "hidden", "a=1 a=2",
+     "=x", "'", "\"", "<", "x=\"&amp;&lt;\"", "onload=x", "contenteditable", "role=button", "aria-label=l",
+     "aria-hidden=true", "lang=\u{0}", "data-\u{ff}=1"]
+}
+
+pub fn entities() -> Vec<string> {
+    ["&amp;", "&lt;", "&gt;", "&quot;", "&apos;", "&nbsp;", "&copy", "&copy;", "&notin;", "&notit;", "&not",
+     "&#0;", "&#x0;", "&#x80;", "&#x9f;", "&#xD800;", "&#xDFFF;", "&#x110000;", "&#xFFFFFFFFF;", "&#65", "&#x41;",
+     "&#xFDD0;", "&#xFFFE;", "&#x1FFFF;", "&#xB;", "&#13;", "&", "&#", "&#x", "&amp", "&;", "&zzz;", "&CounterClockwiseContourIntegral;",
+     "&NotNestedGreaterGreater;", "&fjlig;", "&acE;"]
+}
+
+/// Structural fragments that interact: each opens or closes something the tree builder tracks.
+pub fn snippets() -> Vec<string> {
+    ["<table>", "</table>", "<tr>", "<td>", "<th>", "</td>", "<tbody>", "<caption>", "<colgroup>", "<col>",
+     "<template>", "</template>", "<template><tr>", "<template><col>", "<svg>", "</svg>", "<svg><title>", "<svg><desc>",
+     "<svg><foreignObject>", "</foreignObject>", "<math>", "</math>", "<math><mi>", "<math><annotation-xml encoding=text/html>",
+     "<math><mtext>", "<svg><p>", "<svg><font color=red>", "<b>", "</b>", "<i>", "</i>", "<a>", "</a>", "<a href=x>", "<nobr>",
+     "<p>", "</p>", "<li>", "<dd>", "<dt>", "<button>", "</button>", "<form>", "</form>", "<select>", "</select>",
+     "<option>", "<optgroup>", "<input>", "<input type=hidden>", "<textarea>", "</textarea>", "<plaintext>", "<xmp>",
+     "<script>", "</script>", "<script><!--", "<script><!--<script>", "-->", "<style>", "</style>", "<title>", "</title>",
+     "<noscript>", "</noscript>", "<iframe>", "<frameset>", "<frame>", "<body>", "</body>", "<html>", "</html>",
+     "<head>", "</head>", "<!DOCTYPE html>", "<!DOCTYPE>", "<!DOCTYPE html PUBLIC \"-//W3C//DTD HTML 4.01//EN\">",
+     "<!doctype html system 'x'>", "<!--", "<!---->", "<!-->", "<!--->", "--!>", "<![CDATA[", "]]>", "<?php ?>", "<?", "<!",
+     "</", "</>", "< ", "<>", "<=", "<a<b>", "<br/>", "<div/>", "</br>", "</p>", "<img/>", "<marquee>", "<object>",
+     "<applet>", "<ruby><rt>", "<ruby><rp>", "<details><summary>", "<dialog>", "<hr>", "<pre>\n", "<listing>\n", "<h1>",
+     "<h2>", "</h1>", "<image>", "<isindex>", "<keygen>", "<menu>", "<center>", "\n", "\r\n", "\r", "\t", " ", "  ",
+     "text", "x", "0", "]", "}", "{", ">", "'", "\"", "="]
+}
+
+/// Characters that are legal in a string but hostile to parsers. Lone surrogates cannot live in a string, so the
+/// surrogate cases appear as character references in `entities`.
+pub fn special_cps() -> Vec<int> {
+    [0, 1, 8, 9, 10, 11, 12, 13, 14, 31, 32, 34, 38, 39, 47, 60, 61, 62, 63, 92, 96, 127, 128, 133, 159, 160, 173,
+     0x200B, 0x200E, 0x2028, 0x2029, 0x202E, 0xFEFF, 0xFFFD, 0xFFFE, 0xFFFF, 0xFDD0, 0xFDEF, 0xD7FF, 0xE000, 0xE0001,
+     0x1F600, 0x10FFFE, 0x10FFFF, 0x1FFFE, 0x3000, 0xFF1C, 0x0130, 0x212A, 0x017F]
+}
+
+/// Elements that are formatting elements, for the unclosed-formatting stress.
+pub fn formatting() -> Vec<string> {
+    ["b", "i", "em", "strong", "u", "s", "a", "nobr", "font", "big", "small", "code", "tt", "strike"]
+}
+
+/// Contexts (namespace, local name) for fragment parsing.
+pub fn contexts() -> Vec<string> {
+    ["html div", "html body", "html html", "html head", "html table", "html tbody", "html tr", "html td", "html th",
+     "html caption", "html colgroup", "html select", "html template", "html title", "html textarea", "html style",
+     "html script", "html noscript", "html plaintext", "html xmp", "html iframe", "html frameset", "html form",
+     "html button", "html p", "html li", "html option", "html svg", "svg svg", "svg foreignObject", "svg desc",
+     "svg title", "svg g", "math math", "math mi", "math annotation-xml", "math mtext"]
+}
+
+/// Base URLs for relative URL parsing and Markdown links.
+pub fn bases() -> Vec<string> {
+    ["http://example.com/a/b?q#f", "https://user:pw@h.test:8080/p", "file:///C:/x/y", "about:blank", "data:text/plain,x",
+     "http://[::1]/", "mailto:a@b", "http://a/b/c/d;p?q", "blob:https://x/y"]
+}
+
+/// Whole-URL seeds for the URL target.
+pub fn urls() -> Vec<string> {
+    ["http://example.com/", "https://a.b:443/c/../d/./e?f=g#h", "//host/path", "/abs", "../rel", "?q", "#f", "file:///C|/x",
+     "http://xn--nxasmq6b/", "http://\u{4f8b}\u{3048}.jp/", "http://0x7f.1/", "http://1.2.3/", "http://[::ffff:1.2.3.4]:80/",
+     "http://[1:2:3:4:5:6:7:8]/", "http://[1::]/", "ws://x:80", "ftp://u:p@h/", "javascript:alert(1)", "data:,x",
+     "http://a b/", "http://a%2fb/", "http://%41/", "http://a/%zz", "http://h/\\p\\q", "\\\\h\\p", "  http://x/ \t\n", "a:b",
+     "http://h:99999/", "http://h:/", "http://:@h/", "http://@/", "http:/h", "http:h", "https:///h", "////h", "x:///",
+     "blob:http://a/b", "about:blank#x", "non-special://h/p/../q", "mailto:?x", "http://h/?a b#c d", "http://h/\u{0}",
+     "http://ho%73t/", "http://a.b..c/", "http://A.B/", "http://\u{df}.de/", "http://\u{ff21}/", "http://h/././/x/../y"]
+}
+
+/// CSS fragments for the CSS targets.
+pub fn css_snippets() -> Vec<string> {
+    ["a{b:c}", "@media screen{a{b:c}}", "@import url(x);", "@charset \"utf-8\";", "a,b>c~d+e{}", "a{b:c!important}",
+     "a{--x:{y}}", "/*", "*/", "/**/", "\"", "'", "\"\\", "\\", "\\\n", "url(", "url(a b)", "url(\"x\")", "url( x )",
+     "calc(", "calc(1+2)", "1e3", "1.5e-2px", "+.5", "-.5%", "#fff", "#1a", "U+0-7F", "U+??", "u+1-2",
+     "<!--", "-->", "(", ")", "[", "]", "{", "}", ";", ":", ",", "!", "@", "@x", "a:not(.b)", "::before", ":is(a,b)",
+     "a{b:c;d:e", "a{b", "{", "}}", ")]}", "\u{0}", "\u{c}", "\r\n", "\\0", "\\10ffff", "\\d800", "\\ffffff ",
+     "a|b", "*|*", "[a=b]", "[a=\"b\" i]", "[a|=b]", "1px 2px", "red", "var(--x,)", "--", "-a", "--a", "-", "--\\"]
+}
+
+/// Containers, phrasing and block elements for balanced markup (the round-trip subset; see oracle_html).
+pub fn balanced_containers() -> Vec<string> {
+    ["div", "span", "b", "i", "em", "strong", "u", "s", "small", "big", "code", "tt", "strike", "sub", "sup", "abbr", "cite",
+     "mark", "q", "kbd", "var", "samp", "dfn", "bdi", "bdo", "data", "time", "ins", "del", "label", "p", "h1", "h2", "h3",
+     "h4", "h5", "h6", "ul", "ol", "li", "dl", "dt", "dd", "blockquote", "address", "article", "aside", "section", "nav",
+     "header", "footer", "main"]
+}
+
+/// Void elements for balanced markup.
+pub fn balanced_voids() -> Vec<string> {
+    ["br", "hr", "img", "wbr", "input"]
+}
+
+/// Raw-text parents for balanced markup.
+pub fn balanced_raws() -> Vec<string> {
+    ["style", "script", "xmp", "iframe", "noembed", "noframes"]
+}
+
+/// Text for balanced markup, with the characters the serializer must escape or leave alone.
+pub fn balanced_texts() -> Vec<string> {
+    ["x", "text", "a b", "1 &lt; 2", "&amp;", "a &gt; b", "\"q\"", "caf\u{e9}", "&nbsp;", "a<b", "p { color: red }", "if (a < b && c) { }",
+     "</", "<!-", "]]>", "-->", "&copy", "\n", "  "]
+}

@@ -1,6 +1,7 @@
 // The list of active formatting elements (WHATWG HTML 13.2.4.3): push with the Noah's Ark clause, clear back to
 // the last marker, and "reconstruct the active formatting elements". A none id in the list is a marker.
 use crate::dom::node::*
+use crate::html::tree_sites
 use crate::html::tree_insert
 use crate::html::tree_stack
 use crate::html::tree_state::TreeBuilder
@@ -33,7 +34,7 @@ pub fn push_formatting(tb: TreeBuilder, el: NodeId) {
     while i >= 0 {
         let e = tb.fmt[i]
         if e.is_none() { break }
-        tb.scan_steps += 1
+        tb.step(tree_sites::FORMAT_PUSH)
         if tb.dom.local_name(e) == name && tb.dom.namespace(e) == ns && same_attrs(tb.dom.attributes(e), attrs) {
             count += 1
             earliest = i
@@ -56,7 +57,7 @@ pub fn clear_to_last_marker(tb: TreeBuilder) {
 pub fn index_in_fmt(tb: TreeBuilder, el: NodeId) -> int {
     let mut i = tb.fmt.len() as int - 1
     while i >= 0 {
-        tb.scan_steps += 1
+        tb.step(tree_sites::FORMAT_INDEX)
         if tb.fmt[i].same(el) { return i }
         i -= 1
     }
@@ -78,7 +79,7 @@ pub fn reconstruct(tb: TreeBuilder) {
     // Rewind to the entry after the nearest marker or stack member.
     while i > 0 {
         let prev = tb.fmt[i - 1]
-        tb.scan_steps += 1
+        tb.step(tree_sites::FORMAT_RECONSTRUCT)
         if prev.is_none() || tree_stack::is_open(tb, prev) { break }
         i -= 1
     }

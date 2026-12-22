@@ -1,0 +1,47 @@
+// Names for the places in the tree builder that scan the stack of open elements or the formatting list. Each scan
+// reports its work through `TreeBuilder::step(site)`, so a superlinear parse can be traced to the construct that
+// caused it. Work reported without a site (a bare `scan_steps += 1`) is attributed to UNATTRIBUTED, which no allowlist
+// entry may name.
+
+pub const UNATTRIBUTED: int = 0
+pub const RESET_MODE: int = 1
+pub const FOREIGN_PROCESS: int = 2
+pub const LIST_ITEM: int = 3
+pub const START_A: int = 4
+pub const ADOPTION_FIND: int = 5
+pub const ADOPTION_RUN: int = 6
+pub const SELECT_OUTSIDE: int = 7
+pub const INSERT_LAST_KEY: int = 8
+pub const ANY_OTHER_END_TAG: int = 9
+pub const FORMAT_PUSH: int = 10
+pub const FORMAT_INDEX: int = 11
+pub const FORMAT_RECONSTRUCT: int = 12
+pub const STACK_INDEX_OF: int = 13
+pub const STACK_IN_SCOPE: int = 14
+pub const STACK_NODE_IN_SCOPE: int = 15
+pub const STACK_HEADING_IN_SCOPE: int = 16
+pub const STACK_HAS_KEY: int = 17
+pub const STACK_POP_UNTIL_KEY: int = 18
+pub const STACK_POP_UNTIL_HEADING: int = 19
+pub const STACK_POP_UNTIL_NODE: int = 20
+pub const COUNT: int = 21
+
+/// The stable name of a site, as written in tests/fuzz/known.txt.
+pub fn name(site: int) -> string {
+    let names = ["unattributed", "reset-insertion-mode", "foreign-process", "list-item", "start-a", "adoption-find-formatting",
+                 "adoption-run", "select-formatting-outside", "insert-last-key-index", "any-other-end-tag", "format-push-noahs-ark",
+                 "format-index", "format-reconstruct", "stack-index-of", "stack-in-scope", "stack-node-in-scope",
+                 "stack-heading-in-scope", "stack-has-key", "stack-pop-until-key", "stack-pop-until-heading", "stack-pop-until-node"]
+    if site >= 0 && site < names.len() as int { names[site] } else { "unknown" }
+}
+
+/// One zero counter per site.
+pub fn zeros() -> Vec<int> {
+    let mut v: Vec<int> = []
+    let mut i = 0
+    while i < COUNT {
+        v.push(0)
+        i += 1
+    }
+    v
+}

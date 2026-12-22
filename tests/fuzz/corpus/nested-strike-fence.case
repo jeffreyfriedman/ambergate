@@ -1,0 +1,8 @@
+target: extract
+kind: markdown-fences
+context: 
+base: 
+scripting: false
+detail: nested strike wrote four tildes at a line start
+---
+<s><s>T

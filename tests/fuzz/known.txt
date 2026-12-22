@@ -1,0 +1,19 @@
+# Known slow paths: each line tolerates one kind of finding for one target, up to a ceiling, and names its construct.
+#
+#   target kind <= ceiling  # the construct behind it
+#
+# For the step budget the kind carries the scan site (tree-steps-<site>, the names are in src/html/tree_sites.wj) and the
+# ceiling is stack steps per input unit (a token or a code point) above a fixed slack; an unlisted parse is held to 64.
+# A finding of a listed kind within its ceiling is reported as KNOWN. A finding of any other kind or site, or of a
+# listed one past its ceiling, fails the run. Work reported by no site is "unattributed" and cannot be listed. A line
+# without a ceiling or without a construct is a usage error.
+#
+# Only the tree builder is step-counted. The tokenizer, URL and CSS targets have no counter: a quadratic path there is
+# caught only by --time-budget-ms in the long run.
+#
+# Paths the tree builder is expected to scan in a pathological input, to list here (with a ceiling measured on the
+# finding) the first time a run reports them:
+#   - end tags that scan a deep stack of open elements: any other end tag, </button> scope, formatting adoption
+#   - Noah's Ark clause scans over runs of identical formatting elements
+#   - a foster-parented insert scanning for a template
+# No run at the pinned seeds reports any of them today, so nothing is listed.

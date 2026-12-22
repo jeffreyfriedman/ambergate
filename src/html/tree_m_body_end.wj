@@ -1,5 +1,6 @@
 // End tag rules of the "in body" insertion mode (WHATWG HTML 13.2.6.4.7), including "any other end tag".
 use crate::dom::node::*
+use crate::html::tree_sites
 use crate::html::tree_adoption
 use crate::html::tree_driver
 use crate::html::tree_format
@@ -31,7 +32,7 @@ pub fn is_formatting_end(name: string) -> bool {
 pub fn any_other_end_tag(tb: TreeBuilder, name: string) {
     let mut i = tb.keys.len() as int - 1
     while i >= 0 {
-        tb.scan_steps += 1
+        tb.step(tree_sites::ANY_OTHER_END_TAG)
         let k = tb.keys[i]
         if k == name {
             tree_stack::generate_implied(tb, name)

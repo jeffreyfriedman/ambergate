@@ -1,0 +1,96 @@
+// The oracles fire on planted faults: a corrupted link, a serializer that does not escape, a broken fence.
+use crate::dom::testkit
+use crate::dom::document::Document
+use crate::dom::node::*
+use crate::fuzz::case::new_case
+use crate::fuzz::oracle_html
+use crate::fuzz::oracle_text
+use crate::fuzz::oracle_tree
+use crate::fuzz::targets
+use crate::html::parse
+
+fn tiny() -> Document {
+    let mut d = Document::new()
+    let doc = testkit::html_doc(d)
+    let a = testkit::add(d, doc, testkit::el(d, doc, "div"))
+    testkit::add(d, a, testkit::el(d, doc, "p"))
+    testkit::add(d, a, testkit::el(d, doc, "span"))
+    d
+}
+
+@test
+fn a_consistent_tree_has_no_link_problem() {
+    assert_eq(oracle_tree::link_problem(tiny()), "")
+}
+
+@test
+fn a_broken_previous_link_is_reported() {
+    let mut d = tiny()
+    // Node 3 is the span; its previous sibling should be the paragraph (node 2).
+    d.prevs[3] = -1
+    assert(oracle_tree::link_problem(d) != "")
+}
+
+@test
+fn a_broken_parent_link_is_reported() {
+    let mut d = tiny()
+    d.parents[3] = 0
+    assert(oracle_tree::link_problem(d) != "")
+}
+
+@test
+fn a_wrong_last_child_is_reported() {
+    let mut d = tiny()
+    d.lasts[1] = 2
+    assert(oracle_tree::link_problem(d) != "")
+}
+
+@test
+fn parsed_documents_pass_the_tree_oracles() {
+    let r = parse::parse_document("<table><tr><td>a<b>b<td>c</table><p>x<template><i>y</template>")
+    assert_eq(oracle_tree::check_tree(r.dom, r.root, false).len() as int, 0)
+}
+
+@test
+fn serialization_round_trips_for_plain_markup() {
+    let mut c = new_case("tree-document", "<div>1 &lt; 2 &amp; 3<span class=\"a&quot;b\">x</span></div>")
+    assert_eq(targets::check(c).len() as int, 0)
+}
+
+@test
+fn serializer_escapes_text_and_attributes() {
+    let r = parse::parse_document("<div title=\"a&quot;b&amp;c\">1 &lt; 2 &gt; 0</div>")
+    let body = r.dom.last_child(r.dom.first_child(r.root))
+    let html = oracle_html::serialize_children_html(r.dom, body)
+    assert_eq(html, "<div title=\"a&quot;b&amp;c\">1 &lt; 2 &gt; 0</div>")
+}
+
+@test
+fn unbalanced_fence_is_reported() {
+    assert(oracle_text::fence_problem("```\ncode\n") != "")
+    assert_eq(oracle_text::fence_problem("```\ncode\n```\n"), "")
+    assert_eq(oracle_text::fence_problem("plain text with ``` inline\n"), "")
+}
+
+@test
+fn bad_outline_json_and_nuls_are_reported() {
+    assert_eq(oracle_text::check_outputs("t", "m", "[]").len() as int, 0)
+    let bad = oracle_text::check_outputs("t", "m", "{")
+    assert_eq(bad.len() as int, 1)
+    assert_eq(bad[0].kind, "outline-json")
+    assert_eq(oracle_text::check_outputs("a\u{0}", "b\u{0}", "[]").len() as int, 2)
+}
+
+@test
+fn a_child_list_with_first_but_no_last_is_reported() {
+    let mut d = tiny()
+    d.lasts[1] = -1
+    assert(oracle_tree::link_problem(d) != "")
+}
+
+@test
+fn fences_inside_list_items_and_quotes_are_balanced_fences() {
+    assert_eq(oracle_text::fence_problem("- ```\n  ```\n"), "")
+    assert_eq(oracle_text::fence_problem("> ```\n> a\n> ```\n"), "")
+    assert(oracle_text::fence_problem("- ```\n  a\n") != "")
+}

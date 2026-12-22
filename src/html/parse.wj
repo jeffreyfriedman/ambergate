@@ -18,6 +18,7 @@ pub struct ParseResult {
     pub errors: Vec<string>,
     // Work counters (stack elements examined, tokens consumed) for the linear-time tests.
     pub scan_steps: int,
+    pub site_steps: Vec<int>,
     pub tokens: int,
     // The encoding each meta start tag read in the head asked for ("" for none), in document order.
     pub meta_encodings: Vec<string>,
@@ -28,7 +29,7 @@ fn finish(tb: TreeBuilder, root: NodeId) -> ParseResult {
     let mut errors: Vec<string> = []
     for e in tb.tok.parse_errors() { errors.push(e.code) }
     for e in tb.errors { errors.push(e) }
-    ParseResult { dom: tb.dom, root: root, errors: errors, scan_steps: tb.scan_steps, tokens: tb.tokens, meta_encodings: tb.meta_encodings }
+    ParseResult { dom: tb.dom, root: root, errors: errors, scan_steps: tb.scan_steps, site_steps: tb.site_steps, tokens: tb.tokens, meta_encodings: tb.meta_encodings }
 }
 
 // Parses a document with scripting disabled.

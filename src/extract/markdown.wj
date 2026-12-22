@@ -39,6 +39,7 @@ const F_ROW: int = 64
 const F_TABLE: int = 128
 const F_BLOCK: int = 256
 const F_ITEM: int = 512
+const F_STRIKE: int = 1024
 
 struct Tables {
     depth: int,
@@ -146,6 +147,7 @@ pub fn render(doc: Document, root: NodeId, base: string) -> string {
     let mut list_next: Vec<int> = []
     let mut frames: Vec<int> = []
     let mut link_depth = 0
+    let mut strike_depth = 0
     let mut st = walk::start(root)
     while !st.done {
         let n = st.node
@@ -230,8 +232,13 @@ pub fn render(doc: Document, root: NodeId, base: string) -> string {
                     w.open_span("**", "**")
                     f = f | F_SPAN
                 } else if t == "del" || t == "s" || t == "strike" {
-                    w.open_span("~~", "~~")
-                    f = f | F_SPAN
+                    // Nested strikes would write "~~~~", which opens a fenced code block at a line start.
+                    if strike_depth == 0 {
+                        w.open_span("~~", "~~")
+                        f = f | F_SPAN
+                    }
+                    strike_depth += 1
+                    f = f | F_STRIKE
                 } else if t == "a" {
                     let href = strings::trim_ws(html::attr(doc, n, "href"))
                     if href.len() > 0 && link_depth == 0 {
@@ -284,6 +291,7 @@ pub fn render(doc: Document, root: NodeId, base: string) -> string {
                 let f = frames.pop().unwrap_or(0)
                 if (f & F_SPAN) != 0 { w.close_span() }
                 if (f & F_LINK) != 0 { link_depth -= 1 }
+                if (f & F_STRIKE) != 0 { strike_depth -= 1 }
                 if (f & F_HEADING) != 0 { w.end_heading() }
                 if (f & F_BLOCK) != 0 { w.flush_inline() }
                 if (f & F_CELL) != 0 {

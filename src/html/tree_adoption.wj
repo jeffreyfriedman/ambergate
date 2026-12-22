@@ -2,6 +2,7 @@
 // positions are tracked as indexes: everything the inner loop changes lies above the entries still to be visited,
 // so those indexes stay valid and no step rescans the stack.
 use crate::dom::html_ops
+use crate::html::tree_sites
 use crate::dom::node::*
 use crate::html::tree_format
 use crate::html::tree_insert
@@ -16,7 +17,7 @@ pub const INNER_LOOP_LIMIT: int = 3
 fn find_formatting(tb: TreeBuilder, subject: string) -> NodeId {
     let mut i = tb.fmt.len() as int - 1
     while i >= 0 {
-        tb.scan_steps += 1
+        tb.step(tree_sites::ADOPTION_FIND)
         let e = tb.fmt[i]
         if e.is_none() { return NodeId::none() }
         if tb.dom.local_name(e) == subject { return e }
@@ -57,7 +58,7 @@ pub fn run(tb: TreeBuilder, subject: string) -> bool {
         let mut fb = -1
         let mut j = fi + 1
         while j < tb.open.len() as int {
-            tb.scan_steps += 1
+            tb.step(tree_sites::ADOPTION_RUN)
             if tree_sets::is_special(tb.keys[j]) {
                 fb = j
                 break

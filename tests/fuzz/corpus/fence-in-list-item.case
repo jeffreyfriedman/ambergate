@@ -1,0 +1,8 @@
+target: extract
+kind: markdown-fences
+context: 
+base: 
+scripting: false
+detail: a fence inside a list item is a fence; the oracle strips container markers
+---
+<li><pre>

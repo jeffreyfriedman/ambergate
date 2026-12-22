@@ -1,0 +1,28 @@
+//! A deterministic, seedable fuzzer for the parsers and extraction, written in Windjammer.
+//!
+//! Every random choice comes from the Entropy port (`rng`), seeded per case from (target, seed, iteration), so any
+//! finding replays from those three values and nothing else. Targets (`targets`): the HTML tokenizer, the tree builder
+//! on documents and on fragments with a context, the URL parser, the CSS tokenizer and parser, and extraction (text,
+//! Markdown, outline). Inputs come from the pinned conformance suites when the cache is present (`corpus`), are
+//! mutated by byte flips, splices and token-aware insertions (`mutate`, `vocab`), and are judged by oracles beyond "no
+//! crash" (`oracle_tree`, `oracle_html`, `oracle_text`, and the round trips in `targets`). A failing input is reduced
+//! by delta debugging (`minimize`) and stored in the case-file format (`casefile`).
+//!
+//! The library never writes files; `tools/fuzz` is the runner that does, and `tests/fuzz` holds the harness tests,
+//! the must-fail proofs and the regression corpus.
+
+pub mod case
+pub mod casefile
+pub mod corpus
+pub mod driver
+pub mod known
+pub mod minimize
+pub mod mutate
+pub mod oracle_html
+pub mod oracle_text
+pub mod oracle_tree
+pub mod rng
+pub mod session
+pub mod targets
+pub mod vocab
+pub mod violation

@@ -1,0 +1,84 @@
+// Delta debugging (ddmin) over code points: the smallest input, reached by removing chunks, on which a predicate
+// still holds. The predicate is "the case still shows the same kind of violation". Bounded by a check budget so a
+// slow target cannot stall a run.
+use crate::fuzz::case::Case
+use crate::fuzz::case::with_input
+use crate::fuzz::targets
+use crate::url::codepoints::from_cps
+use crate::url::codepoints::to_cps
+
+fn without(cps: Vec<int>, from: int, to: int) -> Vec<int> {
+    let mut out: Vec<int> = []
+    let mut i = 0
+    let n = cps.len() as int
+    while i < n {
+        if i < from || i >= to { out.push(cps[i]) }
+        i += 1
+    }
+    out
+}
+
+/// The result of minimizing: the reduced input and how many predicate evaluations it took.
+pub struct Reduced {
+    pub input: string,
+    pub checks: int,
+}
+
+/// ddmin with an arbitrary predicate (true = still interesting). `input` itself must satisfy it.
+pub fn ddmin(input: string, still: fn(string) -> bool, max_checks: int) -> Reduced {
+    let mut cps = to_cps(input)
+    let mut checks = 0
+    let mut parts = 2
+    while cps.len() as int >= 2 && checks < max_checks {
+        let n = cps.len() as int
+        if parts > n { parts = n }
+        let size = (n + parts - 1) / parts
+        let mut reduced = false
+        let mut start = 0
+        while start < n && checks < max_checks {
+            let candidate = without(cps, start, start + size)
+            checks += 1
+            if still(from_cps(candidate)) {
+                cps = candidate
+                parts = if parts > 2 { parts - 1 } else { 2 }
+                reduced = true
+                break
+            }
+            start += size
+        }
+        if !reduced {
+            if parts >= n { break }
+            parts = if parts * 2 > n { n } else { parts * 2 }
+        }
+    }
+    // Final pass: single code points, until nothing more goes.
+    let mut changed = true
+    while changed && checks < max_checks {
+        changed = false
+        let mut i = 0
+        while i < cps.len() as int && checks < max_checks {
+            let candidate = without(cps, i, i + 1)
+            checks += 1
+            if still(from_cps(candidate)) {
+                cps = candidate
+                changed = true
+            } else {
+                i += 1
+            }
+        }
+    }
+    Reduced { input: from_cps(cps), checks: checks }
+}
+
+fn has_kind(c: Case, kind: string) -> bool {
+    for v in targets::check(c) {
+        if v.kind == kind { return true }
+    }
+    false
+}
+
+/// Minimizes a failing case: the shortest input that still reports a violation of `kind` on the same target.
+pub fn minimize_case(c: Case, kind: string, max_checks: int) -> Case {
+    let r = ddmin(c.input, |s: string| has_kind(with_input(c, s), kind), max_checks)
+    with_input(c, r.input)
+}

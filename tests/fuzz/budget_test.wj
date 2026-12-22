@@ -1,0 +1,119 @@
+// The step budget: a superlinear scan fails the run unless a known.txt line names that scan site and covers it.
+use std::fs
+use crate::dom::document::Document
+use crate::dom::node::NodeId
+use crate::fuzz::known
+use crate::fuzz::targets
+use crate::html::parse
+use crate::html::parse::ParseResult
+use crate::html::tree_sites
+
+fn result(site: int, steps: int, tokens: int) -> ParseResult {
+    let mut per = tree_sites::zeros()
+    per[site] = steps
+    ParseResult { dom: Document::new(), root: NodeId::none(), errors: [], scan_steps: steps, site_steps: per, tokens: tokens, meta_encodings: [] }
+}
+
+fn real_known() -> Vec<known::Known> {
+    known::parse(fs::read_to_string("tests/fuzz/known.txt") ?? "")
+}
+
+fn repeat(piece: string, times: int) -> string {
+    let mut s = ""
+    let mut i = 0
+    while i < times {
+        s += piece
+        i += 1
+    }
+    s
+}
+
+@test
+fn a_site_over_budget_is_a_finding_named_by_the_site() {
+    let vs = targets::step_violations(result(tree_sites::STACK_IN_SCOPE, 400000, 100), 100)
+    assert_eq(vs.len() as int, 1)
+    assert_eq(vs[0].kind, "tree-steps-stack-in-scope")
+    assert(vs[0].value > targets::STEPS_PER_UNIT)
+}
+
+@test
+fn work_within_the_budget_is_not_a_finding() {
+    assert_eq(targets::step_violations(result(tree_sites::STACK_IN_SCOPE, 5000, 100), 100).len() as int, 0)
+    assert_eq(targets::step_violations(result(tree_sites::STACK_IN_SCOPE, 64 * 200 + 5000, 100), 100).len() as int, 0)
+}
+
+@test
+fn work_that_reports_no_site_is_attributed_to_unattributed() {
+    let mut r = result(tree_sites::STACK_IN_SCOPE, 10, 100)
+    r.scan_steps = 400000
+    let vs = targets::step_violations(r, 100)
+    assert_eq(vs.len() as int, 1)
+    assert_eq(vs[0].kind, "tree-steps-unattributed")
+}
+
+@test
+fn a_known_site_is_tolerated_up_to_its_ceiling_only() {
+    let list = known::parse("tree-document tree-steps-stack-in-scope <= 300  # a deep stack scanned by every scope check\n")
+    let low = targets::step_violations(result(tree_sites::STACK_IN_SCOPE, 100 * 250 + 5000, 100), 100)
+    assert_eq(low.len() as int, 1)
+    assert_eq(known::verdict(list, "tree-document", low[0].kind, low[0].value), known::KNOWN)
+    let high = targets::step_violations(result(tree_sites::STACK_IN_SCOPE, 200 * 400 + 5000, 100), 100)
+    assert_eq(known::verdict(list, "tree-document", high[0].kind, high[0].value), known::OVER_CEILING)
+}
+
+@test
+fn a_known_site_does_not_cover_another_site_or_another_target() {
+    let list = known::parse("tree-document tree-steps-stack-in-scope <= 100000  # a deep stack scanned by every scope check\n")
+    let other = targets::step_violations(result(tree_sites::START_A, 400000, 100), 100)
+    assert_eq(known::verdict(list, "tree-document", other[0].kind, other[0].value), known::NEW)
+    let same = targets::step_violations(result(tree_sites::STACK_IN_SCOPE, 400000, 100), 100)
+    assert_eq(known::verdict(list, "tree-fragment", same[0].kind, same[0].value), known::NEW)
+    let mut r = result(tree_sites::STACK_IN_SCOPE, 10, 100)
+    r.scan_steps = 400000
+    let un = targets::step_violations(r, 100)
+    assert_eq(known::verdict(list, "tree-document", un[0].kind, un[0].value), known::NEW)
+}
+
+@test
+fn known_lines_need_a_site_a_ceiling_and_a_construct() {
+    assert(known::parse_line("tree-document tree-steps").is_none())
+    assert(known::parse_line("tree-document tree-steps <= 10  # everything").is_none())
+    assert(known::parse_line("tree-document tree-steps-start-a").is_none())
+    assert(known::parse_line("tree-document tree-steps-start-a <= 10").is_none())
+    assert(known::parse_line("tree-document tree-steps-start-a <= x  # c").is_none())
+    assert(known::parse_line("tree-document tree-steps-unattributed <= 10  # c").is_none())
+    assert(known::parse_line("tree-document tree-steps-start-a <= 10  # a scan").is_some())
+}
+
+@test
+fn the_real_known_list_is_well_formed_and_names_real_sites() {
+    let text = fs::read_to_string("tests/fuzz/known.txt") ?? ""
+    assert_eq(known::malformed(text).len() as int, 0)
+    for k in known::parse(text) {
+        if k.kind.starts_with("tree-steps-") {
+            let mut found = false
+            let mut site = 1
+            while site < tree_sites::COUNT {
+                if k.kind == "tree-steps-${tree_sites::name(site)}" { found = true }
+                site += 1
+            }
+            assert(found || k.kind == "tree-steps-total")
+        }
+    }
+}
+
+// A linear parser stays inside every budget on deep input, with the real known.txt in force. A planted quadratic scan
+// anywhere in the tree builder, listed or not, makes this fail, because known.txt covers no site that these inputs use.
+@test
+fn deep_inputs_stay_within_every_step_budget() {
+    let list = real_known()
+    let inputs = [repeat("<div>", 2500), repeat("<b>", 1500), repeat("<p>x", 1500), repeat("<div><span>", 1200), repeat("<li>", 1500)]
+    for text in inputs {
+        let r = parse::parse_document(text)
+        let n = text.chars().count() as int
+        for v in targets::step_violations(r, n) {
+            println("${v.kind}: ${v.detail}")
+            assert_eq(known::verdict(list, "tree-document", v.kind, v.value), known::KNOWN)
+        }
+    }
+}

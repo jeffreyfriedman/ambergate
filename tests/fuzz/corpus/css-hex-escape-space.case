@@ -1,0 +1,8 @@
+target: css-tokenizer
+kind: css-token-serialize-stable
+context: 
+base: 
+scripting: false
+detail: a hex escape swallows one space, so the serializer writes two and the oracle must not collapse the text it re-tokenizes
+---
+2\-2 U+

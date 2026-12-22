@@ -1,5 +1,6 @@
 // "Reset the insertion mode appropriately" (WHATWG HTML 13.2.4.1).
 use crate::dom::node::*
+use crate::html::tree_sites
 use crate::html::tree_state::*
 
 fn template_mode(tb: TreeBuilder) -> int {
@@ -10,7 +11,7 @@ fn template_mode(tb: TreeBuilder) -> int {
 pub fn reset_insertion_mode(tb: TreeBuilder) {
     let mut i = tb.open.len() as int - 1
     while i >= 0 {
-        tb.scan_steps += 1
+        tb.step(tree_sites::RESET_MODE)
         let last = i == 0
         let mut key = tb.keys[i]
         if last && tb.fragment { key = tb.key_of(tb.context) }
@@ -19,7 +20,7 @@ pub fn reset_insertion_mode(tb: TreeBuilder) {
             if !last {
                 let mut j = i - 1
                 while j > 0 {
-                    tb.scan_steps += 1
+                    tb.step(tree_sites::RESET_MODE)
                     if tb.keys[j] == "template" { break }
                     if tb.keys[j] == "table" { tb.mode = IM_IN_SELECT_IN_TABLE; break }
                     j -= 1
