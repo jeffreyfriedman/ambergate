@@ -1,15 +1,21 @@
-// Conformance gates. The data is a gitignored cache: run scripts/fetch-wpt-url.sh first.
+// Conformance gates, ratcheted at the exact counts: any regression fails, and so does a data
+// change (re-pin deliberately in scripts/wpt-url.commit and update the counts together).
+// An excused case must be listed here by input (none today), never a percentage.
+// The data is a gitignored cache: run scripts/fetch-wpt-url.sh first.
 use crate::url::conformance::run_urltestdata
 use crate::url::conformance::run_setters
-use crate::url::conformance::DATA
-use crate::url::conformance::SETTERS
+use crate::url::conformance::data_path
+use crate::url::conformance::setters_path
+
+const URLTESTDATA_TOTAL: int = 987
+const SETTERS_TOTAL: int = 284
 
 @test
 fn test_wpt_urltestdata() {
-    match run_urltestdata(DATA) {
+    match run_urltestdata(data_path()) {
         Ok(r) => {
-            assert(r.total > 900, "urltestdata.json parsed too few cases")
-            assert(r.passed * 100 >= r.total * 98, "urltestdata below the 98% gate: ${r.passed}/${r.total}, first failure ${r.failures[0]}")
+            assert_eq(r.total, URLTESTDATA_TOTAL)
+            assert(r.passed == URLTESTDATA_TOTAL, "urltestdata ${r.passed}/${r.total}; first failure: ${r.failures[0]}")
         },
         Err(e) => assert(false, "cannot run WPT (run scripts/fetch-wpt-url.sh): ${e}"),
     }
@@ -17,10 +23,10 @@ fn test_wpt_urltestdata() {
 
 @test
 fn test_wpt_setters() {
-    match run_setters(SETTERS) {
+    match run_setters(setters_path()) {
         Ok(r) => {
-            assert(r.total > 250, "setters_tests.json parsed too few cases")
-            assert(r.passed * 100 >= r.total * 98, "setters below the 98% gate: ${r.passed}/${r.total}, first failure ${r.failures[0]}")
+            assert_eq(r.total, SETTERS_TOTAL)
+            assert(r.passed == SETTERS_TOTAL, "setters ${r.passed}/${r.total}; first failure: ${r.failures[0]}")
         },
         Err(e) => assert(false, "cannot run WPT (run scripts/fetch-wpt-url.sh): ${e}"),
     }

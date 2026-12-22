@@ -164,12 +164,6 @@ impl Url {
     }
 }
 
-/// Serialized origin ("null" for opaque origins). Needs the blob parser, so the caller passes it in
-/// through `parse_blob_path`.
-pub fn tuple_origin(u: Url) -> string {
-    "${u.scheme}://${u.serialize_host_port()}"
-}
-
 pub fn is_tuple_origin_scheme(s: string) -> bool {
     s == "http" || s == "https" || s == "ws" || s == "wss" || s == "ftp"
 }

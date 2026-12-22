@@ -18,7 +18,15 @@ use crate::url::setters::set_pathname
 use crate::url::setters::set_search
 use crate::url::setters::set_hash
 
-pub const DATA: string = ".cache/wpt-url/db49fbe837e09ba20962e232f6cd5c5085e5cde3/urltestdata.json"
+/// The pinned WPT commit lives only in scripts/wpt-url.commit (read by the fetch script too).
+pub fn wpt_dir() -> string {
+    let commit = fs.read_to_string("scripts/wpt-url.commit") ?? ""
+    ".cache/wpt-url/${commit.trim()}"
+}
+
+pub fn data_path() -> string {
+    "${wpt_dir()}/urltestdata.json"
+}
 
 pub struct Report {
     pub total: int,
@@ -216,9 +224,13 @@ pub fn run_setters(path: string) -> Result<Report, string> {
     Ok(report)
 }
 
-pub const SETTERS: string = ".cache/wpt-url/db49fbe837e09ba20962e232f6cd5c5085e5cde3/setters_tests.json"
+pub fn setters_path() -> string {
+    "${wpt_dir()}/setters_tests.json"
+}
 
-pub const TOASCII: string = ".cache/wpt-url/db49fbe837e09ba20962e232f6cd5c5085e5cde3/toascii.json"
+pub fn toascii_path() -> string {
+    "${wpt_dir()}/toascii.json"
+}
 
 /// Runs toascii.json against "domain to ASCII" (output null means failure).
 pub fn run_toascii(path: string) -> Result<Report, string> {

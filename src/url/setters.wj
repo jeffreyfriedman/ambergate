@@ -2,30 +2,12 @@
 // updated record; the ones that run the basic URL parser use a state override. A setter that the
 // standard says is a no-op returns the record unchanged.
 use crate::url::codepoints::to_cps
-use crate::url::codepoints::cp_str
 use crate::url::encode::EncodeSet
 use crate::url::encode::percent_encode_cps
 use crate::url::parser::State
 use crate::url::parser::parse
 use crate::url::parser::parse_into
 use crate::url::record::Url
-
-fn strip_trailing_spaces_from_opaque_path(u: Url) -> Url {
-    let mut r = u
-    if !r.opaque_path || r.has_fragment || r.has_query {
-        return r
-    }
-    let mut cps = to_cps(r.path_str)
-    while cps.len() > 0 && cps[cps.len() - 1] == 32 {
-        cps.pop()
-    }
-    let mut out = ""
-    for c in cps {
-        out += cp_str(c)
-    }
-    r.path_str = out
-    r
-}
 
 /// The href setter: the parsed replacement, or the unchanged record when `value` does not parse.
 pub fn set_href(u: Url, value: string) -> Url {
@@ -97,7 +79,7 @@ pub fn set_search(u: Url, value: string) -> Url {
     if value == "" {
         r.has_query = false
         r.query = ""
-        return strip_trailing_spaces_from_opaque_path(r)
+        return r
     }
     let mut input = value
     if input.starts_with("?") {
@@ -113,7 +95,7 @@ pub fn set_hash(u: Url, value: string) -> Url {
     if value == "" {
         r.has_fragment = false
         r.fragment = ""
-        return strip_trailing_spaces_from_opaque_path(r)
+        return r
     }
     let mut input = value
     if input.starts_with("#") {
