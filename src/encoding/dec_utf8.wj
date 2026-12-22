@@ -1,0 +1,71 @@
+// The UTF-8 decoder (Encoding Standard 9.1.1), with its state in the shared `Decoder`.
+use crate::encoding::decoder::Decoder
+
+fn reset_run(d: Decoder) {
+    d.u_cp = 0
+    d.u_needed = 0
+    d.u_seen = 0
+    d.u_lower = 128
+    d.u_upper = 191
+}
+
+pub fn run(d: Decoder, bytes: Vec<int>, stream: bool) -> Vec<int> {
+    let mut out: Vec<int> = []
+    let n = bytes.len() as int
+    let mut i = 0
+    while i < n {
+        let b = bytes[i]
+        let mut bad = false
+        if d.u_needed == 0 {
+            i += 1
+            if b < 128 {
+                out.push(b)
+            } else if b >= 194 && b <= 223 {
+                d.u_needed = 1
+                d.u_cp = b - 192
+            } else if b >= 224 && b <= 239 {
+                if b == 224 { d.u_lower = 160 }
+                if b == 237 { d.u_upper = 159 }
+                d.u_needed = 2
+                d.u_cp = b - 224
+            } else if b >= 240 && b <= 244 {
+                if b == 240 { d.u_lower = 144 }
+                if b == 244 { d.u_upper = 143 }
+                d.u_needed = 3
+                d.u_cp = b - 240
+            } else {
+                bad = true
+            }
+        } else if b < d.u_lower || b > d.u_upper {
+            // The byte is not part of the sequence: report it, then read it again as the start of a new one.
+            reset_run(d)
+            bad = true
+        } else {
+            i += 1
+            d.u_lower = 128
+            d.u_upper = 191
+            d.u_cp = d.u_cp * 64 + (b - 128)
+            d.u_seen += 1
+            if d.u_seen == d.u_needed {
+                out.push(d.u_cp)
+                reset_run(d)
+            }
+        }
+        if bad {
+            if d.fatal {
+                d.failed = true
+                return out
+            }
+            out.push(65533)
+        }
+    }
+    if !stream && d.u_needed != 0 {
+        reset_run(d)
+        if d.fatal {
+            d.failed = true
+            return out
+        }
+        out.push(65533)
+    }
+    out
+}

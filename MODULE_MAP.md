@@ -10,7 +10,8 @@ change.
 | `src/main.wj` | the `ambergate` program: hands its arguments to `shell::run_cli` | in place | `tests/shell/` |
 | `src/ports/` | the interfaces to the world and to swappable engines (Fetcher, Storage, JsEngine, FontSource, RenderSurface, Clock, Entropy, Trace), capability grants, and the in-memory adapters | in place | `tests/ports/` |
 | `src/url/` | WHATWG URL parsing and serialization, hosts, origins, percent-encoding | under way | `tests/url/` |
-| `src/html/` | encoding sniffing, the HTML tokenizer and the tree builder | tokenizer and tree builder in; encoding sniffing under way | `tests/html/` |
+| `src/encoding/` | WHATWG Encoding Standard (labels, UTF-8, UTF-16, single-byte decoders and encoders) and HTML encoding sniffing (BOM, transport charset, meta prescan, change the encoding) | in; the multi-byte legacy encodings are follow-ups | `tests/encoding/` |
+| `src/html/` | the HTML tokenizer and the tree builder, plus parsing from bytes (`parse_bytes.wj`) | in | `tests/html/` |
 | `src/dom/` | the DOM arena (nodes addressed by ids), mutation, traversal | in place | `tests/dom/` |
 | `src/css/` | CSS syntax, rules, selectors and value grammars | under way | `tests/css/` |
 | `src/extract/` | extraction over the DOM: rendered text, deterministic Markdown, the accessibility outline with accessible names | in place | `tests/extract/` |

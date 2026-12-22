@@ -8,6 +8,7 @@ use crate::url::codepoints::ascii_lower
 use crate::url::codepoints::lower_cps
 use crate::url::encode::EncodeSet
 use crate::url::encode::percent_encode_cp
+use crate::url::encode::percent_encode_after_encoding
 use crate::url::encode::percent_encode_cps
 use crate::url::host::parse_host
 use crate::url::record::Url
@@ -105,6 +106,8 @@ pub struct Parser {
     pub url: Url,
     pub has_base: bool,
     pub base: Url,
+    // The encoding the query is percent-encoded with ("UTF-8" unless the caller, a document, says otherwise).
+    pub query_encoding: string,
 }
 
 impl Parser {
@@ -614,7 +617,10 @@ impl Parser {
             if self.url.is_special() {
                 set = EncodeSet::SpecialQuery
             }
-            self.url.query += percent_encode_cps(self.buffer, set)
+            // The query state: a non-UTF-8 encoding applies only to special URLs other than ws and wss.
+            let mut enc = self.query_encoding
+            if !self.url.is_special() || self.url.scheme == "ws" || self.url.scheme == "wss" { enc = "UTF-8" }
+            self.url.query += percent_encode_after_encoding(self.buffer, enc, set)
             self.buffer = []
             if c == 35 {
                 self.url.has_fragment = true
@@ -729,6 +735,7 @@ fn make_parser(input: Vec<int>, base: Option<Url>, url: Url, has_override: bool,
         url: url,
         has_base: has_base,
         base: b,
+        query_encoding: "UTF-8",
     }
 }
 
@@ -736,6 +743,18 @@ fn make_parser(input: Vec<int>, base: Option<Url>, url: Url, has_override: bool,
 pub fn parse_with_base(input: string, base: Option<Url>) -> Result<Url, string> {
     let cps = preprocess(to_cps(input), true)
     let mut p = make_parser(cps, base, new_url(), false, State::SchemeStart)
+    if p.run() {
+        return Ok(p.url)
+    }
+    Err("failure")
+}
+
+/// The basic URL parser with an encoding for the query (a document's character encoding): the query is encoded with
+/// that encoding instead of UTF-8, as the standard's encoding argument says.
+pub fn parse_with_encoding(input: string, base: Option<Url>, encoding: string) -> Result<Url, string> {
+    let cps = preprocess(to_cps(input), true)
+    let mut p = make_parser(cps, base, new_url(), false, State::SchemeStart)
+    p.query_encoding = encoding
     if p.run() {
         return Ok(p.url)
     }

@@ -1,0 +1,206 @@
+// The meta prescan (HTML 13.2.3.2), "extract a character encoding from a meta element", and sniffing order.
+use crate::encoding::prescan::*
+use crate::encoding::sniff::*
+use crate::encoding::text::utf8_bytes
+
+fn pre(s: string) -> string { prescan(utf8_bytes(s)) }
+
+@test
+fn charset_attribute() {
+    assert_eq(pre("<meta charset=utf-8>"), "UTF-8")
+    assert_eq(pre("<meta charset=\"windows-1251\">"), "windows-1251")
+    assert_eq(pre("<META CHARSET='Shift_JIS'>"), "Shift_JIS")
+    assert_eq(pre("<meta charset = latin1 >"), "windows-1252")
+    assert_eq(pre("<meta/charset=koi8-r>"), "KOI8-R")
+}
+
+@test
+fn http_equiv_pragma_needs_both_attributes() {
+    assert_eq(pre("<meta http-equiv=\"Content-Type\" content=\"text/html; charset=iso-8859-2\">"), "ISO-8859-2")
+    assert_eq(pre("<meta content=\"text/html; charset=iso-8859-2\" http-equiv=content-type>"), "ISO-8859-2")
+    assert_eq(pre("<meta content=\"text/html; charset=iso-8859-2\">"), "")
+    assert_eq(pre("<meta http-equiv=refresh content=\"text/html; charset=iso-8859-2\">"), "")
+}
+
+@test
+fn extract_from_content_rules() {
+    assert_eq(extract_from_content("text/html; charset=utf-8"), "UTF-8")
+    assert_eq(extract_from_content("text/html; charset = 'koi8-r'"), "KOI8-R")
+    assert_eq(extract_from_content("text/html; charset=\"koi8-r"), "")
+    assert_eq(extract_from_content("text/html; charset=utf-8; x=y"), "UTF-8")
+    assert_eq(extract_from_content("text/html"), "")
+    assert_eq(extract_from_content("charset"), "")
+    assert_eq(extract_from_content("xcharset=utf-8"), "UTF-8")
+}
+
+@test
+fn utf16_declarations_become_utf8_and_user_defined_becomes_1252() {
+    assert_eq(pre("<meta charset=utf-16le>"), "UTF-8")
+    assert_eq(pre("<meta charset=utf-16be>"), "UTF-8")
+    assert_eq(pre("<meta charset=x-user-defined>"), "windows-1252")
+}
+
+@test
+fn unknown_labels_are_ignored_and_the_scan_continues() {
+    assert_eq(pre("<meta charset=bogus><meta charset=utf-8>"), "UTF-8")
+}
+
+@test
+fn first_attribute_of_a_name_wins() {
+    assert_eq(pre("<meta charset=utf-8 charset=koi8-r>"), "UTF-8")
+}
+
+@test
+fn comments_are_skipped() {
+    assert_eq(pre("<!-- <meta charset=koi8-r> --><meta charset=utf-8>"), "UTF-8")
+    assert_eq(pre("<!--><meta charset=utf-8>"), "UTF-8")
+    assert_eq(pre("<!--x--><meta charset=utf-8>"), "UTF-8")
+}
+
+@test
+fn other_tags_and_their_attributes_are_skipped() {
+    assert_eq(pre("<p title='<meta charset=koi8-r>'><meta charset=utf-8>"), "UTF-8")
+    assert_eq(pre("</p x=y><meta charset=utf-8>"), "UTF-8")
+    assert_eq(pre("<?php x ?><meta charset=utf-8>"), "UTF-8")
+}
+
+@test
+fn meta_needs_a_space_or_slash_after_the_name() {
+    assert_eq(pre("<metadata charset=utf-8>"), "")
+}
+
+@test
+fn the_scan_stops_at_1024_bytes() {
+    let mut pad = ""
+    let mut i = 0
+    while i < 1010 {
+        pad += "x"
+        i += 1
+    }
+    assert_eq(pre(pad + "<meta charset=koi8-r>"), "")
+    let mut pad2 = ""
+    i = 0
+    while i < 900 {
+        pad2 += "x"
+        i += 1
+    }
+    assert_eq(pre(pad2 + "<meta charset=koi8-r>"), "KOI8-R")
+}
+
+@test
+fn no_meta_is_nothing() {
+    assert_eq(pre("<html><head><title>x</title></head>"), "")
+    assert_eq(pre(""), "")
+}
+
+@test
+fn sniff_order_is_bom_then_transport_then_prescan_then_default() {
+    let meta = utf8_bytes("<meta charset=koi8-r>")
+    let bom = [0xEF, 0xBB, 0xBF, 0x41]
+    let a = sniff(bom, "windows-1251")
+    assert_eq(a.encoding, "UTF-8")
+    assert_eq(a.is_certain(), true)
+    assert_eq(a.bom_len, 3)
+    assert_eq(a.source, "bom")
+    let b = sniff(meta, "windows-1251")
+    assert_eq(b.encoding, "windows-1251")
+    assert_eq(b.is_certain(), true)
+    assert_eq(b.source, "transport")
+    let c = sniff(meta, "")
+    assert_eq(c.encoding, "KOI8-R")
+    assert_eq(c.is_certain(), false)
+    assert_eq(c.source, "prescan")
+    let d = sniff(utf8_bytes("hello"), "bogus")
+    assert_eq(d.encoding, "windows-1252")
+    assert_eq(d.is_certain(), false)
+    assert_eq(d.source, "default")
+}
+
+@test
+fn utf16_boms_are_recognized() {
+    assert_eq(sniff([0xFE, 0xFF, 0x00], "").encoding, "UTF-16BE")
+    assert_eq(sniff([0xFF, 0xFE, 0x00], "").encoding, "UTF-16LE")
+    assert_eq(sniff([0xFF], "").encoding, "windows-1252")
+}
+
+@test
+fn change_the_encoding_rules() {
+    let same = change_encoding("windows-1252", "windows-1252")
+    assert_eq(same.reparse, false)
+    assert_eq(same.certain, true)
+    let diff = change_encoding("windows-1252", "KOI8-R")
+    assert_eq(diff.reparse, true)
+    assert_eq(diff.encoding, "KOI8-R")
+    let u16 = change_encoding("windows-1252", "UTF-16LE")
+    assert_eq(u16.encoding, "UTF-8")
+    assert_eq(u16.reparse, true)
+    let already = change_encoding("UTF-16LE", "KOI8-R")
+    assert_eq(already.reparse, false)
+    assert_eq(already.encoding, "UTF-16LE")
+    let ud = change_encoding("UTF-8", "x-user-defined")
+    assert_eq(ud.encoding, "windows-1252")
+}
+
+fn padded(prefix_len: int, tail: string) -> string {
+    let mut s = "<!DOCTYPE html><title>"
+    while s.len() < prefix_len { s += "x" }
+    s + tail
+}
+
+@test
+fn attribute_cut_off_by_the_1024_byte_limit_gives_nothing() {
+    // The value "iso-8859-15" would be read as "iso-8859-1" if the limit were taken as its end.
+    assert_eq(pre(padded(1024 - 25, "<meta charset=\"iso-8859-15\">")), "")
+    // Unquoted value cut by the limit.
+    assert_eq(pre(padded(1024 - 22, "<meta charset=iso-8859-15>")), "")
+}
+
+@test
+fn attribute_cut_off_by_the_end_of_input_gives_nothing() {
+    assert_eq(pre("<meta charset=koi8-r"), "")
+    assert_eq(pre("<meta charset=\"koi8-r"), "")
+    assert_eq(pre("<meta charset"), "")
+    assert_eq(pre("<meta charset="), "")
+    assert_eq(pre("<p class=a"), "")
+}
+
+@test
+fn a_complete_attribute_before_the_limit_still_counts() {
+    assert_eq(pre(padded(1024 - 40, "<meta charset=\"koi8-r\">")), "KOI8-R")
+}
+
+@test
+fn unknown_charset_label_blocks_a_later_content() {
+    assert_eq(pre("<meta charset=bogus http-equiv=content-type content=\"text/html;charset=koi8-r\">"), "")
+    // A content that came first is replaced by the failing charset attribute.
+    assert_eq(pre("<meta http-equiv=content-type content=\"text/html;charset=koi8-r\" charset=bogus>"), "")
+    // Without a charset attribute the content still applies.
+    assert_eq(pre("<meta http-equiv=content-type content=\"text/html;charset=koi8-r\">"), "KOI8-R")
+}
+
+@test
+fn utf16_xml_declarations_are_recognized() {
+    assert_eq(prescan([0x3C, 0x00, 0x3F, 0x00, 0x78, 0x00, 0x6D, 0x00]), "UTF-16LE")
+    assert_eq(prescan([0x00, 0x3C, 0x00, 0x3F, 0x00, 0x78, 0x00, 0x6D]), "UTF-16BE")
+}
+
+@test
+fn xml_encoding_is_the_fallback_when_no_meta_decides() {
+    assert_eq(pre("<?xml version=\"1.0\" encoding=\"koi8-r\"?><p>x"), "KOI8-R")
+    assert_eq(pre("<?xml encoding='UTF-16'?>"), "UTF-8")
+    assert_eq(pre("<?xml version=\"1.0\"?>"), "")
+    assert_eq(pre("<?xml encoding=\"bogus\"?>"), "")
+    assert_eq(pre("<p>no declaration encoding=\"koi8-r\""), "")
+    // A meta still wins over the declaration.
+    assert_eq(pre("<?xml encoding=\"koi8-r\"?><meta charset=iso-8859-2>"), "ISO-8859-2")
+}
+
+@test
+fn xml_encoding_search_stops_at_the_first_gt() {
+    assert_eq(pre("<?xml version=\"1.0\"?><x encoding=\"koi8-r\">"), "")
+}
+
+@test
+fn xml_encoding_with_a_space_in_the_value_fails() {
+    assert_eq(pre("<?xml encoding=\" koi8-r\"?>"), "")
+}

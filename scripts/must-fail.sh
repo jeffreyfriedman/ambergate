@@ -163,6 +163,40 @@ run_mutant src/shell/extract_cmd.wj 'if grant == "file:///" { return true }' 'if
 run_mutant src/shell/extract_cmd.wj 'cps.len() == 3 && is_drive_letter' 'cps.len() == 4 && is_drive_letter' allow-drive-root-accepted tests/shell/file_boundary_test.wj
 run_mutant src/shell/cli.wj 'let root = if is_file_target(args) { project_dir(cwd) } else { cwd }' 'let root = cwd' cli-read-root-is-the-working-directory tests/shell/file_boundary_test.wj
 run_mutant src/shell/cli.wj 'if fs.is_file(fs.join(dir, "wj.toml")) { return dir }' 'if false { return dir }' cli-project-dir-ignores-the-manifest tests/shell/file_boundary_test.wj
+# Text encodings: each mutant must turn its focused test target red.
+run_mutant src/encoding/decoder.wj "if !self.ignore_bom && out[0] == 65279 {" "if false && out[0] == 65279 {" encoding-bom-ignored tests/encoding
+run_mutant src/encoding/dec_single.wj "                out.push(65533)
+            } else {" "            } else {" encoding-single-byte-replacement-skipped tests/encoding
+run_mutant src/encoding/dec_utf8.wj "            out.push(65533)
+        }
+    }
+    if !stream" "        }
+    }
+    if !stream" encoding-utf8-replacement-skipped tests/encoding
+run_mutant src/encoding/prescan.wj "pub const PRESCAN_LIMIT: int = 1024" "pub const PRESCAN_LIMIT: int = 512" encoding-prescan-stops-early tests/encoding
+run_mutant src/encoding/labels_table.wj "latin1=windows-1252" "latin1=windows-1251" encoding-wrong-label tests/encoding
+run_mutant src/encoding/sniff.wj "    let b = bom_sniff(bytes)
+    if b.encoding != \"\" { return b }
+    let t = get_encoding(transport)" "    let b = bom_sniff([])
+    if b.encoding != \"\" { return b }
+    let t = get_encoding(transport)" encoding-sniff-skips-bom tests/encoding
+run_mutant src/encoding/sniff.wj "if target == current { return Change { encoding: current, reparse: false, certain: true } }" "" encoding-change-same-reparses tests/encoding
+run_mutant src/encoding/encoder.wj 'push_text(out, "&#${cp};")' 'push_text(out, "?")' encoding-unmappable-not-escaped tests/encoding
+run_mutant src/html/parse_bytes.wj "if !s.is_certain() {" "if false {" encoding-html-never-reparses tests/html/parse_bytes_test.wj
+run_mutant src/encoding/prescan.wj "if a.ran_out { return get_xml_encoding(bytes) }
+                if a.next < 0 {" "if a.next < 0 {" encoding-prescan-accepts-cut-off-attribute tests/encoding
+run_mutant src/encoding/prescan.wj "if charset_state == 0 {" "if charset_state != 2 {" encoding-prescan-content-after-failed-charset tests/encoding
+run_mutant src/url/encode.wj 'out += "%26%23${cps[i]}%3B"' 'out += "&%23${cps[i]};"' url-numeric-reference-shape tests/url/encoding_test.wj
+run_mutant src/url/parser.wj 'if !self.url.is_special() || self.url.scheme == "ws" || self.url.scheme == "wss" { enc = "UTF-8" }' '' url-query-encoding-always-document tests/url/encoding_test.wj
+run_mutant src/url/parser.wj 'if !self.url.is_special() || self.url.scheme == "ws" || self.url.scheme == "wss" { enc = "UTF-8" }' 'if !self.url.is_special() { enc = "UTF-8" }' url-query-ws-uses-document-encoding tests/url/encoding_test.wj
+run_mutant src/encoding/prescan.wj "    get_xml_encoding(bytes)
+}" '    ""
+}' encoding-prescan-no-xml-fallback tests/encoding
+run_mutant src/encoding/decoder.wj "self.bom_seen = seen" "" encoding-bom-seen-lost-after-fatal tests/encoding
+run_mutant src/encoding/prescan.wj '    let end = find_byte(bytes, 0, 62)
+    if end < 0 { return "" }' '    let end = bytes.len() as int' encoding-xml-search-ignores-first-gt tests/encoding
+run_mutant src/encoding/prescan.wj "        if bytes[j] <= 32 { return \"\" }
+" "" encoding-xml-label-with-space tests/encoding
 # Private-names gate: with the tracker-id check disabled, its self-test must go red.
 run_mutant tools/private_names_gate.wj "if tracker_at(c, i) {
                 return line_no" "if false && tracker_at(c, i) {

@@ -137,3 +137,8 @@ jobs:
           test -d .cache/conformance/html5lib-tests/*/tokenizer
           test "$(ls .cache/conformance/css/*/*.json | wc -l)" -eq 10
           git status --porcelain | grep -q . && { git status --porcelain; echo "::error::fetched data is not ignored"; exit 1; } || true
+
+      - name: Encoding tables are fresh (regenerated from the pinned data, must match what is committed)
+        run: |
+          tools/fetch-encoding-data.sh
+          wj run --interpret tools/gen_encoding_tables.wj --check

@@ -1,0 +1,50 @@
+// WPT encoding/ conformance, the data-driven subset (src/encoding/conformance.wj says exactly what is counted).
+// Run tools/fetch-conformance.sh first. Each floor is the number of tests the file must pass (a ratchet: raise,
+// never lower), and the total must stay at or above 80 percent of the counted tests.
+use crate::encoding::conformance
+
+fn check(file: string, cases: int, floor: int) {
+    let r = conformance::run_file(file)
+    assert_eq(r.cases, cases)
+    assert(r.passed >= floor, "${file}: ${r.passed}/${r.cases}\n${r.failures.join("\n====\n")}")
+}
+
+@test
+fn wpt_labels() { check("textdecoder-labels.any.js", 222, 222) }
+
+@test
+fn wpt_api_replacement() { check("api-replacement-encodings.any.js", 6, 6) }
+
+@test
+fn wpt_replacement_decode() { check("replacement-encodings.any.js", 12, 12) }
+
+@test
+fn wpt_single_byte_decoder() { check("single-byte-decoder.any.js", 168, 168) }
+
+@test
+fn wpt_fatal_single_byte() { check("textdecoder-fatal-single-byte.any.js", 7168, 7168) }
+
+@test
+fn wpt_byte_order_marks() { check("textdecoder-byte-order-marks.any.js", 3, 3) }
+
+@test
+fn wpt_utf16_surrogates() { check("textdecoder-utf16-surrogates.any.js", 10, 10) }
+
+@test
+fn wpt_ignorebom() { check("textdecoder-ignorebom.any.js", 3, 3) }
+
+@test
+fn wpt_unsupported_encodings() { check("unsupported-encodings.any.js", 14, 14) }
+
+@test
+fn wpt_encoding_total_floor() {
+    let mut cases = 0
+    let mut passed = 0
+    for f in conformance::all_files() {
+        let r = conformance::run_file(f)
+        cases += r.cases
+        passed += r.passed
+    }
+    assert(cases >= 7000, "counted tests dropped to ${cases}")
+    assert(passed * 100 >= cases * 80, "WPT encoding rate fell: ${passed}/${cases}")
+}
