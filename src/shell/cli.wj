@@ -5,7 +5,7 @@ use std::fs
 use std::env
 use crate::ports::Fetcher
 use crate::shell::extract_cmd
-use crate::shell::file_fetcher::file_fetcher
+use crate::shell::file_fetcher::file_fetcher_within
 
 pub struct CliOutcome {
     pub stdout: string,
@@ -15,7 +15,7 @@ pub struct CliOutcome {
 
 pub const VERSION: string = "0.1.0"
 
-pub const USAGE: string = "usage: ambergate <command>\n\ncommands:\n  version            print the engine version\n  parse-html <file>  parse an HTML file (the parser lands in milestone M0)\n  extract <url-or-file> [--format text|markdown|outline|json] [--allow <origin>]...\n                     fetch, parse and extract a page"
+pub const USAGE: string = "usage: ambergate <command>\n\ncommands:\n  version            print the engine version\n  parse-html <file>  parse an HTML file (the parser lands in milestone M0)\n  extract <url-or-file> [--format text|markdown|outline|json] [--allow <origin|file|fs.read=dir>]...\n                     fetch, parse and extract a page"
 
 fn ok(text: string) -> CliOutcome {
     CliOutcome { stdout: text, stderr: "", status: 0 }
@@ -30,7 +30,9 @@ pub fn run_cli(args: Vec<string>) -> CliOutcome {
         Ok(d) => d,
         Err(_) => "/",
     }
-    run_cli_with(args, file_fetcher(), cwd, extract_cmd::decode_utf8)
+    // The program's own read capability is `fs.read = ["./**"]` in wj.toml: the working directory and below.
+    let readable = extract_cmd::dir_url_for_path(cwd, cwd)
+    run_cli_with(args, file_fetcher_within([readable]), cwd, extract_cmd::decode_utf8)
 }
 
 /// `run_cli` over an explicit inner Fetcher, working directory and decoder: tests pass an in-memory Fetcher, and the

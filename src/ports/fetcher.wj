@@ -2,7 +2,8 @@
 //! subresources, script fetches, WebSocket handshakes later) goes through one Fetcher, and the session wraps that
 //! Fetcher in a GuardedFetcher carrying its capability grants. Nothing else in the engine opens a connection.
 
-use std::strings
+use crate::url::parser::parse
+use crate::url::origin::origin
 
 pub struct Header {
     pub name: string,
@@ -42,31 +43,84 @@ pub fn ok_response(body: string) -> FetchResponse {
     FetchResponse { status: 200, headers: Vec::new(), body: body.as_bytes().to_vec() }
 }
 
-/// The origins a session may reach, each written `scheme://host` or `scheme://host:port`.
-/// When the `url` module lands, grants compare parsed origins; until then a URL is covered when it equals a granted
-/// origin or continues it with `/`, `?` or `#`, so `https://a.example` never covers `https://a.example.evil.test`.
+/// What a session may reach. Each grant is written as one of:
+///   - an origin, `https://host` or `https://host:port` (a trailing `/` is accepted and means the same);
+///   - an exact file, `file:///dir/page.html`;
+///   - a directory of files, `file:///dir/` (a trailing slash makes it a directory).
+/// Grants are parsed and normalized when the set is built, and requests are parsed and normalized again before they
+/// are compared: an http(s) request is covered when its origin tuple equals a granted origin (userinfo, path, query
+/// and fragment do not matter), and a file request is covered when its normalized path equals a granted file or lies
+/// under a granted directory. A value that does not parse to one of those forms grants nothing.
 pub struct CapabilityGrants {
     pub origins: Vec<string>,
 }
 
-pub fn grants(origins: Vec<string>) -> CapabilityGrants {
-    CapabilityGrants { origins: origins }
+fn has_encoded_separator(path: string) -> bool {
+    let p = path.to_lowercase()
+    p.contains("%2f") || p.contains("%5c") || p.contains("%00")
+}
+
+/// The normalized form of one grant, or None when the value is not an origin, an exact file or a directory.
+/// A bare scheme such as `https:` and a value with a path, query, fragment or userinfo (for an origin) are refused.
+pub fn normalize_grant(value: string) -> Option<string> {
+    let u = match parse(value) {
+        Ok(u) => u,
+        Err(_) => return None,
+    }
+    if u.scheme == "http" || u.scheme == "https" {
+        if !u.has_host || u.host.len() == 0 { return None }
+        if u.has_query || u.has_fragment || u.includes_credentials() { return None }
+        if u.serialize_path() != "/" { return None }
+        return Some(origin(u))
+    }
+    if u.scheme == "file" {
+        if u.has_query || u.has_fragment || u.opaque_path { return None }
+        if has_encoded_separator(u.serialize_path()) { return None }
+        return Some("file://${u.host}${u.serialize_path()}")
+    }
+    None
+}
+
+/// The request's comparison form: the origin for http(s), host plus path for a file, None for anything else or for
+/// a file path that carries an encoded separator or NUL.
+fn request_key(url: string) -> Option<string> {
+    let u = match parse(url) {
+        Ok(u) => u,
+        Err(_) => return None,
+    }
+    if u.scheme == "http" || u.scheme == "https" {
+        if !u.has_host || u.host.len() == 0 { return None }
+        return Some(origin(u))
+    }
+    if u.scheme == "file" {
+        if u.opaque_path { return None }
+        if has_encoded_separator(u.serialize_path()) { return None }
+        return Some("file://${u.host}${u.serialize_path()}")
+    }
+    None
+}
+
+/// Builds the grant set from raw values. A value that does not normalize is dropped, which grants nothing.
+pub fn grants(values: Vec<string>) -> CapabilityGrants {
+    let mut out: Vec<string> = []
+    for v in values {
+        match normalize_grant(v) {
+            Some(g) => out.push(g),
+            None => {},
+        }
+    }
+    CapabilityGrants { origins: out }
 }
 
 impl CapabilityGrants {
     pub fn covers(self, url: string) -> bool {
-        let u = strings.to_lower(url)
-        for origin in self.origins {
-            let o = strings.to_lower(origin)
-            if u == o {
-                return true
-            }
-            if strings.starts_with(u, o) {
-                let rest = u.substring(o.len(), u.len())
-                if strings.starts_with(rest, "/") || strings.starts_with(rest, "?") || strings.starts_with(rest, "#") {
-                    return true
-                }
-            }
+        let key = match request_key(url) {
+            Some(k) => k,
+            None => return false,
+        }
+        for g in self.origins {
+            if g == key { return true }
+            if g.starts_with("file://") && g.ends_with("/") && key.starts_with(g) { return true }
         }
         false
     }

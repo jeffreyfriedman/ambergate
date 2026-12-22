@@ -8,6 +8,8 @@ use crate::ports::fetcher::FetchRequest
 use crate::ports::fetcher::FetchResponse
 use crate::ports::fetcher::FetchError
 use crate::ports::fetcher::Header
+use crate::ports::fetcher::CapabilityGrants
+use crate::ports::fetcher::grants
 use crate::url::parser::parse
 use crate::url::encode::percent_decode_bytes
 use crate::url::codepoints::utf8_decode
@@ -15,12 +17,23 @@ use crate::url::codepoints::from_cps
 use crate::url::codepoints::to_cps
 use crate::url::codepoints::utf8_encode
 
+/// `readable` is the program's own read capability, the directories its `wj.toml` `fs.read` grant covers, as `file:`
+/// directory URLs (each ending in `/`). It is a second gate under the session's grants: a file outside it is refused
+/// here with a message, because the runtime would otherwise abort the process.
 pub struct FileFetcher {
     pub reads: Vec<string>,
+    pub readable: CapabilityGrants,
 }
 
+/// An adapter with no read capability of its own beyond the session grants (tests over a temp tree, embedders that
+/// enforce the capability elsewhere).
 pub fn file_fetcher() -> FileFetcher {
-    FileFetcher { reads: [] }
+    FileFetcher { reads: [], readable: grants(["file:///"]) }
+}
+
+/// An adapter that reads only under the given `file:` directory URLs.
+pub fn file_fetcher_within(dirs: Vec<string>) -> FileFetcher {
+    FileFetcher { reads: [], readable: grants(dirs) }
 }
 
 /// The content type a file extension implies; "" leaves the decision to content sniffing.
@@ -39,6 +52,11 @@ pub fn path_of_file_url(url: string) -> Option<string> {
         Err(_) => None,
         Ok(u) => {
             if u.scheme != "file" { return None }
+            // The URL must already be in normal form (the parser resolved dot segments), and no segment may hide a
+            // separator or NUL behind percent-encoding, where a later decoder could turn it into a traversal.
+            if u.serialize(true) != url && u.serialize(false) != url { return None }
+            let lowered = u.serialize_path().to_lowercase()
+            if lowered.contains("%2f") || lowered.contains("%5c") || lowered.contains("%00") { return None }
             let mut bytes: Vec<int> = []
             for c in to_cps(u.serialize_path()) {
                 for b in utf8_encode(c) { bytes.push(b) }
@@ -50,6 +68,9 @@ pub fn path_of_file_url(url: string) -> Option<string> {
                 if ((d >= 65 && d <= 90) || (d >= 97 && d <= 122)) && cps[2] == 58 {
                     path = from_cps(cps[1..cps.len()].to_vec())
                 }
+            }
+            for seg in path.split("/") {
+                if seg == ".." || seg == "." { return None }
             }
             Some(path)
         },
@@ -64,6 +85,10 @@ impl Fetcher for FileFetcher {
         let path = match path_of_file_url(request.url) {
             Some(p) => p,
             None => return Err(FetchError::Unavailable("${request.url}: no network adapter in this build")),
+        }
+        // The adapter's own check, on the final decoded path as a normalized URL, after the session's grant passed.
+        if !self.readable.covers(request.url) {
+            return Err(FetchError::Unavailable("${request.url}: outside the read capability of this program (the fs.read grant in wj.toml); widen it to read there"))
         }
         match fs.read_bytes(path) {
             Ok(bytes) => {

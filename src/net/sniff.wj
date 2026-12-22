@@ -134,11 +134,18 @@ fn archive_signature(bytes: Vec<int>) -> string {
 }
 
 /// "Rules for identifying an unknown MIME type" with the sniff-scripts flag set.
-pub fn identify_unknown(bytes0: Vec<int>) -> string {
+/// The resource header: at most the first 1445 bytes, which is all any sniffing rule reads.
+pub fn resource_header(bytes0: Vec<int>) -> Vec<int> {
     let mut bytes: Vec<int> = []
     for b in bytes0 {
-        if (bytes.len() as int) < RESOURCE_HEADER_LEN { bytes.push(b) }
+        if (bytes.len() as int) >= RESOURCE_HEADER_LEN { break }
+        bytes.push(b)
     }
+    bytes
+}
+
+pub fn identify_unknown(bytes0: Vec<int>) -> string {
+    let bytes = resource_header(bytes0)
     let m = markup_signature(bytes)
     if m != "" { return m }
     if matches_prefix(bytes, "%PDF-") { return "application/pdf" }
@@ -176,7 +183,7 @@ pub fn computed_type(raw_content_type: string, bytes: Vec<int>, nosniff: bool) -
                 return identify_unknown(bytes)
             }
             if nosniff { return m.serialize() }
-            if is_apache_bug_value(raw_content_type) { return text_or_binary(bytes) }
+            if is_apache_bug_value(raw_content_type) { return text_or_binary(resource_header(bytes)) }
             if m.is_xml() { return m.serialize() }
             if m.is_html() { return m.serialize() }
             if m.is_image() {

@@ -308,3 +308,42 @@ fn test_about_blank_and_unsupported_schemes() {
         Err(e) => assert(e.message.contains("invalid URL"), e.message),
     }
 }
+
+@test
+fn test_cross_origin_redirect_drops_cookie_and_proxy_credentials() {
+    let probe = recorder([
+        ("https://a.example/r", redirect(302, "/same")),
+        ("https://a.example/same", redirect(302, "https://b.example/x")),
+        ("https://b.example/x", ok_response("ok")),
+    ])
+    let mut req = new_request("https://a.example/r")
+    req.headers = [
+        Header { name: "Cookie", value: "sid=1" },
+        Header { name: "cookie2", value: "v" },
+        Header { name: "Proxy-Authorization", value: "Basic x" },
+        Header { name: "X-Other", value: "1" },
+    ]
+    match fetch::fetch(probe, req) {
+        Ok(r) => assert_eq(r.url, "https://b.example/x"),
+        Err(e) => assert(false, e.message),
+    }
+    assert_eq(header_names(probe.seen[1]), "Cookie;cookie2;Proxy-Authorization;X-Other;")
+    assert_eq(header_names(probe.seen[2]), "X-Other;")
+}
+
+@test
+fn test_two_location_headers_are_a_network_error() {
+    let probe = recorder([
+        ("https://a.example/r", FetchResponse {
+            status: 302,
+            headers: [Header { name: "Location", value: "/x" }, Header { name: "location", value: "/y" }],
+            body: [],
+        }),
+        ("https://a.example/x", ok_response("x")),
+    ])
+    match fetch::fetch(probe, new_request("https://a.example/r")) {
+        Ok(_) => assert(false, "two Location headers must not be followed"),
+        Err(e) => assert(e.message.contains("Location"), e.message),
+    }
+    assert_eq(probe.seen.len(), 1)
+}

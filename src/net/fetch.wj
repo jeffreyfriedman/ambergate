@@ -99,6 +99,7 @@ pub fn fetch<F: Fetcher>(port: F, request: Request) -> Result<Response, NetworkE
         }
         let status = got.status
         let location = headers::get(got.headers, "location")
+        let got_headers = headers::copy(got.headers)
         let response = response_from_port(got, req.url_list)
         if !is_redirect_status(status) {
             return Ok(response)
@@ -107,6 +108,10 @@ pub fn fetch<F: Fetcher>(port: F, request: Request) -> Result<Response, NetworkE
             RedirectMode::Error => return Err(network_error("redirect not allowed for ${req.url}")),
             RedirectMode::Manual => return Ok(response),
             RedirectMode::Follow => {},
+        }
+        // A single-value header that appears twice is a failure of "extract header list values" (Fetch 3.1.5).
+        if headers::count(got_headers, "location") > 1 {
+            return Err(network_error("more than one Location header"))
         }
         let loc = match location {
             Some(l) => l,
@@ -135,7 +140,12 @@ pub fn fetch<F: Fetcher>(port: F, request: Request) -> Result<Response, NetworkE
             req.headers = headers::without(req.headers, "content-type")
         }
         if !same_origin(url, target) {
+            // Fetch strips Authorization; this request model also carries headers a page could never set, so the
+            // credentials a cookie jar or proxy would attach per hop are stripped too.
             req.headers = headers::without(req.headers, "authorization")
+            req.headers = headers::without(req.headers, "cookie")
+            req.headers = headers::without(req.headers, "cookie2")
+            req.headers = headers::without(req.headers, "proxy-authorization")
         }
         req.redirect_count += 1
         let next = target.serialize(false)

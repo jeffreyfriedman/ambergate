@@ -1,4 +1,4 @@
-//! `ambergate extract <url-or-file> [--format text|markdown|outline|json] [--allow <origin>]...`: fetch, decode,
+//! `ambergate extract <url-or-file> [--format text|markdown|outline|json] [--allow <origin|file-url|fs.read=dir>]...`: fetch, decode,
 //! parse, extract. The page is fetched through the Fetcher port with a capability grant that names exactly what the
 //! command line asked for (the origin of the URL, or the one file), plus any `--allow` origins for redirects. The
 //! decoder is a parameter: `decode_utf8` is the default, and the encoding stage plugs in through `run_extract_with`.
@@ -6,6 +6,8 @@
 use crate::ports::fetcher::Fetcher
 use crate::ports::fetcher::grants
 use crate::ports::fetcher::guarded
+use crate::ports::fetcher::normalize_grant
+use crate::ports::fetcher::CapabilityGrants
 use crate::net::fetch
 use crate::net::request::new_request
 use crate::net::request::Response
@@ -23,7 +25,7 @@ use crate::url::codepoints::from_cps
 use crate::url::codepoints::cp_str
 use crate::url::codepoints::to_cps
 
-pub const EXTRACT_USAGE: string = "usage: ambergate extract <url-or-file> [--format text|markdown|outline|json] [--allow <origin>]..."
+pub const EXTRACT_USAGE: string = "usage: ambergate extract <url-or-file> [--format text|markdown|outline|json] [--allow <origin|file-url|fs.read=dir>]..."
 
 /// Turns the body bytes and the transport-layer encoding label (the `charset` parameter, "" when absent) into text.
 pub type Decoder = fn(Vec<int>, string) -> string
@@ -64,18 +66,74 @@ fn escape_path_char(c: int) -> string {
     cp_str(c)
 }
 
-/// The `file:` URL for a disk path given on the command line; relative paths resolve against `cwd`.
+fn is_drive_letter(c: int) -> bool {
+    (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+}
+
+/// True for `C:\x`, `C:/x` and a bare `C:`.
+fn has_drive(path: string) -> bool {
+    let cps = to_cps(path)
+    cps.len() >= 2 && is_drive_letter(cps[0]) && cps[1] == 58 && (cps.len() == 2 || cps[2] == 92 || cps[2] == 47)
+}
+
+fn is_unc(path: string) -> bool {
+    path.starts_with("\\\\")
+}
+
+fn is_windows_path(path: string) -> bool {
+    has_drive(path) || is_unc(path)
+}
+
+fn slashes(path: string) -> string {
+    path.replace("\\", "/")
+}
+
+/// The `file:` URL for a disk path given on the command line; relative paths resolve against `cwd`. A drive-letter
+/// path (`C:\x\f.html`) becomes `file:///C:/x/f.html` and a UNC path (`\\host\share\f`) becomes
+/// `file://host/share/f`; both count as absolute, whatever the host OS. A pure function: it never touches the disk.
 pub fn file_url_for_path(path: string, cwd: string) -> string {
+    let windows_cwd = is_windows_path(cwd)
+    let mut p = path
+    if is_windows_path(path) || (windows_cwd && path.contains("\\")) { p = slashes(path) }
+    let mut c = cwd
+    if windows_cwd { c = slashes(cwd) }
     let mut escaped = ""
-    for c in to_cps(path) { escaped += escape_path_char(c) }
+    for ch in to_cps(p) { escaped += escape_path_char(ch) }
     let mut dir = ""
-    for c in to_cps(cwd) { dir += escape_path_char(c) }
+    for ch in to_cps(c) { dir += escape_path_char(ch) }
     if !dir.ends_with("/") { dir += "/" }
     let base = if dir.starts_with("/") { "file://${dir}" } else { "file:///${dir}" }
-    let rel = if escaped.starts_with("/") { "file://${escaped}" } else { "./${escaped}" }
+    let rel = if has_drive(p) { "file:///${escaped}" }
+        else if is_unc(path) { "file:${escaped}" }
+        else if escaped.starts_with("/") { "file://${escaped}" }
+        else { "./${escaped}" }
     match parse_relative(rel, base) {
         Ok(u) => u.serialize(false),
         Err(_) => "file://${escaped}",
+    }
+}
+
+/// The directory form (trailing slash) of `file_url_for_path`, the shape a directory grant takes.
+pub fn dir_url_for_path(path: string, cwd: string) -> string {
+    let u = file_url_for_path(path, cwd)
+    if u.ends_with("/") { u } else { "${u}/" }
+}
+
+/// One `--allow` value as a normalized grant. `fs.read=<dir>` names a directory of files to read, anything else is
+/// an origin (`https://host[:port]`) or an exact file URL. Err carries the message for the user.
+pub fn parse_allow(value: string, cwd: string) -> Result<string, string> {
+    if value.starts_with("fs.read=") {
+        let dir = value[8..value.len()].to_string()
+        if dir == "" { return Err("fs.read= needs a directory") }
+        let g = dir_url_for_path(dir, cwd)
+        return match normalize_grant(g) {
+            Some(n) => Ok(n),
+            None => Err("not a readable directory: ${dir}"),
+        }
+    }
+    match normalize_grant(value) {
+        Some(n) => Ok(n),
+        None => Err("not an origin (scheme://host[:port]), an exact file URL or fs.read=<dir>: ${value}"),
     }
 }
 
@@ -167,8 +225,21 @@ pub fn run_extract_with<F: Fetcher>(args: Vec<string>, inner: F, cwd: string, de
         return failure("ambergate extract: unknown format `${format}` (text, markdown, outline or json)", 2)
     }
     let url = if has_url_scheme(target) { target } else { file_url_for_path(target, cwd) }
+    // Reading a file takes a read directory: the working directory (the program's `fs.read` grant) and any
+    // `--allow fs.read=<dir>`. A file target outside all of them is refused here, before anything is read.
+    let mut read_dirs: Vec<string> = [dir_url_for_path(cwd, cwd)]
     let mut origins = grant_for(url)
-    for o in allow { origins.push(o) }
+    for a in allow {
+        let g = match parse_allow(a, cwd) {
+            Ok(g) => g,
+            Err(m) => return failure("ambergate extract: --allow ${a}: ${m}\n${EXTRACT_USAGE}", 2),
+        }
+        if a.starts_with("fs.read=") { read_dirs.push(g) }
+        origins.push(g)
+    }
+    if url.to_lowercase().starts_with("file:") && !grants(read_dirs).covers(url) {
+        return failure("ambergate: ${url}: outside the readable directories (the working directory); add --allow fs.read=<dir> for a directory that holds it", 1)
+    }
     let port = guarded(inner, grants(origins))
     let response = match fetch::fetch(port, new_request(url)) {
         Ok(r) => r,

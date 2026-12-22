@@ -2,6 +2,7 @@
 //! and the Fetch Standard's "extract a MIME type" over a header list. Everything works on code points, so non-ASCII
 //! input is handled the way the standard describes (it fails the token checks) and never splits a character.
 
+use std::collections::HashSet
 use crate::url::codepoints::to_cps
 use crate::url::codepoints::from_cps
 use crate::url::codepoints::cp_str
@@ -258,6 +259,7 @@ pub fn parse(input: string) -> Option<MimeType> {
         names: [],
         values: [],
     }
+    let mut seen: HashSet<string> = HashSet::new()
     while pos < n {
         pos += 1
         while pos < n && is_http_ws(cps[pos]) { pos += 1 }
@@ -287,8 +289,10 @@ pub fn parse(input: string) -> Option<MimeType> {
                 if !is_quoted_string_token(c) { ok = false }
             }
             let name = from_cps(name_cps)
-            if ok && !mime.has_param(name) {
-                mime.set_param(name, from_cps(value_cps))
+            if ok && !seen.contains(name) {
+                seen.insert(name)
+                mime.names.push(name)
+                mime.values.push(from_cps(value_cps))
             }
         }
     }

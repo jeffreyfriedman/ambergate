@@ -104,5 +104,39 @@ run_mutant src/shell/extract_cmd.wj "for o in allow { origins.push(o) }" "origin
 run_mutant src/shell/extract_cmd.wj "if o == \"null\" { [] } else { [o] }" "if o == \"null\" { [] } else { [o, \"https://other.example\"] }" extract-grant-too-wide tests/shell/extract_test.wj
 run_mutant src/shell/extract_cmd.wj "if kind.is_html() || kind.is_xml() {" "if false {" extract-html-not-parsed tests/shell/extract_test.wj
 run_mutant src/shell/file_fetcher.wj "if request.method != \"GET\" {" "if false {" file-fetcher-any-method tests/shell/extract_test.wj
+# Review fixes: the capability boundary, redirect credentials, header edge cases, Windows paths, linear parsing.
+run_mutant src/ports/fetcher.wj "if g.starts_with(\"file://\") && g.ends_with(\"/\") && key.starts_with(g) { return true }" "if key.starts_with(g) { return true }" guard-file-grant-prefix-compare tests/ports/fetcher_test.wj
+run_mutant src/ports/fetcher.wj "    if u.scheme == \"file\" {
+        if u.opaque_path { return None }
+        if has_encoded_separator(u.serialize_path()) { return None }" "    if u.scheme == \"file\" {
+        if u.opaque_path { return None }" guard-allows-encoded-separator tests/ports/fetcher_test.wj
+run_mutant src/ports/fetcher.wj "return Some(origin(u))
+    }
+    if u.scheme == \"file\" {
+        if u.has_query" "return Some(value)
+    }
+    if u.scheme == \"file\" {
+        if u.has_query" guard-grant-value-not-normalized tests/ports/fetcher_test.wj
+run_mutant src/ports/fetcher.wj "if u.has_query || u.has_fragment || u.includes_credentials() { return None }" "" guard-grant-origin-with-userinfo tests/ports/fetcher_test.wj
+run_mutant src/ports/fetcher.wj "        return Some(origin(u))
+    }
+    if u.scheme == \"file\" {
+        if u.opaque_path { return None }" "        return Some(\"\${u.scheme}://\${u.host}\")
+    }
+    if u.scheme == \"file\" {
+        if u.opaque_path { return None }" guard-origin-drops-port tests/ports/fetcher_test.wj
+run_mutant src/shell/file_fetcher.wj "if u.serialize(true) != url && u.serialize(false) != url { return None }" "" file-adapter-accepts-unnormalized-url tests/shell/extract_test.wj
+run_mutant src/shell/file_fetcher.wj "if lowered.contains(\"%2f\") || lowered.contains(\"%5c\") || lowered.contains(\"%00\") { return None }" "" file-adapter-accepts-encoded-separator tests/shell/extract_test.wj
+run_mutant src/shell/file_fetcher.wj "if !self.readable.covers(request.url) {" "if false {" file-adapter-skips-own-capability-check tests/shell/extract_test.wj
+run_mutant src/shell/extract_cmd.wj "&& !grants(read_dirs).covers(url) {" "&& false {" extract-file-outside-read-dirs tests/shell/extract_test.wj
+run_mutant src/shell/extract_cmd.wj "if a.starts_with(\"fs.read=\") { read_dirs.push(g) }" "" extract-allow-fs-read-ignored tests/shell/extract_test.wj
+run_mutant src/shell/extract_cmd.wj "let rel = if has_drive(p) {" "let rel = if false {" file-url-windows-drive-relative tests/shell/extract_test.wj
+run_mutant src/shell/extract_cmd.wj "else if is_unc(path) { \"file:\${escaped}\" }" "else if false { \"file:\${escaped}\" }" file-url-unc-treated-as-relative tests/shell/extract_test.wj
+run_mutant src/net/fetch.wj "req.headers = headers::without(req.headers, \"cookie\")" "" fetch-cookie-kept-cross-origin tests/net/fetch_test.wj
+run_mutant src/net/fetch.wj "req.headers = headers::without(req.headers, \"proxy-authorization\")" "" fetch-proxy-authorization-kept-cross-origin tests/net/fetch_test.wj
+run_mutant src/net/fetch.wj "if headers::count(got_headers, \"location\") > 1 {" "if headers::count(got_headers, \"location\") > 2 {" fetch-two-locations-followed tests/net/fetch_test.wj
+run_mutant src/net/sniff.wj "{ return text_or_binary(resource_header(bytes)) }" "{ return text_or_binary(bytes) }" sniff-apache-bug-scans-whole-body tests/net/sniff_test.wj
+run_mutant src/net/sniff.wj "if (bytes.len() as int) >= RESOURCE_HEADER_LEN { break }" "if (bytes.len() as int) > RESOURCE_HEADER_LEN { break }" sniff-resource-header-off-by-one tests/net/sniff_test.wj
+run_mutant src/net/mime.wj "if ok && !seen.contains(name) {" "if ok && !mime.has_param(name) {" mime-parameter-scan-is-quadratic tests/net/mime_test.wj
 if [ "$FAIL" -ne 0 ]; then echo "must-fail gate: FAILED"; exit 1; fi
 echo "must-fail gate: ok"

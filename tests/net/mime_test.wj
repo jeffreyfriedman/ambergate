@@ -1,3 +1,4 @@
+use std::time
 use crate::net::mime
 use crate::net::mime::MimeType
 
@@ -79,4 +80,22 @@ fn test_split_keeps_commas_inside_quotes() {
     assert_eq(parts.len(), 2)
     assert_eq(parts[0], "a/b;x=\"1,2\"")
     assert_eq(parts[1], "c/d")
+}
+
+@test
+fn test_ten_thousand_parameters_parse_in_linear_time() {
+    let mut header = "text/plain"
+    let mut i = 0
+    while i < 10000 {
+        header += ";p${i}=v"
+        i += 1
+    }
+    let started = time::now().timestamp()
+    match mime::parse(header) {
+        Some(m) => assert_eq(m.names.len() as int, 10000),
+        None => assert(false, "a long parameter list is still a MIME type"),
+    }
+    let seconds = time::now().timestamp() - started
+    // Well under a second interpreted when linear; the quadratic scan needed about 40 s.
+    assert(seconds < 15, "parsing 10000 parameters took ${seconds}s")
 }

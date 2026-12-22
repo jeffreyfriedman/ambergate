@@ -3,6 +3,8 @@ use crate::shell::run_cli_with
 use crate::shell::extract_cmd::decode_utf8
 use crate::shell::extract_cmd::file_url_for_path
 use crate::shell::extract_cmd::grant_for
+use crate::shell::extract_cmd::parse_allow
+use crate::shell::file_fetcher::file_fetcher_within
 use crate::ports::fetcher::memory_fetcher
 use crate::ports::fetcher::Fetcher
 use crate::ports::fetcher::FetchError
@@ -111,7 +113,7 @@ fn test_a_file_redirect_target_is_not_followed() {
     f.route("file:///a.html", FetchResponse {
         status: 302, headers: [Header { name: "Location", value: "file:///secret.html" }], body: [],
     })
-    let out = run_cli_with(["extract", "file:///a.html"], f, "/work", decode_utf8)
+    let out = run_cli_with(["extract", "file:///a.html"], f, "/", decode_utf8)
     assert_eq(out.status, 1)
     assert(out.stderr.contains("non-HTTP"), out.stderr)
 }
@@ -236,4 +238,115 @@ fn test_the_file_adapter_answers_get_only() {
         Err(FetchError::Unavailable(_)) => {},
         _ => assert(false, "files are read with GET only"),
     }
+}
+
+@test
+fn test_windows_paths_become_proper_file_urls() {
+    assert_eq(file_url_for_path("C:\\x\\page.html", "C:\\Users\\me"), "file:///C:/x/page.html")
+    assert_eq(file_url_for_path("c:/x/page.html", "/work"), "file:///c:/x/page.html")
+    assert_eq(file_url_for_path("sub\\page.html", "C:\\Users\\me"), "file:///C:/Users/me/sub/page.html")
+    assert_eq(file_url_for_path("\\\\host\\share\\a b.html", "C:\\Users\\me"), "file://host/share/a%20b.html")
+    assert_eq(file_url_for_path("D:\\x.html", "/work"), "file:///D:/x.html")
+}
+
+@test
+fn test_allow_must_be_an_origin_a_file_or_a_read_directory() {
+    for bad in ["https:", "http:/", "https://b.example/path", "nonsense", "fs.read="] {
+        let out = run_site(["extract", "https://site.example/", "--allow", bad])
+        assert_eq(out.status, 2)
+        assert(out.stderr.contains("--allow"), out.stderr)
+    }
+    let ok = run_site(["extract", "https://site.example/", "--allow", "https://b.example/"])
+    assert_eq(ok.status, 0)
+    assert_eq(parse_allow("https://b.example/", "/w") ?? "x", "https://b.example")
+}
+
+@test
+fn test_a_bare_scheme_allow_does_not_widen_a_redirect() {
+    let mut f = memory_fetcher()
+    f.route("https://site.example/r", FetchResponse {
+        status: 302, headers: [Header { name: "Location", value: "https://evil.example/x" }], body: [],
+    })
+    f.route("https://evil.example/x", web("<p>pwned</p>", "text/html"))
+    let out = run_cli_with(["extract", "https://site.example/r", "--allow", "https:"], f, "/w", decode_utf8)
+    assert_eq(out.status, 2)
+    assert(!out.stdout.contains("pwned"), out.stdout)
+}
+
+@test
+fn test_a_trailing_slash_allow_grants_the_origin() {
+    let mut f = memory_fetcher()
+    f.route("https://site.example/r", FetchResponse {
+        status: 302, headers: [Header { name: "Location", value: "https://b.example/x" }], body: [],
+    })
+    f.route("https://b.example/x", web("<p>there</p>", "text/html"))
+    let out = run_cli_with(["extract", "https://site.example/r", "--allow", "https://b.example/"], f, "/w", decode_utf8)
+    assert_eq(out.status, 0)
+    assert_eq(out.stdout, "there")
+}
+
+@test
+fn test_a_file_outside_the_read_directories_is_refused_with_a_message() {
+    let out = run_cli(["extract", "/ambergate-no-such-dir/page.html"])
+    assert_eq(out.status, 1)
+    assert(out.stderr.contains("fs.read"), out.stderr)
+    assert(out.stderr.contains("outside"), out.stderr)
+    assert(!out.stderr.contains("stack backtrace"), out.stderr)
+}
+
+@test
+fn test_allow_fs_read_admits_a_file_in_that_directory() {
+    // The session policy: with the directory granted, the in-memory adapter answers.
+    let mut f = memory_fetcher()
+    f.route("file:///elsewhere/page.html", web("<p>ok</p>", "text/html"))
+    let denied = run_cli_with(["extract", "/elsewhere/page.html"], f, "/work", decode_utf8)
+    assert_eq(denied.status, 1)
+    let allowed = run_cli_with(["extract", "/elsewhere/page.html", "--allow", "fs.read=/elsewhere"], f, "/work", decode_utf8)
+    assert_eq(allowed.status, 0)
+    assert_eq(allowed.stdout, "ok")
+    let sibling = run_cli_with(["extract", "/elsewhere2/page.html", "--allow", "fs.read=/elsewhere"], f, "/work", decode_utf8)
+    assert_eq(sibling.status, 1)
+}
+
+@test
+fn test_the_programs_own_read_capability_is_a_clean_error_not_a_crash() {
+    // The session allows the directory, but the program's capability (the working directory) does not reach it.
+    let out = run_cli(["extract", "/ambergate-no-such-dir/page.html", "--allow", "fs.read=/ambergate-no-such-dir"])
+    assert_eq(out.status, 1)
+    assert(out.stderr.contains("wj.toml"), out.stderr)
+    assert(!out.stderr.contains("stack backtrace"), out.stderr)
+}
+
+@test
+fn test_the_file_adapter_refuses_what_the_parse_would_change_and_encoded_separators() {
+    assert_eq(path_of_file_url("file:///a/b.html/../c.html") ?? "none", "none")
+    assert_eq(path_of_file_url("file:///a/b.html/..%2Fc.html") ?? "none", "none")
+    assert_eq(path_of_file_url("file:///a/b.html/..%5Cc.html") ?? "none", "none")
+    assert_eq(path_of_file_url("file:///a/b%00.html") ?? "none", "none")
+    assert_eq(path_of_file_url("file:///a/b%2fc.html") ?? "none", "none")
+    assert_eq(path_of_file_url("file:///a/b.html") ?? "none", "/a/b.html")
+}
+
+@test
+fn test_a_guard_escape_after_a_granted_file_is_denied_before_the_adapter() {
+    let mut g = guarded(file_fetcher(), grants(["file:///proj/tests/page.html"]))
+    match g.fetch(get("file:///proj/tests/page.html/../../../wj.toml")) {
+        Err(FetchError::Denied(_)) => {},
+        _ => assert(false, "a path that escapes the granted file must be denied"),
+    }
+    assert_eq(g.inner.reads.len(), 0)
+}
+
+@test
+fn test_the_adapters_own_read_capability_check_runs_on_the_final_path() {
+    let mut f = file_fetcher_within(["file:///proj/"])
+    match f.fetch(get("file:///proj/../etc/x.html")) {
+        Err(FetchError::Unavailable(m)) => assert(m.contains("no network adapter"), m),
+        _ => assert(false, "an escaping path must be refused"),
+    }
+    match f.fetch(get("file:///etc/x.html")) {
+        Err(FetchError::Unavailable(m)) => assert(m.contains("read capability"), m),
+        _ => assert(false, "outside the read capability must be refused"),
+    }
+    assert_eq(f.reads.len(), 0)
 }

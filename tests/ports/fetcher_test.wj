@@ -2,6 +2,7 @@ use crate::ports::Fetcher
 use crate::ports::fetcher::FetchError
 use crate::ports::fetcher::get
 use crate::ports::fetcher::grants
+use crate::ports::fetcher::normalize_grant
 use crate::ports::fetcher::guarded
 use crate::ports::fetcher::memory_fetcher
 use crate::ports::fetcher::ok_response
@@ -56,4 +57,57 @@ fn test_guarded_fetcher_denies_before_the_inner_fetcher_sees_the_request() {
     }
     assert_eq(g.denied.len(), 1)
     assert_eq(g.inner.log.len(), 1)
+}
+
+@test
+fn test_a_file_grant_is_the_exact_normalized_file() {
+    let g = grants(["file:///proj/tests/page.html"])
+    assert(g.covers("file:///proj/tests/page.html"), "the granted file")
+    assert(!g.covers("file:///proj/tests/page.html/more"), "no continuation after the file")
+    assert(!g.covers("file:///proj/tests/page.html/../../wj.toml"), "dot segments resolve before the compare")
+    assert(!g.covers("file:///proj/tests/page.html/%2e%2e/%2e%2e/wj.toml"), "encoded dots resolve too")
+    assert(!g.covers("file:///proj/tests/page.html/..%2F..%2Fwj.toml"), "an encoded separator is refused")
+    assert(!g.covers("file:///proj/tests/page.html/..%5C..%5Cwj.toml"), "an encoded backslash is refused")
+    assert(!g.covers("file:///proj/tests/page.html%00.txt"), "an encoded NUL is refused")
+    assert(!g.covers("file:///proj/tests/other.html"), "another file")
+}
+
+@test
+fn test_a_directory_grant_covers_only_what_stays_inside_after_normalization() {
+    let g = grants(["file:///proj/docs/"])
+    assert(g.covers("file:///proj/docs/a.html"), "a file inside")
+    assert(g.covers("file:///proj/docs/sub/b.html"), "a nested file")
+    assert(!g.covers("file:///proj/docs/../secret.txt"), "a path that escapes after normalization")
+    assert(!g.covers("file:///proj/docs/%2e%2e/secret.txt"), "an encoded escape")
+    assert(!g.covers("file:///proj/docs"), "the directory itself is not a file")
+    assert(!g.covers("file:///proj/docs2/a.html"), "a sibling with the same prefix")
+}
+
+@test
+fn test_http_grants_compare_origin_tuples() {
+    let g = grants(["https://a.example"])
+    assert(g.covers("https://u:p@a.example/x"), "userinfo does not change the origin")
+    assert(g.covers("https://a.example:443/x"), "the default port is the same origin")
+    assert(!g.covers("https://a.example:8443/x"), "another port")
+    assert(!g.covers("https://a.example.evil.test/"), "a longer host")
+    assert(!g.covers("https://a.example@evil.test/"), "userinfo that looks like the host")
+}
+
+@test
+fn test_grant_values_must_be_real_origins_or_files() {
+    assert_eq(normalize_grant("https://b.example/") ?? "none", "https://b.example")
+    assert_eq(normalize_grant("https://b.example") ?? "none", "https://b.example")
+    assert_eq(normalize_grant("https://b.example:8443/") ?? "none", "https://b.example:8443")
+    assert_eq(normalize_grant("https:") ?? "none", "none")
+    assert_eq(normalize_grant("http:/") ?? "none", "none")
+    assert_eq(normalize_grant("https://b.example/path") ?? "none", "none")
+    assert_eq(normalize_grant("https://b.example/?q") ?? "none", "none")
+    assert_eq(normalize_grant("https://u:p@b.example/") ?? "none", "none")
+    assert_eq(normalize_grant("file:///a/b.html") ?? "none", "file:///a/b.html")
+    assert_eq(normalize_grant("data:,x") ?? "none", "none")
+    assert_eq(normalize_grant("nonsense") ?? "none", "none")
+    // A value that does not normalize grants nothing, whatever it looks like.
+    let g = grants(["https:", "http:/"])
+    assert(!g.covers("https://site.example/"), "a bare scheme grants nothing")
+    assert(!g.covers("http://site.example/"), "a malformed value grants nothing")
 }
