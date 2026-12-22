@@ -1,0 +1,101 @@
+// Serialization gate over the separator table: every token kind is serialized next to every
+// other kind (and itself), re-tokenized, and must come back as exactly the same two tokens.
+// This forms pairs the conformance inputs never do, so each row and column of the table
+// in CSS Syntax Level 3 section 9 is exercised.
+use crate::css::conformance as runner
+use crate::css::lexer
+use crate::css::serialize
+use crate::css::token::Token
+
+fn num(repr: string, v: float, is_int: bool) -> Token { Token::Number { repr: repr, value: v, is_int: is_int } }
+
+fn samples() -> Vec<Token> {
+    let mut out: Vec<Token> = []
+    out.push(Token::Ident("a"))
+    out.push(Token::Ident("a-"))
+    out.push(Token::Ident("-a"))
+    out.push(Token::Ident("--"))
+    out.push(Token::Function("f"))
+    out.push(Token::AtKeyword("k"))
+    out.push(Token::Hash { value: "h", is_id: true })
+    out.push(Token::Hash { value: "1", is_id: false })
+    out.push(Token::Str("s"))
+    out.push(Token::Url("u"))
+    out.push(Token::BadUrl)
+    for cp in [35, 45, 43, 46, 64, 47, 42, 124, 126, 94, 36, 60, 33, 37, 63, 61, 62, 38, 58] {
+        out.push(Token::Delim(cp))
+    }
+    out.push(num("5", 5.0, true))
+    out.push(num("5.5", 5.5, false))
+    out.push(num("+5", 5.0, true))
+    out.push(num("-5", -5.0, true))
+    out.push(Token::Percentage { repr: "5", value: 5.0, is_int: true })
+    out.push(Token::Dimension { repr: "5", value: 5.0, is_int: true, unit: "px" })
+    out.push(Token::Dimension { repr: "5", value: 5.0, is_int: true, unit: "-x" })
+    out.push(Token::UnicodeRange { start: 65, end: 65 })
+    out.push(Token::UnicodeRange { start: 0, end: 255 })
+    out.push(Token::IncludeMatch)
+    out.push(Token::DashMatch)
+    out.push(Token::PrefixMatch)
+    out.push(Token::SuffixMatch)
+    out.push(Token::SubstringMatch)
+    out.push(Token::Column)
+    out.push(Token::Whitespace)
+    out.push(Token::Cdo)
+    out.push(Token::Cdc)
+    out.push(Token::Colon)
+    out.push(Token::Semicolon)
+    out.push(Token::Comma)
+    out.push(Token::LBracket)
+    out.push(Token::RBracket)
+    out.push(Token::LParen)
+    out.push(Token::RParen)
+    out.push(Token::LBrace)
+    out.push(Token::RBrace)
+    out
+}
+
+fn reprs(toks: Vec<Token>) -> string {
+    let mut parts: Vec<string> = []
+    for t in toks { parts.push(runner::token_repr(t)) }
+    parts.join(" ")
+}
+
+@test
+fn every_token_pair_survives_serialize_then_tokenize() {
+    let all = samples()
+    let mut bad: Vec<string> = []
+    let mut checked = 0
+    for a in all {
+        for b in all {
+            if a.is_whitespace() && b.is_whitespace() { continue }
+            let pair = [a, b]
+            let text = serialize::serialize_tokens(pair)
+            let again = lexer::tokenize(text)
+            if reprs(again) != reprs([a, b]) {
+                bad.push("${text:?}: ${reprs([a, b])} became ${reprs(again)}")
+            }
+            checked += 1
+        }
+    }
+    assert(checked > 1500)
+    assert(bad.len() == 0, "${bad.len()} pairs changed, first: ${bad[0]}")
+}
+
+// The pairs css-syntax-3 section 9 names, spelled as text so a failure reads plainly.
+@test
+fn cdc_after_hash_dash_number_and_at_keeps_two_tokens() {
+    assert_eq(serialize::serialize_tokens([Token::Delim(35), Token::Cdc]), "#/**/-->")
+    assert_eq(serialize::serialize_tokens([Token::Delim(45), Token::Cdc]), "-/**/-->")
+    assert_eq(serialize::serialize_tokens([num("1", 1.0, true), Token::Cdc]), "1/**/-->")
+    assert_eq(serialize::serialize_tokens([Token::Delim(64), Token::Cdc]), "@/**/-->")
+}
+
+@test
+fn named_separator_rows() {
+    let pct = Token::Delim(37)
+    assert_eq(serialize::serialize_tokens([num("1", 1.0, true), pct]), "1/**/%")
+    assert_eq(serialize::serialize_tokens([Token::Delim(45), Token::Ident("a")]), "-/**/a")
+    assert_eq(serialize::serialize_tokens([Token::Delim(60), Token::Delim(33)]), "</**/!")
+    assert_eq(serialize::serialize_tokens([num("1", 1.0, true), Token::Ident("a")]), "1/**/a")
+}

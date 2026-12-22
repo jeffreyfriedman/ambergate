@@ -81,6 +81,8 @@ jobs:
           name: wj
           path: wj-bin
       - run: chmod +x wj-bin/wj && echo "$PWD/wj-bin" >> "$GITHUB_PATH"
+      - name: Fetch conformance data
+        run: tools/fetch-conformance.sh css
       - name: wj check
         run: wj check .
       - name: Conformance data at the pins
@@ -133,4 +135,5 @@ jobs:
           test "$(ls .cache/conformance/wpt/*/html/syntax/parsing/resources/*.dat | wc -l)" -gt 20
           test -f .cache/conformance/wpt/*/url/resources/urltestdata.json
           test -d .cache/conformance/html5lib-tests/*/tokenizer
+          test "$(ls .cache/conformance/css/*/*.json | wc -l)" -eq 10
           git status --porcelain | grep -q . && { git status --porcelain; echo "::error::fetched data is not ignored"; exit 1; } || true

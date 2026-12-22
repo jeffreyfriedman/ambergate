@@ -1,0 +1,39 @@
+// Nesting depth: component value consumption, flattening and serialization are iterative, so a million
+// unclosed "(" neither overflow the stack nor fail. Scaling: a long run of declaration attempts that each
+// hold a {} block next to other values stays linear (the draft's early exit).
+use std::time
+use crate::css::cv::CV
+use crate::css::parse
+use crate::css::serialize
+
+fn repeat(piece: string, n: int) -> string { piece.repeat(n) }
+
+@test
+fn a_million_open_parens_parse_flatten_and_serialize() {
+    let n = 1000000
+    let values = parse::parse_component_value_list(repeat("(", n))
+    assert_eq(values.len() as int, 1)
+    // Serialization closes every unterminated block.
+    let text = serialize::serialize_values(values)
+    assert_eq(text.len() as int, 2 * n)
+}
+
+@test
+fn many_unclosed_functions_parse() {
+    let n = 100000
+    let values = parse::parse_component_value_list(repeat("f(", n))
+    assert_eq(values.len() as int, 1)
+    let text = serialize::serialize_values(values)
+    assert_eq(text.len() as int, 3 * n)
+}
+
+@test
+fn block_contents_with_many_block_attempts_is_linear() {
+    let n = 3000
+    let started = time::now().timestamp()
+    let items = parse::parse_block_contents(repeat("a:b{} ", n))
+    let seconds = time::now().timestamp() - started
+    assert_eq(items.len() as int, n)
+    // About a second interpreted; the quadratic version needs minutes at this size.
+    assert(seconds < 20, "parse_block_contents took ${seconds}s for ${n} attempts")
+}

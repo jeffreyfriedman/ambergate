@@ -1,0 +1,220 @@
+// Stylesheet byte decoding (Syntax Level 3, 3.2 "The input byte stream").
+// Supported encodings: utf-8, utf-16le, utf-16be, windows-1252 (and its
+// iso-8859-1 labels), iso-8859-2 and iso-8859-5. Any other label is treated
+// as unknown, so the next source in the precedence order applies.
+
+pub struct Decoded {
+    pub cps: Vec<int>,
+    pub name: string,
+}
+
+fn win1252_high() -> Vec<int> {
+    [8364, 129, 8218, 402, 8222, 8230, 8224, 8225, 710, 8240, 352, 8249, 338, 141, 381, 143,
+     144, 8216, 8217, 8220, 8221, 8226, 8211, 8212, 732, 8482, 353, 8250, 339, 157, 382, 376]
+}
+
+// 0xA0..0xFF of ISO-8859-2.
+fn latin2_high() -> Vec<int> {
+    [160, 260, 728, 321, 164, 317, 346, 167, 168, 352, 350, 356, 377, 173, 381, 379,
+     176, 261, 731, 322, 180, 318, 347, 711, 184, 353, 351, 357, 378, 733, 382, 380,
+     340, 193, 194, 258, 196, 313, 262, 199, 268, 201, 280, 203, 282, 205, 206, 270,
+     272, 323, 327, 211, 212, 336, 214, 215, 344, 366, 218, 368, 220, 221, 354, 223,
+     341, 225, 226, 259, 228, 314, 263, 231, 269, 233, 281, 235, 283, 237, 238, 271,
+     273, 324, 328, 243, 244, 337, 246, 247, 345, 367, 250, 369, 252, 253, 355, 729]
+}
+
+// 0xA0..0xFF of ISO-8859-5.
+fn cyrillic_high() -> Vec<int> {
+    let mut t: Vec<int> = [160]
+    let mut c = 1025
+    while c <= 1036 {
+        t.push(c)
+        c += 1
+    }
+    t.push(173)
+    t.push(1038)
+    t.push(1039)
+    c = 1040
+    while c <= 1103 {
+        t.push(c)
+        c += 1
+    }
+    t.push(8470)
+    c = 1105
+    while c <= 1116 {
+        t.push(c)
+        c += 1
+    }
+    t.push(167)
+    t.push(1118)
+    t.push(1119)
+    t
+}
+
+// Canonical encoding name for a label, or "" when unknown or unsupported.
+pub fn lookup_label(label: string) -> string {
+    let l = label.trim().to_lowercase()
+    if l == "utf-8" || l == "utf8" || l == "unicode-1-1-utf-8" { return "utf-8" }
+    if l == "utf-16le" || l == "utf-16" || l == "ucs-2" || l == "unicode" { return "utf-16le" }
+    if l == "utf-16be" { return "utf-16be" }
+    if l == "iso-8859-2" || l == "iso8859-2" || l == "iso_8859-2" || l == "latin2" || l == "l2" {
+        return "iso-8859-2"
+    }
+    if l == "iso-8859-5" || l == "iso8859-5" || l == "iso_8859-5" || l == "cyrillic" {
+        return "iso-8859-5"
+    }
+    if l == "windows-1252" || l == "cp1252" || l == "latin1" || l == "iso-8859-1" || l == "iso8859-1"
+        || l == "l1" || l == "ascii" || l == "us-ascii" || l == "x-cp1252" {
+        return "windows-1252"
+    }
+    ""
+}
+
+pub fn decode_utf8(bytes: Vec<int>) -> Vec<int> {
+    let mut out: Vec<int> = []
+    let n = bytes.len() as int
+    let mut i = 0
+    while i < n {
+        let b = bytes[i]
+        i += 1
+        if b < 128 {
+            out.push(b)
+            continue
+        }
+        let mut need = 0
+        let mut cp = 0
+        let mut lo = 128
+        let mut hi = 191
+        if b >= 194 && b <= 223 {
+            need = 1
+            cp = b - 192
+        } else if b >= 224 && b <= 239 {
+            need = 2
+            cp = b - 224
+            if b == 224 { lo = 160 }
+            if b == 237 { hi = 159 }
+        } else if b >= 240 && b <= 244 {
+            need = 3
+            cp = b - 240
+            if b == 240 { lo = 144 }
+            if b == 244 { hi = 143 }
+        } else {
+            out.push(65533)
+            continue
+        }
+        let mut ok = true
+        while need > 0 {
+            if i < n && bytes[i] >= lo && bytes[i] <= hi {
+                cp = cp * 64 + (bytes[i] - 128)
+                i += 1
+                need -= 1
+                lo = 128
+                hi = 191
+            } else {
+                ok = false
+                break
+            }
+        }
+        if ok { out.push(cp) } else { out.push(65533) }
+    }
+    out
+}
+
+pub fn decode_utf16(bytes: Vec<int>, big_endian: bool) -> Vec<int> {
+    let mut out: Vec<int> = []
+    let n = bytes.len() as int
+    let mut i = 0
+    let mut pending = -1
+    while i + 1 < n {
+        let u = if big_endian { bytes[i] * 256 + bytes[i + 1] } else { bytes[i + 1] * 256 + bytes[i] }
+        i += 2
+        if pending >= 0 {
+            if u >= 56320 && u <= 57343 {
+                out.push(65536 + (pending - 55296) * 1024 + (u - 56320))
+                pending = -1
+                continue
+            }
+            out.push(65533)
+            pending = -1
+        }
+        if u >= 55296 && u <= 56319 {
+            pending = u
+        } else if u >= 56320 && u <= 57343 {
+            out.push(65533)
+        } else {
+            out.push(u)
+        }
+    }
+    if pending >= 0 { out.push(65533) }
+    if i < n { out.push(65533) }
+    out
+}
+
+fn decode_single_byte(bytes: Vec<int>, name: string) -> Vec<int> {
+    let mut out: Vec<int> = []
+    let table = if name == "iso-8859-2" { latin2_high() } else if name == "iso-8859-5" { cyrillic_high() } else { [] }
+    let w = win1252_high()
+    for b in bytes {
+        if b < 128 {
+            out.push(b)
+        } else if name == "windows-1252" {
+            if b < 160 { out.push(w[b - 128]) } else { out.push(b) }
+        } else if b < 160 {
+            out.push(b)
+        } else {
+            out.push(table[b - 160])
+        }
+    }
+    out
+}
+
+pub fn decode_with(bytes: Vec<int>, name: string) -> Vec<int> {
+    if name == "utf-8" { decode_utf8(bytes) }
+    else if name == "utf-16le" { decode_utf16(bytes, false) }
+    else if name == "utf-16be" { decode_utf16(bytes, true) }
+    else { decode_single_byte(bytes, name) }
+}
+
+// The label of a leading @charset "..."; rule, or "" (exact byte pattern).
+fn charset_label(bytes: Vec<int>) -> string {
+    let head = "@charset \""
+    let mut i = 0
+    for ch in head.chars() {
+        if i >= bytes.len() as int || bytes[i] != ch as int { return "" }
+        i += 1
+    }
+    let mut label = ""
+    while i < bytes.len() as int {
+        let b = bytes[i]
+        if b == 34 {
+            if i + 1 < bytes.len() as int && bytes[i + 1] == 59 { return label }
+            return ""
+        }
+        if b >= 128 { return "" }
+        label.push(crate::css::chars::cp_char(b))
+        i += 1
+    }
+    ""
+}
+
+// Picks the encoding (BOM, protocol, @charset, environment, utf-8) and decodes.
+pub fn decode_stylesheet(bytes: Vec<int>, protocol: string, environment: string) -> Decoded {
+    let n = bytes.len() as int
+    if n >= 3 && bytes[0] == 239 && bytes[1] == 187 && bytes[2] == 191 {
+        return Decoded { cps: decode_utf8(bytes[3..n].to_vec()), name: "utf-8" }
+    }
+    if n >= 2 && bytes[0] == 255 && bytes[1] == 254 {
+        return Decoded { cps: decode_utf16(bytes[2..n].to_vec(), false), name: "utf-16le" }
+    }
+    if n >= 2 && bytes[0] == 254 && bytes[1] == 255 {
+        return Decoded { cps: decode_utf16(bytes[2..n].to_vec(), true), name: "utf-16be" }
+    }
+    let mut name = lookup_label(protocol)
+    if name == "" {
+        let cs = lookup_label(charset_label(bytes))
+        if cs == "utf-16le" || cs == "utf-16be" { name = "utf-8" } else { name = cs }
+    }
+    if name == "" { name = lookup_label(environment) }
+    if name == "" { name = "utf-8" }
+    Decoded { cps: decode_with(bytes, name), name: name }
+}

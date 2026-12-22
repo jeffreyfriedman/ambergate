@@ -1,0 +1,54 @@
+// Escapes, identifier checks and identifier sequences (Syntax Level 3, 4.3.7-4.3.12).
+use crate::css::chars::{cp_char, hex_value, is_hex, is_ident_char, is_ident_start, is_surrogate, is_whitespace, push_cp}
+use crate::css::lexer::Lexer
+
+// Two code points start a valid escape: a backslash not followed by a newline.
+pub fn valid_escape(a: int, b: int) -> bool { a == 92 && b != 10 }
+
+// Three code points would start an identifier sequence.
+pub fn would_start_ident(a: int, b: int, c: int) -> bool {
+    if a == 45 {
+        is_ident_start(b) || b == 45 || valid_escape(b, c)
+    } else if is_ident_start(a) {
+        true
+    } else if a == 92 {
+        valid_escape(a, b)
+    } else {
+        false
+    }
+}
+
+// Consumes an escape; the backslash is already consumed. Returns the code point.
+pub fn consume_escape(l: Lexer) -> int {
+    let c = l.next()
+    if c < 0 { return 65533 }
+    if is_hex(c) {
+        let mut v = hex_value(c)
+        let mut n = 1
+        while n < 6 && is_hex(l.peek(0)) {
+            v = v * 16 + hex_value(l.next())
+            n += 1
+        }
+        if is_whitespace(l.peek(0)) { l.skip(1) }
+        if v == 0 || is_surrogate(v) || v > 1114111 { return 65533 }
+        return v
+    }
+    c
+}
+
+pub fn consume_ident_sequence(l: Lexer) -> string {
+    let mut s = ""
+    loop {
+        let c = l.peek(0)
+        if is_ident_char(c) {
+            l.skip(1)
+            s = push_cp(s, c)
+        } else if valid_escape(c, l.peek(1)) {
+            l.skip(1)
+            s = push_cp(s, consume_escape(l))
+        } else {
+            break
+        }
+    }
+    s
+}
