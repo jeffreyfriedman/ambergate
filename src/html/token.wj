@@ -1,0 +1,53 @@
+// HTML tokens (WHATWG HTML section 13.2.5) and parse errors.
+//
+// Character tokens are coalesced: one Character token carries a run of
+// consecutive code points. A tree builder may treat a run as the equivalent
+// sequence of single-code-point tokens. Code points that cannot live in a
+// string (lone surrogates, only possible from a hand-built input) are
+// replaced by U+FFFD in token text.
+
+pub struct Attribute {
+    pub name: string,
+    pub value: string,
+}
+
+pub struct ParseError {
+    pub code: string,
+    pub line: int,
+    pub col: int,
+}
+
+pub enum Token {
+    Doctype {
+        name: Option<string>,
+        public_id: Option<string>,
+        system_id: Option<string>,
+        force_quirks: bool,
+    },
+    StartTag {
+        name: string,
+        attributes: Vec<Attribute>,
+        self_closing: bool,
+    },
+    EndTag {
+        name: string,
+        attributes: Vec<Attribute>,
+        self_closing: bool,
+    },
+    Comment(string),
+    ProcessingInstruction {
+        target: string,
+        data: string,
+    },
+    Character(string),
+    EndOfFile,
+}
+
+impl Token {
+    pub fn is_eof(self) -> bool {
+        match self {
+            Token::EndOfFile => true,
+            _ => false,
+        }
+    }
+}

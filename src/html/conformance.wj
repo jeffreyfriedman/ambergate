@@ -1,0 +1,324 @@
+// html5lib-tests tokenizer conformance runner, shared by tests/html/ and scripts/html_report.wj. Data comes from
+// the gitignored cache filled by tools/fetch-conformance.sh, never from the repository.
+// t-39dcaa: this runner lives under src/ because bare sibling test modules do not resolve with [lib]; it moves back
+// to tests/html/ when that gap is fixed.
+use std::fs
+use std::json
+use crate::html::core::Tokenizer
+use crate::conformance::cache::suite_dir
+use crate::html::errors
+use crate::html::input
+use crate::html::state::State
+use crate::html::token::Token
+
+pub struct FileResult {
+    pub file: string,
+    pub cases: int,
+    pub tokens_ok: int,
+    pub codes_ok: int,
+    pub positions_ok: int,
+    pub unknown_codes: int,
+    pub failures: Vec<string>,
+}
+
+/// The tokenizer data at the pin in tools/fetch-conformance.sh (see conformance::cache), or an error naming the
+/// fetch command.
+pub fn cache_dir() -> Result<string, string> {
+    let dir = suite_dir("html5lib")?
+    Ok("${dir}/tokenizer")
+}
+
+// Decodes \uXXXX escapes (the doubleEscaped test option) into code points.
+// A high/low surrogate pair becomes one scalar value.
+pub fn unescape_double(cps: Vec<int>) -> Vec<int> {
+    let mut out: Vec<int> = []
+    let n: int = cps.len() as int
+    let mut i: int = 0
+    while i < n {
+        if cps[i] == 92 && i + 5 < n && cps[i + 1] == 117 {
+            let mut v: int = 0
+            let mut k: int = 0
+            while k < 4 {
+                let at: int = i + 2 + k
+                v = v * 16 + input::hex_value(cps[at])
+                k += 1
+            }
+            i += 6
+            if v >= 55296 && v <= 56319 && i + 5 < n && cps[i] == 92 && cps[i + 1] == 117 {
+                let mut lo: int = 0
+                let mut j: int = 0
+                while j < 4 {
+                    let at2: int = i + 2 + j
+                    lo = lo * 16 + input::hex_value(cps[at2])
+                    j += 1
+                }
+                if lo >= 56320 && lo <= 57343 {
+                    v = 65536 + (v - 55296) * 1024 + (lo - 56320)
+                    i += 6
+                }
+            }
+            out.push(v)
+        } else {
+            out.push(cps[i])
+            i += 1
+        }
+    }
+    out
+}
+
+fn to_cps(s: string) -> Vec<int> {
+    let mut v: Vec<int> = []
+    for ch in s.chars() { v.push(ch as int) }
+    v
+}
+
+fn text_of(s: string, double_escaped: bool) -> string {
+    if double_escaped {
+        input::cps_to_string(unescape_double(to_cps(s)))
+    } else {
+        s
+    }
+}
+
+fn str_of(v: json::Value, double_escaped: bool) -> string {
+    text_of(json.as_str(v).unwrap_or(""), double_escaped)
+}
+
+// Canonical one-line form of a token, used to compare actual and expected.
+fn canon_attrs(pairs: Vec<string>) -> string {
+    let mut sorted = pairs
+    sorted.sort()
+    sorted.join(",")
+}
+
+fn opt_text(v: json::Value, double_escaped: bool) -> string {
+    if json.is_null(v) { "~" } else { "'${str_of(v, double_escaped)}'" }
+}
+
+fn expected_tokens(output: json::Value, de: bool) -> Vec<string> {
+    let mut out: Vec<string> = []
+    let n = json.len(output) as int
+    let mut i = 0
+    while i < n {
+        let tok = json.get_index(output, i).unwrap_or(json.null())
+        let kind = json.as_str(json.get_index(tok, 0).unwrap_or(json.null())).unwrap_or("")
+        let a1 = json.get_index(tok, 1).unwrap_or(json.null())
+        if kind == "Character" {
+            let text = str_of(a1, de)
+            let k = out.len() as int
+            if k > 0 && out[k - 1].starts_with("T|") {
+                let prev = out[k - 1]
+                out[k - 1] = "${prev}${text}"
+            } else {
+                out.push("T|${text}")
+            }
+        } else if kind == "Comment" {
+            out.push("C|${str_of(a1, de)}")
+        } else if kind == "ProcessingInstruction" {
+            let a2 = json.get_index(tok, 2).unwrap_or(json.null())
+            out.push("P|${str_of(a1, de)}|${str_of(a2, de)}")
+        } else if kind == "EndTag" {
+            out.push("E|${str_of(a1, de)}")
+        } else if kind == "StartTag" {
+            let attrs = json.get_index(tok, 2).unwrap_or(json.null())
+            let mut pairs: Vec<string> = []
+            for key in json.keys(attrs) {
+                let val = json.get(attrs, key).unwrap_or(json.null())
+                pairs.push("${text_of(key, de)}=${str_of(val, de)}")
+            }
+            let sc = json.get_index(tok, 3)
+            let closing = match sc {
+                Some(b) => json.as_bool(b).unwrap_or(false),
+                None => false,
+            }
+            out.push("S|${str_of(a1, de)}|${canon_attrs(pairs)}|${closing}")
+        } else if kind == "DOCTYPE" {
+            let p = json.get_index(tok, 2).unwrap_or(json.null())
+            let s = json.get_index(tok, 3).unwrap_or(json.null())
+            let ok = json.get_index(tok, 4).unwrap_or(json.null())
+            let correct = json.as_bool(ok).unwrap_or(false)
+            let name = opt_text(a1, de)
+            out.push("D|${name}|${opt_text(p, de)}|${opt_text(s, de)}|${!correct}")
+        } else {
+            out.push("?|${kind}")
+        }
+        i += 1
+    }
+    out
+}
+
+fn opt_str(o: Option<string>) -> string {
+    match o {
+        Some(s) => "'${s}'",
+        None => "~",
+    }
+}
+
+pub fn actual_tokens(t: Tokenizer) -> Vec<string> {
+    let mut out: Vec<string> = []
+    loop {
+        let tok = t.next_token()
+        match tok {
+            Token::EndOfFile => { break },
+            Token::Character(s) => {
+                let k = out.len() as int
+                if k > 0 && out[k - 1].starts_with("T|") {
+                    let prev = out[k - 1]
+                    out[k - 1] = "${prev}${s}"
+                } else {
+                    out.push("T|${s}")
+                }
+            },
+            Token::Comment(s) => out.push("C|${s}"),
+            Token::ProcessingInstruction { target, data } => out.push("P|${target}|${data}"),
+            Token::EndTag { name, attributes, self_closing } => out.push("E|${name}"),
+            Token::StartTag { name, attributes, self_closing } => {
+                let mut pairs: Vec<string> = []
+                for a in attributes { pairs.push("${a.name}=${a.value}") }
+                out.push("S|${name}|${canon_attrs(pairs)}|${self_closing}")
+            },
+            Token::Doctype { name, public_id, system_id, force_quirks } => {
+                out.push("D|${opt_str(name)}|${opt_str(public_id)}|${opt_str(system_id)}|${force_quirks}")
+            },
+        }
+    }
+    out
+}
+
+pub struct CaseOutcome {
+    pub tokens_ok: bool,
+    pub codes_ok: bool,
+    pub positions_ok: bool,
+    pub unknown_codes: int,
+    pub detail: string,
+}
+
+fn run_case(test: json::Value, state_name: string) -> CaseOutcome {
+    let de = json.as_bool(json.get(test, "doubleEscaped").unwrap_or(json.null())).unwrap_or(false)
+    let raw = json.as_str(json.get(test, "input").unwrap_or(json.null())).unwrap_or("")
+    let mut cps = to_cps(raw)
+    if de { cps = unescape_double(cps) }
+    let mut t = Tokenizer::from_code_points(cps)
+    match State::from_name(state_name) {
+        Some(s) => t.set_state(s),
+        None => {},
+    }
+    match json.get(test, "lastStartTag") {
+        Some(v) => t.set_last_start_tag(json.as_str(v).unwrap_or("")),
+        None => {},
+    }
+    let actual = actual_tokens(t)
+    let expected = expected_tokens(json.get(test, "output").unwrap_or(json.null()), de)
+    let tokens_ok = actual.join("\n") == expected.join("\n")
+
+    let mut exp_codes: Vec<string> = []
+    let mut exp_pos: Vec<string> = []
+    match json.get(test, "errors") {
+        Some(errs) => {
+            let n = json.len(errs) as int
+            let mut i = 0
+            while i < n {
+                let e = json.get_index(errs, i).unwrap_or(json.null())
+                let code = json.as_str(json.get(e, "code").unwrap_or(json.null())).unwrap_or("")
+                let line = json.as_i64(json.get(e, "line").unwrap_or(json.null())).unwrap_or(0)
+                let col = json.as_i64(json.get(e, "col").unwrap_or(json.null())).unwrap_or(0)
+                exp_codes.push(code)
+                exp_pos.push("${code}@${line}:${col}")
+                i += 1
+            }
+        },
+        None => {},
+    }
+    let mut got_codes: Vec<string> = []
+    let mut got_pos: Vec<string> = []
+    let mut unknown = 0
+    for e in t.parse_errors() {
+        got_codes.push(e.code)
+        got_pos.push("${e.code}@${e.line}:${e.col}")
+        if !errors::is_known_error_code(e.code) { unknown += 1 }
+    }
+    let codes_ok = got_codes.join(",") == exp_codes.join(",")
+    let positions_ok = got_pos.join(",") == exp_pos.join(",")
+    let mut detail = ""
+    if !tokens_ok {
+        detail = "tokens: want ${expected:?} got ${actual:?}"
+    } else if !codes_ok {
+        detail = "codes: want ${exp_codes:?} got ${got_codes:?}"
+    } else if !positions_ok {
+        detail = "positions: want ${exp_pos:?} got ${got_pos:?}"
+    }
+    CaseOutcome {
+        tokens_ok: tokens_ok,
+        codes_ok: codes_ok,
+        positions_ok: positions_ok,
+        unknown_codes: unknown,
+        detail: detail,
+    }
+}
+
+// Runs every case (and every initial state) of one .test file.
+pub fn run_file(file: string, limit: int) -> FileResult {
+    let mut res = FileResult {
+        file: file, cases: 0, tokens_ok: 0, codes_ok: 0, positions_ok: 0,
+        unknown_codes: 0, failures: [],
+    }
+    let dir = match cache_dir() {
+        Ok(d) => d,
+        Err(e) => {
+            res.failures.push(e)
+            return res
+        },
+    }
+    let text = match fs::read_to_string("${dir}/${file}") {
+        Ok(t) => t,
+        Err(e) => {
+            res.failures.push("cannot read ${dir}/${file}: ${e}")
+            return res
+        },
+    }
+    let root = match json.parse(text) {
+        Ok(v) => v,
+        Err(e) => {
+            res.failures.push("unparsable ${file}: ${e}")
+            return res
+        },
+    }
+    let mut tests = json.get(root, "tests").unwrap_or(json.null())
+    if json.is_null(tests) { tests = json.get(root, "xmlViolationTests").unwrap_or(json.null()) }
+    let n = json.len(tests) as int
+    let mut i = 0
+    while i < n && (limit <= 0 || res.cases < limit) {
+        let test = json.get_index(tests, i).unwrap_or(json.null())
+        let desc = json.as_str(json.get(test, "description").unwrap_or(json.null())).unwrap_or("")
+        let mut states: Vec<string> = ["Data state"]
+        match json.get(test, "initialStates") {
+            Some(list) => {
+                states = []
+                let m = json.len(list) as int
+                let mut k = 0
+                while k < m {
+                    states.push(json.as_str(json.get_index(list, k).unwrap_or(json.null())).unwrap_or(""))
+                    k += 1
+                }
+            },
+            None => {},
+        }
+        for st in states {
+            let o = run_case(test, st)
+            res.cases += 1
+            res.unknown_codes += o.unknown_codes
+            if o.tokens_ok { res.tokens_ok += 1 }
+            if o.tokens_ok && o.codes_ok { res.codes_ok += 1 }
+            if o.tokens_ok && o.codes_ok && o.positions_ok { res.positions_ok += 1 }
+            if o.detail != "" {
+                res.failures.push("[${st}] ${desc}: ${o.detail}")
+            }
+        }
+        i += 1
+    }
+    res
+}
+
+pub fn report_line(r: FileResult) -> string {
+    "${r.file}: cases ${r.cases}, tokens ${r.tokens_ok}, +codes ${r.codes_ok}, +positions ${r.positions_ok}"
+}

@@ -15,6 +15,22 @@ fn pin_is_read_from_the_script() {
 }
 
 @test
+fn only_the_exact_variable_matches() {
+    // a longer variable name that merely starts with the suite's name must not be taken for it
+    let text = "WPT_COMMIT_OLD=\"dead\"\nWPTX_COMMIT=\"beef\"\nWPT_COMMIT=\"abc123\"\n"
+    assert_eq(pin_in(text, "wpt"), Some("abc123"))
+    assert_eq(pin_in("WPT_COMMIT_OLD=\"dead\"\n", "wpt"), None)
+}
+
+@test
+fn a_non_hex_pin_is_rejected() {
+    assert_eq(pin_in("WPT_COMMIT=\"../../etc\"\n", "wpt"), None)
+    assert_eq(pin_in("WPT_COMMIT=\"\"\n", "wpt"), None)
+    assert_eq(pin_in("WPT_COMMIT=\"main\"\n", "wpt"), None)
+    assert_eq(pin_in("WPT_COMMIT=\"ABC123\"\n", "wpt"), Some("ABC123"))
+}
+
+@test
 fn a_finished_directory_sorting_after_the_pin_is_ignored() {
     match suite_dir_in("${DECOY}/tools/fetch-conformance.sh", "${DECOY}/cache", "wpt") {
         Ok(dir) => assert_eq(dir, "${DECOY}/cache/wpt/aaaa1111"),
@@ -23,9 +39,16 @@ fn a_finished_directory_sorting_after_the_pin_is_ignored() {
 }
 
 @test
-fn a_pin_with_no_directory_is_an_error_naming_the_fetch_command() {
-    // html5lib is pinned (bbbb2222) but only wpt directories exist: the other finished directories do not count.
+fn html5lib_resolves_to_its_pin_not_a_later_sorting_directory() {
     match suite_dir_in("${DECOY}/tools/fetch-conformance.sh", "${DECOY}/cache", "html5lib") {
+        Ok(dir) => assert_eq(dir, "${DECOY}/cache/html5lib-tests/bbbb2222"),
+        Err(e) => assert(false, "expected the pinned directory: ${e}"),
+    }
+}
+
+@test
+fn html5lib_with_no_cache_names_the_fetch_script() {
+    match suite_dir_in("${DECOY}/tools/fetch-conformance.sh", "${DECOY}/no-such-cache", "html5lib") {
         Ok(dir) => assert(false, "must not resolve, got ${dir}"),
         Err(e) => assert(e.contains("tools/fetch-conformance.sh html5lib"), e),
     }
@@ -43,7 +66,7 @@ fn no_cache_at_all_names_the_fetch_script() {
 fn an_unpinned_suite_is_an_error() {
     match suite_dir_in("${DECOY}/tools/fetch-conformance.sh", "${DECOY}/cache", "css") {
         Ok(dir) => assert(false, "must not resolve, got ${dir}"),
-        Err(e) => assert(e.contains("no pin"), e),
+        Err(e) => assert(e.contains("no valid"), e),
     }
 }
 

@@ -84,7 +84,7 @@ jobs:
       - name: wj check
         run: wj check .
       - name: Conformance data at the pins
-        run: tools/fetch-conformance.sh wpt
+        run: tools/fetch-conformance.sh html5lib wpt
       - name: wj test --interpret
         run: wj test --interpret -j 2
       - name: CLI smoke
