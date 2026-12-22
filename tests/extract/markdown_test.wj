@@ -343,3 +343,19 @@ fn heading_trailing_hash_run_is_escaped() {
     et(d, b, "h4", "D ##")
     assert_eq(md(d, b), "## C \\#\n\n### \\#\n\n#### D \\##\n")
 }
+
+@test
+fn pre_with_indented_backtick_run_gets_a_longer_fence() {
+    let mut d = Document::new()
+    let b = page(d)
+    et(d, b, "pre", "a\n   ```\nb")
+    assert_eq(md(d, b), "````\na\n   ```\nb\n````\n")
+}
+
+@test
+fn pre_with_deeply_indented_backticks_keeps_the_short_fence() {
+    let mut d = Document::new()
+    let b = page(d)
+    et(d, b, "pre", "a\n    ```\nb")
+    assert_eq(md(d, b), "```\na\n    ```\nb\n```\n")
+}
