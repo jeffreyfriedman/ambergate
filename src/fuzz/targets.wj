@@ -176,10 +176,10 @@ fn check_css_tokenizer(c: Case) -> Vec<Violation> {
     let n = code_points(c.input)
     let toks = lexer::tokenize(c.input)
     if toks.len() as int > n + 4 { out.push(violation("css-tokens", "${toks.len()} tokens for ${n} code points")) }
-    let text = collapse_spaces(css_serialize::serialize_tokens(toks))
+    let text = css_serialize::serialize_tokens(toks)
     let again = lexer::tokenize(text)
-    let again_text = collapse_spaces(css_serialize::serialize_tokens(again))
-    if text != again_text { out.push(violation("css-token-serialize-stable", "serialize, tokenize, serialize changed: ${brief(text)} then ${brief(again_text)}")) }
+    let again_text = css_serialize::serialize_tokens(again)
+    if collapse_spaces(text) != collapse_spaces(again_text) { out.push(violation("css-token-serialize-stable", "serialize, tokenize, serialize changed: ${brief(text)} then ${brief(again_text)}")) }
     out
 }
 
