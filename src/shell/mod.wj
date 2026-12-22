@@ -2,5 +2,11 @@
 //! A shell only parses its input and calls the engine; it holds no engine state of its own.
 
 pub mod cli
+pub mod file_fetcher
+pub mod extract_cmd
 pub use cli::CliOutcome
 pub use cli::run_cli
+pub use cli::run_cli_with
+pub use cli::run_cli_in
+pub use cli::run_cli_at
+pub use cli::project_dir

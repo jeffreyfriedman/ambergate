@@ -1,0 +1,127 @@
+use crate::net::sniff
+
+fn bytes(s: string) -> Vec<int> {
+    let mut out: Vec<int> = []
+    for c in s.chars() { out.push(c as int) }
+    out
+}
+
+fn sniff_unknown(s: string) -> string {
+    sniff::computed_type("", bytes(s), false)
+}
+
+@test
+fn test_html_signatures_ignore_leading_whitespace_and_case() {
+    assert_eq(sniff_unknown("  \n<!DOCTYPE html><p>"), "text/html")
+    assert_eq(sniff_unknown("<HTML>"), "text/html")
+    assert_eq(sniff_unknown("<script src=x>"), "text/html")
+    assert_eq(sniff_unknown("<!-- c -->"), "text/html")
+    assert_eq(sniff_unknown("<p>hi"), "text/html")
+}
+
+@test
+fn test_html_tag_needs_a_terminating_byte() {
+    assert_eq(sniff_unknown("<pre>x"), "text/plain")
+    assert_eq(sniff_unknown("<body"), "text/plain")
+    assert_eq(sniff_unknown("<br/>"), "text/plain")
+}
+
+@test
+fn test_xml_pdf_postscript_signatures() {
+    assert_eq(sniff_unknown("<?xml version=\"1.0\"?><a/>"), "text/xml")
+    assert_eq(sniff_unknown("%PDF-1.4"), "application/pdf")
+    assert_eq(sniff_unknown("%!PS-Adobe-3.0"), "application/postscript")
+    assert_eq(sniff_unknown(" %PDF-1.4"), "text/plain")
+}
+
+@test
+fn test_byte_order_marks_are_text() {
+    assert_eq(sniff_unknown("\u{FE}\u{FF}\u{0}a"), "text/plain")
+    assert_eq(sniff_unknown("\u{EF}\u{BB}\u{BF}a\u{0}"), "text/plain")
+}
+
+@test
+fn test_binary_bytes_make_octet_stream() {
+    assert_eq(sniff_unknown("abc\u{0}def"), "application/octet-stream")
+    assert_eq(sniff_unknown("plain text\n"), "text/plain")
+    assert_eq(sniff_unknown("tab\there\u{1B}"), "text/plain")
+}
+
+@test
+fn test_image_and_archive_signatures() {
+    assert_eq(sniff_unknown("GIF89a...."), "image/gif")
+    assert_eq(sniff_unknown("\u{89}PNG\r\n\u{1A}\n...."), "image/png")
+    assert_eq(sniff_unknown("\u{FF}\u{D8}\u{FF}\u{E0}"), "image/jpeg")
+    assert_eq(sniff_unknown("PK\u{3}\u{4}zip"), "application/zip")
+}
+
+@test
+fn test_supplied_type_wins_when_known() {
+    assert_eq(sniff::computed_type("text/css; charset=utf-8", bytes("<html>"), false), "text/css;charset=utf-8")
+    assert_eq(sniff::computed_type("text/html", bytes("%PDF-"), false), "text/html")
+}
+
+@test
+fn test_unknown_supplied_types_are_sniffed() {
+    assert_eq(sniff::computed_type("application/unknown", bytes("<html>"), false), "text/html")
+    assert_eq(sniff::computed_type("unknown/unknown", bytes("<html>"), false), "text/html")
+    assert_eq(sniff::computed_type("*/*", bytes("<html>"), false), "text/html")
+}
+
+@test
+fn test_apache_bug_lets_the_body_decide() {
+    assert_eq(sniff::computed_type("text/plain", bytes("a\u{0}b"), false), "application/octet-stream")
+    assert_eq(sniff::computed_type("text/plain; charset=UTF-8", bytes("hello"), false), "text/plain")
+    assert_eq(sniff::computed_type("text/plain;charset=UTF-8", bytes("a\u{0}b"), false), "text/plain;charset=UTF-8")
+}
+
+@test
+fn test_nosniff_keeps_the_supplied_type() {
+    assert_eq(sniff::computed_type("application/unknown", bytes("<html>"), true), "application/unknown")
+    assert_eq(sniff::computed_type("text/plain", bytes("a\u{0}b"), true), "text/plain")
+}
+
+@test
+fn test_supplied_image_type_is_corrected_by_signature() {
+    assert_eq(sniff::computed_type("image/x-foo", bytes("GIF87a"), false), "image/gif")
+    assert_eq(sniff::computed_type("image/png", bytes("nothing"), false), "image/png")
+}
+
+@test
+fn test_binary_byte_boundaries() {
+    assert_eq(sniff_unknown("a\u{8}b"), "application/octet-stream")
+    assert_eq(sniff_unknown("a\u{9}b"), "text/plain")
+    assert_eq(sniff_unknown("a\u{B}b"), "application/octet-stream")
+    assert_eq(sniff_unknown("a\u{E}b"), "application/octet-stream")
+    assert_eq(sniff_unknown("a\u{1A}b"), "application/octet-stream")
+    assert_eq(sniff_unknown("a\u{1B}b"), "text/plain")
+    assert_eq(sniff_unknown("a\u{1C}b"), "application/octet-stream")
+    assert_eq(sniff_unknown("a\u{1F}b"), "application/octet-stream")
+    assert_eq(sniff_unknown("a b"), "text/plain")
+}
+
+@test
+fn test_apache_bug_rule_reads_only_the_resource_header() {
+    // A binary byte after the first 1445 bytes is outside the resource header: the body stays text.
+    let mut late: Vec<int> = []
+    let mut i = 0
+    while i < 2000 { late.push(97); i += 1 }
+    late.push(1)
+    assert_eq(sniff::computed_type("text/plain", late, false), "text/plain")
+    // The same byte inside the first 1445 bytes still makes it binary.
+    let mut early: Vec<int> = [1]
+    i = 0
+    while i < 2000 { early.push(97); i += 1 }
+    assert_eq(sniff::computed_type("text/plain", early, false), "application/octet-stream")
+    // The boundary: byte 1445 (index 1444) counts, index 1445 does not.
+    let mut edge: Vec<int> = []
+    i = 0
+    while i < 1444 { edge.push(97); i += 1 }
+    edge.push(1)
+    assert_eq(sniff::computed_type("text/plain", edge, false), "application/octet-stream")
+    edge = []
+    i = 0
+    while i < 1445 { edge.push(97); i += 1 }
+    edge.push(1)
+    assert_eq(sniff::computed_type("text/plain", edge, false), "text/plain")
+}

@@ -34,8 +34,15 @@ Ambergate is a Windjammer package. With the pinned `wj` (see "Toolchain" below):
 wj test --interpret                                   # run the test suite in the interpreter
 wj run --interpret --bin ambergate . version           # ambergate 0.1.0
 wj run --interpret --bin ambergate . parse-html page.html
+wj run --interpret --bin ambergate . extract page.html --format markdown   # or a URL; text|markdown|outline|json
 tools/fetch-conformance.sh                            # html5lib-tests and WPT subsets into .cache/
 ```
+
+Reads are bounded by the project directory (the nearest `wj.toml` above the working directory), so `extract` works from any
+subdirectory. Symbolic links are resolved first: a link that leaves a granted directory is denied, and a dangling link or a
+link loop is refused. A `file://host/...` URL with a host other than `localhost` is refused, and `--allow file:///` (the whole
+disk) is a usage error. One toolchain limit: a link that leaves the whole project is stopped by the runtime's own `fs.read`
+gate (exit 126) before the program can print a message.
 
 ## Toolchain
 
