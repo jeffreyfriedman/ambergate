@@ -3,6 +3,7 @@
 // both rendered to one canonical compact JSON text and compared as strings.
 use std::fs
 use std::json
+use crate::conformance::cache::suite_dir
 use crate::css::anb
 use crate::css::chars
 use crate::css::cv::{CV, Item}
@@ -16,7 +17,8 @@ pub struct FileResult {
     pub failures: Vec<string>,
 }
 
-pub fn cache_dir() -> string { ".cache/conformance/css-parsing-tests" }
+// The directory holding the pinned css-parsing-tests data, or an error naming the fetch command.
+pub fn cache_dir() -> Result<string, string> { suite_dir("css") }
 
 fn q(s: string) -> string { "\"${s}\"" }
 
@@ -181,7 +183,14 @@ fn actual_for(file: string, input: json::Value) -> string {
 // cases and a failure line, so callers asserting the case count go red.
 pub fn run_file(file: string) -> FileResult {
     let mut res = FileResult { file: file, cases: 0, passed: 0, failures: [] }
-    let text = fs::read_to_string("${cache_dir()}/${file}").unwrap_or("")
+    let dir = match cache_dir() {
+        Ok(d) => d,
+        Err(e) => {
+            res.failures.push(e)
+            return res
+        },
+    }
+    let text = fs::read_to_string("${dir}/${file}").unwrap_or("")
     let root = match json.parse(text) {
         Ok(v) => v,
         Err(e) => {

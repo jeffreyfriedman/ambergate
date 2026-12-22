@@ -1,0 +1,30 @@
+// Must-fail tests for how the css tests find their data. Fixtures: a stub fetch script pinning the css suite at
+// cccc0001 and a cache that also holds a finished directory zzzz9999 (sorts after the pin, must be ignored).
+use crate::conformance::cache::suite_dir
+use crate::conformance::cache::suite_dir_in
+
+const DECOY: string = "tests/css/fixtures/decoy"
+
+@test
+fn a_finished_directory_sorting_after_the_pin_is_ignored() {
+    match suite_dir_in("${DECOY}/tools/fetch-conformance.sh", "${DECOY}/cache", "css") {
+        Ok(dir) => assert_eq(dir, "${DECOY}/cache/css/cccc0001"),
+        Err(e) => assert(false, "expected the pinned directory: ${e}"),
+    }
+}
+
+@test
+fn a_missing_cache_is_an_error_naming_the_fetch_script() {
+    match suite_dir_in("${DECOY}/tools/fetch-conformance.sh", "${DECOY}/no-such-cache", "css") {
+        Ok(dir) => assert(false, "must not resolve, got ${dir}"),
+        Err(e) => assert(e.contains("tools/fetch-conformance.sh css"), e),
+    }
+}
+
+@test
+fn the_real_script_pins_css_at_the_css_parsing_tests_commit() {
+    match suite_dir("css") {
+        Ok(dir) => assert_eq(dir, ".cache/conformance/css/203ce36bffd617db7f118c551e32794561fb273d"),
+        Err(e) => assert(e.contains("203ce36bffd617db7f118c551e32794561fb273d"), e),
+    }
+}

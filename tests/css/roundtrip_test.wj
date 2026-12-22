@@ -11,7 +11,14 @@ fn without_errors(vs: Vec<CV>) -> string { runner::cvs_repr(vs) }
 
 @test
 fn serialize_then_parse_is_identity_on_conformance_inputs() {
-    let text = fs::read_to_string("${runner::cache_dir()}/component_value_list.json").unwrap_or("")
+    let dir = match runner::cache_dir() {
+        Ok(d) => d,
+        Err(e) => {
+            assert(false, e)
+            return
+        },
+    }
+    let text = fs::read_to_string("${dir}/component_value_list.json").unwrap_or("")
     let root = json.parse(text).unwrap_or(json.null())
     let n = json.len(root) as int
     assert(n >= 100)

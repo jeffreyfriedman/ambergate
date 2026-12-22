@@ -60,11 +60,10 @@ wpt() {
   echo "wpt $dir"
 }
 
-# css: the community css-parsing-tests JSON files, in .cache/conformance/css-parsing-tests (the directory the css tests
-# read); `.complete` holds the pin that is in the directory.
+# css: the community css-parsing-tests JSON files, in .cache/conformance/css/<pin> (src/conformance/cache.wj resolves it).
 css() {
-  dir="$CACHE/css-parsing-tests"
-  if [ "$(cat "$dir/.complete" 2>/dev/null || true)" != "$CSS_PARSING_TESTS_COMMIT" ]; then
+  dir="$CACHE/css/$CSS_PARSING_TESTS_COMMIT"
+  if [ ! -f "$dir/.complete" ]; then
     rm -rf "$dir"
     mkdir -p "$dir"
     base="https://raw.githubusercontent.com/SimonSapin/css-parsing-tests/$CSS_PARSING_TESTS_COMMIT"
@@ -72,7 +71,7 @@ css() {
       enc=$(printf '%s' "$f" | sed 's/+/%2B/')
       curl -fsSL --retry 3 -o "$dir/$f.json" "$base/$enc.json"
     done
-    echo "$CSS_PARSING_TESTS_COMMIT" > "$dir/.complete"
+    touch "$dir/.complete"
   fi
   echo "css $dir"
 }
