@@ -1,7 +1,8 @@
 // Prints the html5lib-tests tokenizer conformance report.
 //   wj run --interpret scripts/html_report.wj [file.test ...]
 use std::env
-use crate::html::conformance
+use crate::html::conformance::run_file
+use crate::html::conformance::report_line
 
 fn main() {
     let mut files: Vec<string> = []
@@ -20,8 +21,8 @@ fn main() {
     let mut codes = 0
     let mut pos = 0
     for f in files {
-        let r = conformance::run_file(f, 0)
-        println(conformance::report_line(r))
+        let r = run_file(f, 0)
+        println(report_line(r))
         let mut shown = 0
         for line in r.failures {
             if shown < 8 { println("    FAIL ${line}") }
