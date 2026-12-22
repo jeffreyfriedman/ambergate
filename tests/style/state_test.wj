@@ -1,0 +1,102 @@
+// DOM-derived states (:link, :checked, :disabled, ...), the state-provider parameter, :scope, and the query helpers.
+use crate::dom::node::*
+use crate::html::parse
+use crate::style::query
+use crate::style::state::{state_set, StateSet}
+use crate::style::testkit::{qa, label, labels}
+
+fn form() -> string {
+    "<!DOCTYPE html><a id=l1 href=x></a><a id=l2></a><area id=l3 href=y><input id=i1 type=checkbox checked><input id=i2 type=checkbox><option id=o1 selected></option><fieldset id=f disabled><legend><input id=i3></legend><input id=i4><button id=b1></button></fieldset><input id=i5 required><textarea id=t1 readonly></textarea><input id=i6 disabled>"
+}
+
+@test
+fn link_and_checked_come_from_the_dom() {
+    assert_eq(qa(form(), ":link"), "l1,l3")
+    assert_eq(qa(form(), ":any-link"), "l1,l3")
+    assert_eq(qa(form(), ":visited"), "")
+    assert_eq(qa(form(), ":checked"), "i1,o1")
+}
+
+@test
+fn disabled_and_enabled_follow_fieldsets() {
+    assert_eq(qa(form(), "input:disabled"), "i4,i6")
+    assert_eq(qa(form(), "input:enabled"), "i1,i2,i3,i5")
+    assert_eq(qa(form(), "button:disabled"), "b1")
+    assert_eq(qa(form(), ":required"), "i5")
+    assert_eq(qa(form(), "textarea:read-only"), "t1")
+}
+
+@test
+fn dynamic_states_are_off_without_a_provider() {
+    assert_eq(qa(form(), ":hover"), "")
+    assert_eq(qa(form(), ":focus"), "")
+}
+
+@test
+fn state_provider_supplies_dynamic_states() {
+    let r = parse::parse_document(form())
+    let doc = r.dom
+    let hit = match query::query_selector(doc, r.root, "#i2") { Ok(n) => n, Err(e) => NodeId::none() }
+    let mut states = state_set()
+    states.add(hit, "hover")
+    let found = match query::query_selector_all_with(doc, r.root, ":hover", Box::new(states)) {
+        Ok(v) => labels(doc, v),
+        Err(e) => e.name(),
+    }
+    assert_eq(found, "i2")
+    let mut states2 = state_set()
+    states2.add(hit, "focus")
+    let none = match query::query_selector_all_with(doc, r.root, ":hover, :active", Box::new(states2)) {
+        Ok(v) => labels(doc, v),
+        Err(e) => e.name(),
+    }
+    assert_eq(none, "")
+}
+
+@test
+fn scope_is_the_query_root_and_matches_is_the_element() {
+    let h = "<!DOCTYPE html><div id=a><p id=p1><b id=b1></b></p></div>"
+    let r = parse::parse_document(h)
+    let doc = r.dom
+    let a = match query::query_selector(doc, r.root, "#a") { Ok(n) => n, Err(e) => NodeId::none() }
+    let found = match query::query_selector_all(doc, a, ":scope > p, :scope b") { Ok(v) => labels(doc, v), Err(e) => e.name() }
+    assert_eq(found, "p1,b1")
+    let p = match query::query_selector(doc, r.root, "#p1") { Ok(n) => n, Err(e) => NodeId::none() }
+    let m = match query::matches(doc, p, ":scope") { Ok(b) => b, Err(e) => false }
+    assert(m)
+    let m2 = match query::matches(doc, p, "div > p") { Ok(b) => b, Err(e) => false }
+    assert(m2)
+}
+
+@test
+fn closest_walks_inclusive_ancestors() {
+    let r = parse::parse_document("<!DOCTYPE html><div id=a class=k><p id=p1><b id=b1></b></p></div>")
+    let doc = r.dom
+    let b = match query::query_selector(doc, r.root, "#b1") { Ok(n) => n, Err(e) => NodeId::none() }
+    let c = match query::closest(doc, b, ".k") { Ok(n) => n, Err(e) => NodeId::none() }
+    assert_eq(label(doc, c), "a")
+    let self_hit = match query::closest(doc, b, "b") { Ok(n) => n, Err(e) => NodeId::none() }
+    assert_eq(label(doc, self_hit), "b1")
+    let miss = match query::closest(doc, b, "table") { Ok(n) => n, Err(e) => NodeId::none() }
+    assert(miss.is_none())
+    let bad = match query::closest(doc, b, "!!") { Ok(n) => "ok", Err(e) => e.name() }
+    assert_eq(bad, "SyntaxError")
+}
+
+@test
+fn query_selector_returns_first_in_tree_order() {
+    let r = parse::parse_document("<!DOCTYPE html><p id=a></p><p id=b></p>")
+    let doc = r.dom
+    let n = match query::query_selector(doc, r.root, "p") { Ok(n) => n, Err(e) => NodeId::none() }
+    assert_eq(label(doc, n), "a")
+}
+
+@test
+fn language_and_direction() {
+    let h = "<!DOCTYPE html><div lang=fr-CA id=a><p id=p1></p><p lang=en id=p2></p></div><div dir=rtl id=r><p id=p3></p></div>"
+    assert_eq(qa(h, "p:lang(fr)"), "p1")
+    assert_eq(qa(h, "p:lang(en)"), "p2")
+    assert_eq(qa(h, "p:lang('*-CA')"), "p1")
+    assert_eq(qa(h, "p:dir(rtl)"), "p3")
+    assert_eq(qa(h, "#a > p:dir(ltr)"), "p1,p2")
+}

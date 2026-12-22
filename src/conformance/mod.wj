@@ -1,4 +1,6 @@
 //! Shared support for the conformance suites (WPT, html5lib-tests): locating the data that
 //! tools/fetch-conformance.sh fetched, bound to the pin recorded in that script.
+//! `js_lit` reads the JavaScript literals (strings, arrays, numbers) those suites embed in HTML and .js files.
 
 pub mod cache
+pub mod js_lit

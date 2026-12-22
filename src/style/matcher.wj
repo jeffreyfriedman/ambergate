@@ -1,0 +1,442 @@
+// Selector matching (Selectors Level 4, section 18) over the DOM. A complex selector is matched right to left with an
+// explicit backtracking stack, so the work never recurses on the depth of the document: a 100,000-deep tree is fine.
+// The work per element is linear in the depth however many descendant combinators the selector has (see chain_run).
+// Recursion only follows the nesting of selector arguments, which the parser limits.
+use crate::css::chars::ascii_lower
+use crate::css::selector::*
+use crate::dom::attrs
+use crate::dom::document::Document
+use crate::dom::node::*
+use crate::dom::traverse
+use crate::style::dom_state
+use crate::style::state::StateProvider
+
+// What a match needs besides the element: the document arena, the :scope element (or document), and dynamic state.
+pub struct MatchCtx {
+    pub doc: Document,
+    pub scope: NodeId,
+    pub states: Box<dyn StateProvider>,
+}
+
+pub fn matches_list(ctx: MatchCtx, list: Vec<Complex>, el: NodeId) -> bool {
+    for cx in list {
+        if match_chain(ctx, cx, el, NodeId::none()) { return true }
+    }
+    false
+}
+
+// Whether `el` matches the complex selector (not relative).
+pub fn matches_complex(ctx: MatchCtx, cx: Complex, el: NodeId) -> bool { match_chain(ctx, cx, el, NodeId::none()) }
+
+// The element a combinator step starts from: the parent for descendant and child, the previous sibling otherwise.
+fn first_candidate(doc: Document, comb: int, cur: NodeId) -> NodeId {
+    if comb == COMB_DESCENDANT || comb == COMB_CHILD { traverse::parent_element(doc, cur) }
+    else { traverse::previous_element_sibling(doc, cur) }
+}
+
+// The next element to try for the same step after `cand` failed: only descendant and subsequent-sibling have more.
+fn next_candidate(doc: Document, comb: int, cand: NodeId) -> NodeId {
+    if comb == COMB_DESCENDANT { traverse::parent_element(doc, cand) }
+    else if comb == COMB_SUBSEQUENT { traverse::previous_element_sibling(doc, cand) }
+    else { NodeId::none() }
+}
+
+// Whether `cur` stands in relation `rel` to `anchor` (the leading combinator of a :has() argument).
+fn rel_holds(doc: Document, rel: int, cur: NodeId, anchor: NodeId) -> bool {
+    if rel == COMB_CHILD { return traverse::parent_element(doc, cur).same(anchor) }
+    if rel == COMB_NEXT { return traverse::previous_element_sibling(doc, cur).same(anchor) }
+    let mut n = first_candidate(doc, rel, cur)
+    while n.is_some() {
+        if n.same(anchor) { return true }
+        n = next_candidate(doc, rel, n)
+    }
+    false
+}
+
+// True when a combinator list holds a sibling combinator (+ or ~) at an index above `j`; the `:has()` scan uses it.
+fn sibling_comb_after(cx: Complex, j: int) -> bool {
+    let mut k = j + 1
+    while k < cx.combs.len() as int {
+        if cx.combs[k] == COMB_NEXT || cx.combs[k] == COMB_SUBSEQUENT { return true }
+        k += 1
+    }
+    false
+}
+
+// Right-to-left match of `cx` with its last compound on `el`. With a relative selector the leftmost compound must also
+// stand in relation `cx.rel` to `anchor`. Returns the verdict and the number of compound evaluations it took.
+//
+// Descendant and subsequent-sibling steps are choice points: the nearest candidate is tried first and the next one
+// is kept on a stack. A failure resumes the nearest choice point, except where the failure proves that retrying
+// cannot help, which is what keeps the work linear in the depth for any number of descendant combinators:
+//   - A step that runs out of candidates has tried every ancestor (or earlier sibling) of the element it started
+//     from. Choice points to its right move that element to a sibling of the same parent, which has the same
+//     ancestors, or to a higher ancestor, whose ancestors are a subset. So sibling choice points are skipped and
+//     only a descendant choice point is worth resuming.
+//   - If that exhausted step is a descendant step, the whole match fails at once. Every combinator moves to an
+//     ancestor or to an earlier sibling, and siblings share their ancestors, so any alternative to the right of the
+//     exhausted step reaches an element whose ancestors are a subset of those already tried. This holds with sibling
+//     combinators to the right too.
+// A failed child or next-sibling step carries no such proof and resumes the nearest choice point of any kind.
+fn chain_run(ctx: MatchCtx, cx: Complex, el: NodeId, anchor: NodeId) -> (bool, int) {
+    let doc = ctx.doc
+    let n = cx.compounds.len() as int
+    if n == 0 { return (false, 0) }
+    let mut steps = 1
+    if !match_compound(ctx, cx.compounds[n - 1], el) { return (false, steps) }
+    let mut stack_i: Vec<int> = []
+    let mut stack_n: Vec<NodeId> = []
+    let mut i = n - 1
+    let mut cur = el
+    loop {
+        let mut advanced = false
+        // Whether the failure to come must skip sibling choice points (an exhausted step).
+        let mut skip_siblings = false
+        if i == 0 {
+            if cx.rel == COMB_NONE || rel_holds(doc, cx.rel, cur, anchor) { return (true, steps) }
+        } else {
+            let comb = cx.combs[i - 1]
+            let mut cand = first_candidate(doc, comb, cur)
+            while cand.is_some() {
+                steps += 1
+                if match_compound(ctx, cx.compounds[i - 1], cand) {
+                    if comb == COMB_DESCENDANT || comb == COMB_SUBSEQUENT {
+                        stack_i.push(i - 1)
+                        stack_n.push(next_candidate(doc, comb, cand))
+                    }
+                    cur = cand
+                    i = i - 1
+                    advanced = true
+                    break
+                }
+                cand = next_candidate(doc, comb, cand)
+            }
+            if !advanced && (comb == COMB_DESCENDANT || comb == COMB_SUBSEQUENT) {
+                if comb == COMB_DESCENDANT { return (false, steps) }
+                skip_siblings = true
+            }
+        }
+        if !advanced {
+            let mut resumed = false
+            while !resumed {
+                if stack_i.len() == 0 { return (false, steps) }
+                let j = stack_i.pop() ?? 0
+                let mut cand = stack_n.pop() ?? NodeId::none()
+                let comb = cx.combs[j]
+                if skip_siblings && comb == COMB_SUBSEQUENT { continue }
+                while cand.is_some() {
+                    steps += 1
+                    if match_compound(ctx, cx.compounds[j], cand) {
+                        stack_i.push(j)
+                        stack_n.push(next_candidate(doc, comb, cand))
+                        cur = cand
+                        i = j
+                        resumed = true
+                        break
+                    }
+                    cand = next_candidate(doc, comb, cand)
+                }
+                if !resumed {
+                    if comb == COMB_DESCENDANT { return (false, steps) }
+                    skip_siblings = true
+                }
+            }
+        }
+    }
+    (false, steps)
+}
+
+fn match_chain(ctx: MatchCtx, cx: Complex, el: NodeId, anchor: NodeId) -> bool { chain_run(ctx, cx, el, anchor).0 }
+
+// Compound evaluations spent matching `list` against every element of `els` (stopping at the first matching
+// complex selector of each). A deterministic cost measure, so tests bound the work without timing it.
+pub fn count_steps(ctx: MatchCtx, list: Vec<Complex>, els: Vec<NodeId>) -> int {
+    let mut total = 0
+    for el in els {
+        for cx in list {
+            let r = chain_run(ctx, cx, el, NodeId::none())
+            total += r.1
+            if r.0 { break }
+        }
+    }
+    total
+}
+
+fn match_compound(ctx: MatchCtx, c: Compound, el: NodeId) -> bool {
+    for s in c.simples {
+        if !match_simple(ctx, s, el) { return false }
+    }
+    true
+}
+
+fn owner_is_html(doc: Document, el: NodeId) -> bool { doc.is_html_document(doc.owner_document(el)) }
+
+// HTML elements of an HTML document compare names ASCII case-insensitively.
+fn name_ci(doc: Document, el: NodeId) -> bool { doc.namespace(el) == HTML_NS && owner_is_html(doc, el) }
+
+fn quirks(doc: Document, el: NodeId) -> bool { doc.doc_mode(doc.owner_document(el)) == "quirks" }
+
+fn ns_matches(doc: Document, el: NodeId, ns: Ns) -> bool {
+    if ns.kind == NS_NONE || ns.kind == NS_ANY { return true }
+    if ns.kind == NS_NULL { return doc.namespace(el) == "" }
+    doc.namespace(el) == ns.uri
+}
+
+// `have` is the name on the element or attribute, `want` the one in the selector. For an HTML element in an HTML
+// document only the selector's name is lowercased (Selectors 4, case sensitivity of names: "DIV" created with
+// createElementNS in the HTML namespace does not match `div`).
+fn names_equal(doc: Document, el: NodeId, have: string, want: string) -> bool {
+    if name_ci(doc, el) { have == ascii_lower(want) } else { have == want }
+}
+
+fn is_space(c: int) -> bool { c == 32 || c == 9 || c == 10 || c == 12 || c == 13 }
+
+fn split_ws(s: string) -> Vec<string> {
+    let mut out: Vec<string> = []
+    let mut cur = ""
+    for ch in s.chars() {
+        if is_space(ch as int) {
+            if cur.len() > 0 { out.push(cur) }
+            cur = ""
+        } else {
+            cur.push(ch)
+        }
+    }
+    if cur.len() > 0 { out.push(cur) }
+    out
+}
+
+fn has_space(s: string) -> bool {
+    for ch in s.chars() { if is_space(ch as int) { return true } }
+    false
+}
+
+// Attributes whose values are ASCII case-insensitive in HTML, per the HTML standard's rendering section.
+fn ci_value_attr(name: string) -> bool {
+    match name {
+        "accept" | "accept-charset" | "align" | "alink" | "axis" | "bgcolor" | "charset" | "checked" | "clear" => true,
+        "codetype" | "color" | "compact" | "declare" | "defer" | "dir" | "direction" | "disabled" | "enctype" => true,
+        "face" | "frame" | "hreflang" | "http-equiv" | "lang" | "language" | "link" | "media" | "method" => true,
+        "multiple" | "nohref" | "noresize" | "noshade" | "nowrap" | "readonly" | "rel" | "rev" | "rules" => true,
+        "scope" | "scrolling" | "selected" | "shape" | "target" | "text" | "type" | "valign" | "valuetype" | "vlink" => true,
+        _ => false,
+    }
+}
+
+fn value_matches(op: int, have: string, want: string, ci: bool) -> bool {
+    let h = if ci { ascii_lower(have) } else { have }
+    let w = if ci { ascii_lower(want) } else { want }
+    if op == OP_EQ { return h == w }
+    if op == OP_INCLUDES {
+        if w.len() == 0 || has_space(w) { return false }
+        for part in split_ws(h) { if part == w { return true } }
+        return false
+    }
+    if op == OP_DASH { return h == w || h.starts_with("${w}-") }
+    if w.len() == 0 { return false }
+    if op == OP_PREFIX { return h.starts_with(w) }
+    if op == OP_SUFFIX { return h.ends_with(w) }
+    if op == OP_SUBSTRING { return h.contains(w) }
+    false
+}
+
+fn attr_name_matches(doc: Document, el: NodeId, a: Attr, ns: Ns, name: string) -> bool {
+    if ns.kind == NS_NONE || ns.kind == NS_NULL {
+        if a.ns != "" { return false }
+    } else if ns.kind != NS_ANY {
+        if a.ns != ns.uri { return false }
+    }
+    names_equal(doc, el, a.local, name)
+}
+
+fn match_attr(ctx: MatchCtx, el: NodeId, ns: Ns, name: string, op: int, value: string, mode: int) -> bool {
+    let doc = ctx.doc
+    for a in doc.attributes(el) {
+        if !attr_name_matches(doc, el, a, ns, name) { continue }
+        if op == OP_EXISTS { return true }
+        let mut ci = mode == CASE_INSENSITIVE
+        if mode == CASE_DEFAULT && a.ns == "" && name_ci(doc, el) && ci_value_attr(ascii_lower(a.local)) { ci = true }
+        if value_matches(op, a.value, value, ci) { return true }
+    }
+    false
+}
+
+fn str_eq(a: string, b: string, ci: bool) -> bool { if ci { ascii_lower(a) == ascii_lower(b) } else { a == b } }
+
+fn match_id(doc: Document, el: NodeId, id: string) -> bool {
+    match attrs::get_attribute_ns(doc, el, "", "id") {
+        Some(v) => str_eq(v, id, quirks(doc, el)),
+        None => false,
+    }
+}
+
+fn match_class(doc: Document, el: NodeId, cls: string) -> bool {
+    match attrs::get_attribute_ns(doc, el, "", "class") {
+        Some(v) => {
+            let ci = quirks(doc, el)
+            for part in split_ws(v) { if str_eq(part, cls, ci) { return true } }
+            false
+        },
+        None => false,
+    }
+}
+
+fn same_type(doc: Document, a: NodeId, b: NodeId) -> bool {
+    doc.local_name(a) == doc.local_name(b) && doc.namespace(a) == doc.namespace(b)
+}
+
+fn sibling_step(doc: Document, el: NodeId, backward: bool) -> NodeId {
+    if backward { traverse::previous_element_sibling(doc, el) } else { traverse::next_element_sibling(doc, el) }
+}
+
+// Position of `el` among its element siblings of the same type, from the start or the end (1-based).
+fn type_position(doc: Document, el: NodeId, kind: int) -> int {
+    let backward = kind == NTH_OF_TYPE
+    let mut pos = 1
+    let mut s = sibling_step(doc, el, backward)
+    while s.is_some() {
+        if same_type(doc, el, s) { pos += 1 }
+        s = sibling_step(doc, s, backward)
+    }
+    pos
+}
+
+// 1-based position of `el` among its element siblings, counting from the start or the end, restricted to siblings of
+// the same type or matching `of`. 0 when `of` is given and `el` does not match it.
+fn nth_position(ctx: MatchCtx, el: NodeId, kind: int, has_of: bool, of: Vec<Complex>) -> int {
+    let doc = ctx.doc
+    if has_of && !matches_list(ctx, of, el) { return 0 }
+    let backward = kind == NTH_CHILD || kind == NTH_OF_TYPE
+    let typed = kind == NTH_OF_TYPE || kind == NTH_LAST_OF_TYPE
+    let mut pos = 1
+    let mut s = sibling_step(doc, el, backward)
+    while s.is_some() {
+        if typed {
+            if same_type(doc, el, s) { pos += 1 }
+        } else if !has_of || matches_list(ctx, of, s) {
+            pos += 1
+        }
+        s = sibling_step(doc, s, backward)
+    }
+    pos
+}
+
+// Whether a*n + b == pos for some integer n >= 0.
+pub fn anb_matches(a: int, b: int, pos: int) -> bool {
+    if pos < 1 { return false }
+    if a == 0 { return pos == b }
+    let d = pos - b
+    if a > 0 { d >= 0 && d % a == 0 } else { d <= 0 && d % a == 0 }
+}
+
+// Whether a :has() argument matches below or beside `anchor`, and the compound evaluations it took. A next-sibling
+// argument looks only at the sibling right after the anchor and its subtree, unless it has a sibling combinator of its
+// own (then the subject can be a later sibling); a subsequent-sibling one at all later siblings; the others at every
+// descendant.
+fn has_run(ctx: MatchCtx, cx: Complex, anchor: NodeId) -> (bool, int) {
+    let doc = ctx.doc
+    let mut steps = 0
+    if cx.rel == COMB_NEXT || cx.rel == COMB_SUBSEQUENT {
+        let mut s = traverse::next_element_sibling(doc, anchor)
+        while s.is_some() {
+            let mut n = s
+            while n.is_some() {
+                if doc.is_element(n) {
+                    let r = chain_run(ctx, cx, n, anchor)
+                    steps += r.1
+                    if r.0 { return (true, steps) }
+                }
+                n = traverse::following(doc, n, s)
+            }
+            // The subject sits in the next sibling's subtree unless the argument has a sibling combinator of its own.
+            if cx.rel == COMB_NEXT && !sibling_comb_after(cx, -1) { return (false, steps) }
+            s = traverse::next_element_sibling(doc, s)
+        }
+        return (false, steps)
+    }
+    let mut n = traverse::following(doc, anchor, anchor)
+    while n.is_some() {
+        if doc.is_element(n) {
+            let r = chain_run(ctx, cx, n, anchor)
+            steps += r.1
+            if r.0 { return (true, steps) }
+        }
+        n = traverse::following(doc, n, anchor)
+    }
+    (false, steps)
+}
+
+fn has_match(ctx: MatchCtx, cx: Complex, anchor: NodeId) -> bool { has_run(ctx, cx, anchor).0 }
+
+// Compound evaluations spent on one :has() argument for `anchor`; a deterministic cost measure for tests.
+pub fn count_has_steps(ctx: MatchCtx, cx: Complex, anchor: NodeId) -> int { has_run(ctx, cx, anchor).1 }
+
+fn match_scope(ctx: MatchCtx, el: NodeId) -> bool {
+    let doc = ctx.doc
+    if doc.is_document(ctx.scope) { return doc.parent(el).same(ctx.scope) }
+    el.same(ctx.scope)
+}
+
+fn match_pseudo_class(ctx: MatchCtx, name: string, el: NodeId) -> bool {
+    let doc = ctx.doc
+    if name == "root" { return dom_state::is_root(doc, el) }
+    if name == "empty" { return dom_state::is_empty(doc, el) }
+    if name == "first-child" { return traverse::previous_element_sibling(doc, el).is_none() }
+    if name == "last-child" { return traverse::next_element_sibling(doc, el).is_none() }
+    if name == "only-child" {
+        return traverse::previous_element_sibling(doc, el).is_none() && traverse::next_element_sibling(doc, el).is_none()
+    }
+    if name == "first-of-type" { return type_position(doc, el, NTH_OF_TYPE) == 1 }
+    if name == "last-of-type" { return type_position(doc, el, NTH_LAST_OF_TYPE) == 1 }
+    if name == "only-of-type" {
+        return type_position(doc, el, NTH_OF_TYPE) == 1 && type_position(doc, el, NTH_LAST_OF_TYPE) == 1
+    }
+    if name == "scope" || name == "&" { return match_scope(ctx, el) }
+    if name == "link" || name == "any-link" { return dom_state::is_link(doc, el) }
+    if name == "checked" { return dom_state::is_checked(doc, el) }
+    if name == "disabled" { return dom_state::is_disabled(doc, el) }
+    if name == "enabled" { return dom_state::is_enabled(doc, el) }
+    if name == "required" { return dom_state::is_required(doc, el) }
+    if name == "optional" { return dom_state::is_optional(doc, el) }
+    if name == "read-write" { return dom_state::is_read_write(doc, el) }
+    if name == "read-only" { return dom_state::is_read_only(doc, el) }
+    if name == "placeholder-shown" { return dom_state::is_placeholder_shown(doc, el) }
+    if name == "open" { return dom_state::is_open(doc, el) }
+    if name == "closed" { return dom_state::is_closed(doc, el) }
+    if name == "defined" { return dom_state::is_defined(doc, el) }
+    if name == "host" { return false }
+    ctx.states.has_state(doc, el, name)
+}
+
+fn match_simple(ctx: MatchCtx, s: Simple, el: NodeId) -> bool {
+    let doc = ctx.doc
+    match s {
+        Simple::Type { ns, name } => ns_matches(doc, el, ns) && names_equal(doc, el, doc.local_name(el), name),
+        Simple::Universal { ns } => ns_matches(doc, el, ns),
+        Simple::Class(c) => match_class(doc, el, c),
+        Simple::Id(i) => match_id(doc, el, i),
+        Simple::Attr { ns, name, op, value, mode } => match_attr(ctx, el, ns, name, op, value, mode),
+        Simple::PseudoClass(name) => match_pseudo_class(ctx, name, el),
+        Simple::Nth { kind, a, b, has_of, of } => {
+            let pos = nth_position(ctx, el, kind, has_of, of)
+            pos > 0 && anb_matches(a, b, pos)
+        },
+        Simple::Logical { name, list } => {
+            if name == "is" || name == "where" { return matches_list(ctx, list, el) }
+            if name == "not" { return !matches_list(ctx, list, el) }
+            if name == "has" {
+                for cx in list { if has_match(ctx, cx, el) { return true } }
+                return false
+            }
+            false
+        },
+        Simple::Lang { ranges, quoted } => dom_state::matches_lang(doc, el, ranges),
+        Simple::Dir(v) => dom_state::matches_dir(doc, el, v),
+        Simple::Functional { name, args } => {
+            if name == "heading" { return dom_state::matches_heading(doc, el, args) }
+            ctx.states.has_state(doc, el, "${name}(${args})")
+        },
+        Simple::PseudoElement { name, has_args, args, list } => false,
+        Simple::Unparsed(text) => false,
+    }
+}

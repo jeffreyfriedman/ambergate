@@ -1,0 +1,109 @@
+// Selector data model (Selectors Level 4). A parsed selector list is a Vec<Complex>; each Complex is compound
+// selectors joined by combinators, kept left to right. Matching lives in `style`; parsing is `sel_parse`.
+
+// Namespace part of a type, universal or attribute selector. Kinds:
+//   NS_NONE    no prefix written (and no default namespace declared)
+//   NS_ANY     `*|`
+//   NS_NULL    `|` (no namespace)
+//   NS_NAMED   `prefix|`, resolved to `uri` at parse time
+//   NS_DEFAULT no prefix written, resolved to the declared default namespace `uri`
+pub const NS_NONE: int = 0
+pub const NS_ANY: int = 1
+pub const NS_NULL: int = 2
+pub const NS_NAMED: int = 3
+pub const NS_DEFAULT: int = 4
+
+pub struct Ns {
+    pub kind: int,
+    pub prefix: string,
+    pub uri: string,
+}
+
+impl Ns {
+    pub fn none() -> Ns { Ns { kind: NS_NONE, prefix: "", uri: "" } }
+}
+
+// Combinators.
+pub const COMB_DESCENDANT: int = 0
+pub const COMB_CHILD: int = 1
+pub const COMB_NEXT: int = 2
+pub const COMB_SUBSEQUENT: int = 3
+// No combinator (a plain, non-relative complex selector).
+pub const COMB_NONE: int = -1
+
+// Attribute operators.
+pub const OP_EXISTS: int = 0
+pub const OP_EQ: int = 1
+pub const OP_INCLUDES: int = 2
+pub const OP_DASH: int = 3
+pub const OP_PREFIX: int = 4
+pub const OP_SUFFIX: int = 5
+pub const OP_SUBSTRING: int = 6
+
+// Attribute case modes: the document's default, forced insensitive (`i`), forced sensitive (`s`).
+pub const CASE_DEFAULT: int = 0
+pub const CASE_INSENSITIVE: int = 1
+pub const CASE_SENSITIVE: int = 2
+
+// Structural position kinds of Nth.
+pub const NTH_CHILD: int = 0
+pub const NTH_LAST_CHILD: int = 1
+pub const NTH_OF_TYPE: int = 2
+pub const NTH_LAST_OF_TYPE: int = 3
+
+pub enum Simple {
+    Type { ns: Ns, name: string },
+    Universal { ns: Ns },
+    Class(string),
+    Id(string),
+    Attr { ns: Ns, name: string, op: int, value: string, mode: int },
+    // A pseudo-class without arguments, name in ASCII lowercase (`hover`, `first-child`, `scope`, `&`).
+    PseudoClass(string),
+    // :nth-child(An+B of S) and its three siblings. `of` is empty unless has_of.
+    Nth { kind: int, a: int, b: int, has_of: bool, of: Vec<Complex> },
+    // :is :where :not :has :host(...) :host-context(...) with their selector list.
+    Logical { name: string, list: Vec<Complex> },
+    // :lang(): each range as written, with whether it was a string.
+    Lang { ranges: Vec<string>, quoted: Vec<bool> },
+    Dir(string),
+    // Other functional pseudo-classes whose argument is kept as serialized text (:state(), :heading()).
+    Functional { name: string, args: string },
+    // Pseudo-elements are kept but never match an element. `args` is serialized text, `list` the selector
+    // argument of ::slotted().
+    PseudoElement { name: string, has_args: bool, args: string, list: Vec<Complex> },
+    // An invalid item of a forgiving list (:is(), :where()): kept as its serialized text, never matches, no specificity.
+    Unparsed(string),
+}
+
+pub struct Compound {
+    pub simples: Vec<Simple>,
+}
+
+// Compounds left to right; combs[i] joins compounds[i] and compounds[i + 1]. `rel` is the leading combinator of
+// a relative selector (inside :has()), COMB_NONE otherwise.
+pub struct Complex {
+    pub compounds: Vec<Compound>,
+    pub combs: Vec<int>,
+    pub rel: int,
+}
+
+// Specificity (a, b, c): ids, classes/attributes/pseudo-classes, types/pseudo-elements.
+pub struct Specificity {
+    pub a: int,
+    pub b: int,
+    pub c: int,
+}
+
+impl Specificity {
+    pub fn zero() -> Specificity { Specificity { a: 0, b: 0, c: 0 } }
+
+    pub fn add(self, o: Specificity) -> Specificity { Specificity { a: self.a + o.a, b: self.b + o.b, c: self.c + o.c } }
+
+    // -1, 0 or 1.
+    pub fn compare(self, o: Specificity) -> int {
+        if self.a != o.a { return if self.a < o.a { -1 } else { 1 } }
+        if self.b != o.b { return if self.b < o.b { -1 } else { 1 } }
+        if self.c != o.c { return if self.c < o.c { -1 } else { 1 } }
+        0
+    }
+}

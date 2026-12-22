@@ -1,0 +1,48 @@
+// Specificity of selectors (Selectors Level 4, section 17). The arguments of :is(), :not() and :has() contribute the
+// most specific one; :where() contributes nothing; :nth-child(An+B of S) is one pseudo-class plus the most specific S.
+use crate::css::selector::{Compound, Complex, Simple, Specificity}
+
+pub fn of_list(list: Vec<Complex>) -> Specificity {
+    let mut best = Specificity::zero()
+    for cx in list {
+        let s = of_complex(cx)
+        if s.compare(best) > 0 { best = s }
+    }
+    best
+}
+
+pub fn of_complex(cx: Complex) -> Specificity {
+    let mut total = Specificity::zero()
+    for c in cx.compounds { total = total.add(of_compound(c)) }
+    total
+}
+
+pub fn of_compound(c: Compound) -> Specificity {
+    let mut total = Specificity::zero()
+    for s in c.simples { total = total.add(of_simple(s)) }
+    total
+}
+
+fn class_like() -> Specificity { Specificity { a: 0, b: 1, c: 0 } }
+
+pub fn of_simple(s: Simple) -> Specificity {
+    match s {
+        Simple::Type { ns, name } => Specificity { a: 0, b: 0, c: 1 },
+        Simple::Universal { ns } => Specificity::zero(),
+        Simple::Id(v) => Specificity { a: 1, b: 0, c: 0 },
+        Simple::Class(v) => class_like(),
+        Simple::Attr { ns, name, op, value, mode } => class_like(),
+        Simple::PseudoClass(n) => class_like(),
+        Simple::Nth { kind, a, b, has_of, of } => class_like().add(of_list(of)),
+        Simple::Logical { name, list } => {
+            if name == "where" { Specificity::zero() }
+            else if name == "host" || name == "host-context" { class_like().add(of_list(list)) }
+            else { of_list(list) }
+        },
+        Simple::Lang { ranges, quoted } => class_like(),
+        Simple::Dir(v) => class_like(),
+        Simple::Functional { name, args } => class_like(),
+        Simple::PseudoElement { name, has_args, args, list } => Specificity { a: 0, b: 0, c: 1 }.add(of_list(list)),
+        Simple::Unparsed(text) => Specificity::zero(),
+    }
+}

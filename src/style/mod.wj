@@ -1,3 +1,12 @@
 //! Style resolution: selector matching against the DOM, the cascade (origins, layers, specificity, order),
 //! inheritance, custom properties and computed values. Output is one computed style per DOM node, kept in a side
-//! table keyed by node id.
+//! table keyed by node id. Selector matching is in place: `matcher` (right-to-left, iterative), `dom_state` (states
+//! read from the DOM), `state` (the provider for dynamic states) and `query` (querySelector, matches, closest), `testkit` (shared test fixtures) and `sel_conformance` (the WPT
+//! dom/nodes selectors.js runner: invalid, document, element and matches groups, 580 of 580, plus the 4 matches() asserts of the :has() nesting page).
+
+pub mod dom_state
+pub mod matcher
+pub mod query
+pub mod sel_conformance
+pub mod state
+pub mod testkit

@@ -125,6 +125,26 @@ run_mutant src/fuzz/oracle_html.wj 'out += d.data(node)
                 raws += 1' 'out += escape(d.data(node), false)
                 raws += 1' fuzz-serializer-escapes-raw-text tests/fuzz
 run_mutant src/fuzz/oracle_html.wj 'from = d.template_contents(node)' 'from = node' fuzz-serializer-drops-template-contents tests/fuzz
+# Selectors Level 4: matcher and specificity mutants must turn the focused suites red.
+run_mutant src/style/matcher.wj "if comb == COMB_DESCENDANT || comb == COMB_CHILD { traverse::parent_element(doc, cur) }" "if comb == COMB_DESCENDANT || comb == COMB_NEXT { traverse::parent_element(doc, cur) }" selector-combinator-child-next-mixed tests/style/match_test.wj
+run_mutant src/style/matcher.wj "let mut pos = 1
+    let mut s = sibling_step(doc, el, backward)" "let mut pos = 0
+    let mut s = sibling_step(doc, el, backward)" selector-nth-child-off-by-one tests/style/match_test.wj
+run_mutant src/css/sel_specificity.wj 'if name == "where" { Specificity::zero() }' 'if name == "where" { of_list(list) }' selector-where-specificity tests/css/selector_parse_test.wj
+run_mutant src/style/matcher.wj "let mut ci = mode == CASE_INSENSITIVE" "let mut ci = mode != CASE_SENSITIVE" selector-attr-value-case-sensitivity tests/style/attr_test.wj
+run_mutant src/style/matcher.wj "if rel == COMB_CHILD { return traverse::parent_element(doc, cur).same(anchor) }" "if rel == COMB_CHILD { return true }" selector-has-child-anchor tests/style/match_test.wj
+run_mutant src/style/matcher.wj "if cx.rel == COMB_NEXT && !sibling_comb_after(cx, -1) { return (false, steps) }" "" selector-has-next-sibling-reaches-all-siblings tests/style/review_test.wj
+run_mutant src/style/matcher.wj "if doc.is_document(ctx.scope) { return doc.parent(el).same(ctx.scope) }" "if doc.is_document(ctx.scope) { return false }" selector-scope-document-query tests/style/review_test.wj
+run_mutant src/style/matcher.wj "if comb == COMB_DESCENDANT { return (false, steps) }" "" selector-descendant-exhaustion-not-global tests/style/steps_test.wj
+run_mutant src/style/matcher.wj "                    if comb == COMB_DESCENDANT { return (false, steps) }
+" "" selector-descendant-retry-exhaustion-not-global tests/style/steps_test.wj
+run_mutant src/style/matcher.wj "have == ascii_lower(want)" "ascii_lower(have) == ascii_lower(want)" selector-element-name-lowercases-both-sides tests/style/review_test.wj
+run_mutant src/style/sel_conformance.wj 'else if key == "unexpected" {' 'else if key == "unexpected-x" {' selector-table-reader-stops-at-unexpected-key tests/style/sel_conformance_test.wj
+run_mutant src/style/matcher.wj "let mut skip_siblings = false" "let mut skip_siblings = true" selector-failed-step-keeps-sibling-choice-points tests/style/review_test.wj
+run_mutant src/style/matcher.wj "                    if comb == COMB_DESCENDANT { return (false, steps) }
+                    skip_siblings = true" "                    return (false, steps)
+                    skip_siblings = true" selector-resumed-exhaustion-fails-globally tests/style/review_test.wj
+run_mutant src/style/matcher.wj "            if !advanced && (comb == COMB_DESCENDANT || comb == COMB_SUBSEQUENT) {" "            if !advanced && (comb == COMB_DESCENDANT || comb == COMB_SUBSEQUENT || comb == COMB_NEXT) {" selector-failed-next-step-treated-as-exhausted tests/style/review_test.wj
 # Fetch, MIME, sniffing and the extract command: each mutant must turn its suite red.
 run_mutant src/net/fetch.wj "if req.redirect_count >= REDIRECT_LIMIT {" "if req.redirect_count > REDIRECT_LIMIT {" fetch-redirect-limit-off-by-one tests/net/fetch_test.wj
 run_mutant src/net/fetch.wj "return Err(network_error(\"too many redirects\"))" "return Ok(response)" fetch-redirect-limit-returns-response tests/net/fetch_test.wj

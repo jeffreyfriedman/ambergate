@@ -1,0 +1,87 @@
+// WPT dom/nodes selectors.js conformance over the DOM. Run tools/fetch-conformance.sh selectors first. See
+// crate::style::sel_conformance for exactly what is counted. Each `cases` is exact (a missing or shrunken data
+// file fails it); `floor` is a ratchet: raise, never lower.
+use crate::style::sel_conformance as runner
+use std::fs
+
+fn group(name: string, cases: int, floor: int) {
+    let mut found = false
+    for g in runner::run() {
+        if g.group == name {
+            found = true
+            assert_eq(g.cases, cases)
+            assert(g.passed >= floor)
+        }
+    }
+    assert(found)
+}
+
+@test
+fn invalid_selectors_throw() { group("invalid", 34, 34) }
+
+@test
+fn query_selector_all_on_document() { group("document", 198, 198) }
+
+@test
+fn query_selector_all_on_element() { group("element", 199, 199) }
+
+@test
+fn matches_expected_elements() { group("matches", 149, 149) }
+
+@test
+fn has_nesting_matches_asserts() {
+    group("has-nesting", 4, 4)
+    let dir = runner::cache_dir().unwrap_or("")
+    let page = fs::read_to_string("${dir}/css/selectors/parsing/parse-has-disallow-nesting-has-inside-has.html").unwrap_or("")
+    assert_eq(runner::element_asserts(page).len() as int, runner::element_assert_count(page))
+}
+
+@test
+fn table_reader_reads_entries() {
+    let text = "var validSelectors = [\n  // c\n  {name: \"A\", selector: \"b\\_c\", expect: [\"x\", \"y\"] /*z*/, exclude: [\"html\"], level: 2, testType: TEST_QSA | TEST_MATCH},\n];"
+    let t = runner::read_table(text, "validSelectors").unwrap_or([])
+    assert_eq(t.len() as int, 1)
+    assert_eq(t[0].selector, "b_c")
+    assert_eq(t[0].expect.join(","), "x,y")
+    assert_eq(t[0].test_type, 17)
+}
+
+// The reader handles `unexpected:` and `ctx:` keys and keeps reading after them.
+@test
+fn table_reader_reads_past_unexpected_key() {
+    let text = "var t = [\n  {name: \"A\", selector: \"a\", expect: [] /*none*/, unexpected: [\"x\",\"y\"], level: 3, testType: TEST_QSA},\n  {name: \"B\", selector: \"b\", ctx: \"\", expect: [\"z\"], level: 3, testType: TEST_MATCH},\n];"
+    let t = runner::read_table(text, "t").unwrap_or([])
+    assert_eq(t.len() as int, 2)
+    assert_eq(t[1].selector, "b")
+    assert_eq(runner::count_entries(text, "t"), 2)
+}
+
+// An unknown key is a loud error, never a silent end of the table.
+@test
+fn table_reader_rejects_unknown_key() {
+    let text = "var t = [\n  {name: \"A\", selector: \"a\", surprise: 1},\n];"
+    match runner::read_table(text, "t") {
+        Ok(_) => assert(false),
+        Err(e) => assert(e.contains("unknown key 'surprise'")),
+    }
+}
+
+// The independent line count ignores commented-out entries.
+@test
+fn entry_count_ignores_comments() {
+    let text = "var t = [\n  {name: \"A\"},\n  // {name: \"B\"},\n  {name: \"C\"},\n];\nvar u = [\n {name: \"D\"},\n];"
+    assert_eq(runner::count_entries(text, "t"), 2)
+}
+
+// The tables read in full: the reader's count equals an independent line count of the file, and the pinned numbers.
+@test
+fn tables_read_in_full() {
+    let dir = runner::cache_dir().unwrap_or("")
+    let js = fs::read_to_string("${dir}/dom/nodes/selectors.js").unwrap_or("")
+    let valid = runner::read_table(js, "validSelectors").unwrap_or([])
+    let invalid = runner::read_table(js, "invalidSelectors").unwrap_or([])
+    assert_eq(valid.len() as int, runner::count_entries(js, "validSelectors"))
+    assert_eq(invalid.len() as int, runner::count_entries(js, "invalidSelectors"))
+    assert_eq(valid.len() as int, 207)
+    assert_eq(invalid.len() as int, 34)
+}
