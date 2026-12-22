@@ -1,0 +1,3 @@
+//! The Document Object Model: an arena of nodes addressed by ids (documents, elements, text, comments, doctypes),
+//! with parent, child and sibling links stored as ids. Mutation, traversal, the attribute list and DOM-to-text and
+//! Markdown extraction live here. No other module holds references into the tree.

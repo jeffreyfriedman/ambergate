@@ -1,0 +1,31 @@
+//! JsEngine port: runs script for a page. The engine is an adapter chosen per session; the DOM bindings in `js` talk
+//! to it only through this interface.
+
+pub enum JsValue {
+    Undefined,
+    Null,
+    Bool(bool),
+    Number(f64),
+    Str(string),
+}
+
+pub trait JsEngine {
+    /// Evaluates `source` as a classic script in the page's realm and returns its completion value.
+    fn evaluate(&mut self, source: string) -> Result<JsValue, string>
+}
+
+/// The engine of a session that runs no script: every evaluation is refused, and the refusals are counted.
+pub struct NoScript {
+    pub refused: int,
+}
+
+pub fn no_script() -> NoScript {
+    NoScript { refused: 0 }
+}
+
+impl JsEngine for NoScript {
+    fn evaluate(self, source: string) -> Result<JsValue, string> {
+        self.refused = self.refused + 1
+        Err("scripting is disabled for this session")
+    }
+}

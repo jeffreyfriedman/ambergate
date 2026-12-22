@@ -1,0 +1,43 @@
+//! Trace port: a structured record of what each pipeline stage did. A recorded session is its inputs plus this trace,
+//! and a replay must produce the same trace.
+
+pub struct TraceEvent {
+    /// The pipeline stage, such as "html.tokenize" or "net.fetch".
+    pub stage: string,
+    pub name: string,
+    pub detail: string,
+}
+
+pub fn trace_event(stage: string, name: string, detail: string) -> TraceEvent {
+    TraceEvent { stage: stage, name: name, detail: detail }
+}
+
+pub trait Trace {
+    fn record(&mut self, event: TraceEvent)
+}
+
+/// Keeps every event in order: the trace for tests and for comparing a replay with its recording.
+pub struct MemoryTrace {
+    pub events: Vec<TraceEvent>,
+}
+
+pub fn memory_trace() -> MemoryTrace {
+    MemoryTrace { events: Vec::new() }
+}
+
+impl MemoryTrace {
+    /// One line per event, `stage name detail`, for golden comparisons.
+    pub fn lines(self) -> Vec<string> {
+        let mut out: Vec<string> = Vec::new()
+        for e in self.events {
+            out.push("${e.stage} ${e.name} ${e.detail}")
+        }
+        out
+    }
+}
+
+impl Trace for MemoryTrace {
+    fn record(self, event: TraceEvent) {
+        self.events.push(event)
+    }
+}

@@ -1,0 +1,59 @@
+use crate::ports::Fetcher
+use crate::ports::fetcher::FetchError
+use crate::ports::fetcher::get
+use crate::ports::fetcher::grants
+use crate::ports::fetcher::guarded
+use crate::ports::fetcher::memory_fetcher
+use crate::ports::fetcher::ok_response
+
+@test
+fn test_memory_fetcher_answers_routes_and_logs_requests() {
+    let mut f = memory_fetcher()
+    f.route("https://a.example/", ok_response("<p>hi"))
+    match f.fetch(get("https://a.example/")) {
+        Ok(r) => {
+            assert_eq(r.status, 200)
+            assert_eq(r.body.len(), 5)
+        },
+        Err(_) => assert(false, "route should answer"),
+    }
+    match f.fetch(get("https://b.example/")) {
+        Ok(_) => assert(false, "unknown URL must not answer"),
+        Err(FetchError::Unavailable(u)) => assert_eq(u, "https://b.example/"),
+        Err(_) => assert(false, "expected Unavailable"),
+    }
+    assert_eq(f.log.len(), 2)
+    assert_eq(f.log[0], "GET https://a.example/")
+}
+
+@test
+fn test_grants_cover_origin_and_paths_only() {
+    let g = grants(["https://a.example", "http://localhost:8080"])
+    assert(g.covers("https://a.example"), "exact origin")
+    assert(g.covers("https://a.example/x/y?q=1"), "path under origin")
+    assert(g.covers("HTTPS://A.EXAMPLE/"), "scheme and host compare case-insensitively")
+    assert(g.covers("http://localhost:8080/api"), "origin with port")
+    assert(!g.covers("https://a.example.evil.test/"), "a longer host is another origin")
+    assert(!g.covers("https://a.example:444/"), "another port is another origin")
+    assert(!g.covers("http://a.example/"), "another scheme is another origin")
+    assert(!g.covers("http://localhost:80801/"), "a port prefix is not the port")
+}
+
+@test
+fn test_guarded_fetcher_denies_before_the_inner_fetcher_sees_the_request() {
+    let mut inner = memory_fetcher()
+    inner.route("https://a.example/", ok_response("ok"))
+    inner.route("https://b.example/", ok_response("secret"))
+    let mut g = guarded(inner, grants(["https://a.example"]))
+    match g.fetch(get("https://a.example/")) {
+        Ok(r) => assert_eq(r.status, 200),
+        Err(_) => assert(false, "granted origin should pass"),
+    }
+    match g.fetch(get("https://b.example/")) {
+        Ok(_) => assert(false, "ungranted origin must be denied"),
+        Err(FetchError::Denied(u)) => assert_eq(u, "https://b.example/"),
+        Err(_) => assert(false, "expected Denied"),
+    }
+    assert_eq(g.denied.len(), 1)
+    assert_eq(g.inner.log.len(), 1)
+}

@@ -1,0 +1,2 @@
+//! Scripting: the binding layer between the DOM and a JsEngine port (WebIDL-shaped bindings, the event loop, timers,
+//! microtasks). The engine itself is an adapter behind the port, so it can be swapped per session.
