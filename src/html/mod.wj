@@ -22,6 +22,7 @@ pub mod st_text
 pub mod state
 pub mod token
 pub mod parse
+pub mod parse_bytes
 pub mod tree_adoption
 pub mod tree_conformance
 pub mod tree_driver

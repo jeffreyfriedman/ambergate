@@ -1,0 +1,261 @@
+// The HTML Standard's "prescan a byte stream to determine its encoding" (13.2.3.2), its "get an attribute" step and
+// "algorithm for extracting a character encoding from a meta element". Bytes are `Vec<int>`.
+use crate::encoding::labels::get_encoding
+use crate::encoding::text::ascii_lower
+use crate::encoding::text::from_cps
+use crate::encoding::text::is_ascii_alpha
+use crate::encoding::text::is_ascii_ws
+use crate::encoding::text::to_cps
+
+/// How many bytes the prescan looks at.
+pub const PRESCAN_LIMIT: int = 1024
+
+pub struct Attr {
+    pub name: string,
+    pub value: string,
+    // Where the next read starts; -1 when there was no attribute (a ">" or the end of the bytes).
+    pub next: int,
+}
+
+fn at(bytes: Vec<int>, i: int) -> int {
+    if i < bytes.len() as int { bytes[i] } else { -1 }
+}
+
+fn is_space_or_slash(c: int) -> bool {
+    c == 9 || c == 10 || c == 12 || c == 13 || c == 32 || c == 47
+}
+
+/// get an attribute: reads one attribute at `pos`. Name and value are lowercased ASCII.
+pub fn get_attribute(bytes: Vec<int>, pos0: int) -> Attr {
+    let n = bytes.len() as int
+    let mut pos = pos0
+    while pos < n && is_space_or_slash(bytes[pos]) { pos += 1 }
+    if pos >= n || bytes[pos] == 62 { return Attr { name: "", value: "", next: -1 } }
+    let mut name: Vec<int> = []
+    let mut value: Vec<int> = []
+    // Name: up to "=", whitespace, "/" or ">".
+    let mut has_value = false
+    while pos < n {
+        let c = bytes[pos]
+        if c == 61 && name.len() > 0 {
+            pos += 1
+            has_value = true
+            break
+        }
+        if is_ascii_ws(c) {
+            // Whitespace after the name: a value follows only when the next non-space byte is "=".
+            while pos < n && is_ascii_ws(bytes[pos]) { pos += 1 }
+            if at(bytes, pos) == 61 {
+                pos += 1
+                has_value = true
+            }
+            break
+        }
+        if c == 47 || c == 62 { break }
+        name.push(ascii_lower(c))
+        pos += 1
+    }
+    if has_value {
+        while pos < n && is_ascii_ws(bytes[pos]) { pos += 1 }
+        if pos < n {
+            let q = bytes[pos]
+            if q == 34 || q == 39 {
+                pos += 1
+                while pos < n && bytes[pos] != q {
+                    value.push(ascii_lower(bytes[pos]))
+                    pos += 1
+                }
+                if pos < n { pos += 1 }
+            } else if q != 62 {
+                while pos < n && !is_ascii_ws(bytes[pos]) && bytes[pos] != 62 {
+                    value.push(ascii_lower(bytes[pos]))
+                    pos += 1
+                }
+            }
+        }
+    }
+    Attr { name: from_cps(name), value: from_cps(value), next: pos }
+}
+
+fn matches_ci(bytes: Vec<int>, pos: int, word: string) -> bool {
+    let w = to_cps(word)
+    let mut i = 0
+    while i < w.len() as int {
+        if ascii_lower(at(bytes, pos + i)) != w[i] { return false }
+        i += 1
+    }
+    true
+}
+
+/// extract a character encoding from a meta element: the encoding name found in a `content` value such as
+/// "text/html; charset=utf-8", or "" when there is none.
+pub fn extract_from_content(content: string) -> string {
+    let s = to_cps(content)
+    let n = s.len() as int
+    let mut pos = 0
+    while pos < n {
+        // Find "charset" (ASCII case-insensitive) at or after pos.
+        let mut found = -1
+        let mut k = pos
+        while k + 7 <= n && found < 0 {
+            if matches_ci(s, k, "charset") { found = k }
+            k += 1
+        }
+        if found < 0 { return "" }
+        pos = found + 7
+        while pos < n && is_ascii_ws(s[pos]) { pos += 1 }
+        if pos >= n || s[pos] != 61 { continue }
+        pos += 1
+        while pos < n && is_ascii_ws(s[pos]) { pos += 1 }
+        if pos >= n { return "" }
+        let q = s[pos]
+        let mut value: Vec<int> = []
+        if q == 34 || q == 39 {
+            let mut e = pos + 1
+            while e < n && s[e] != q { e += 1 }
+            if e >= n { return "" }
+            let mut j = pos + 1
+            while j < e {
+                value.push(s[j])
+                j += 1
+            }
+        } else {
+            let mut j = pos
+            while j < n && !is_ascii_ws(s[j]) && s[j] != 59 {
+                value.push(s[j])
+                j += 1
+            }
+        }
+        return get_encoding(from_cps(value))
+    }
+    ""
+}
+
+/// The encoding a `<meta>` element's attributes ask for, or "": the `charset` attribute when it names an encoding,
+/// otherwise `http-equiv="content-type"` with a `content` value that carries one (the tree builder's rule in the
+/// "in head" insertion mode). The two lists are the attributes' names and values, in order.
+pub fn meta_encoding(names: Vec<string>, values: Vec<string>) -> string {
+    let mut i = 0
+    while i < names.len() as int {
+        if names[i] == "charset" {
+            let e = get_encoding(values[i])
+            if e != "" { return e }
+        }
+        i += 1
+    }
+    let mut equiv = false
+    let mut content = ""
+    let mut has_content = false
+    i = 0
+    while i < names.len() as int {
+        if names[i] == "http-equiv" && !equiv && ascii_eq(values[i], "content-type") { equiv = true }
+        if names[i] == "content" && !has_content {
+            content = values[i]
+            has_content = true
+        }
+        i += 1
+    }
+    if equiv && has_content { return extract_from_content(content) }
+    ""
+}
+
+fn ascii_eq(a: string, b: string) -> bool {
+    let x = to_cps(a)
+    let y = to_cps(b)
+    if x.len() != y.len() { return false }
+    let mut i = 0
+    while i < x.len() as int {
+        if ascii_lower(x[i]) != y[i] { return false }
+        i += 1
+    }
+    true
+}
+
+/// The charset a `<meta>` found by the prescan finally gives, or "": UTF-16 becomes UTF-8 (the prescan reads ASCII, so
+/// a page that really were UTF-16 would not have been readable) and x-user-defined becomes windows-1252.
+fn prescan_result(charset: string) -> string {
+    if charset == "UTF-16LE" || charset == "UTF-16BE" { return "UTF-8" }
+    if charset == "x-user-defined" { return "windows-1252" }
+    charset
+}
+
+/// prescan a byte stream to determine its encoding: looks at the first `PRESCAN_LIMIT` bytes and returns the
+/// encoding name a `<meta>` declares, or "" when there is none.
+pub fn prescan(all: Vec<int>) -> string {
+    let mut bytes: Vec<int> = []
+    let mut k = 0
+    while k < all.len() as int && k < PRESCAN_LIMIT {
+        bytes.push(all[k])
+        k += 1
+    }
+    let n = bytes.len() as int
+    let mut pos = 0
+    while pos < n {
+        let c = bytes[pos]
+        if c != 60 {
+            pos += 1
+            continue
+        }
+        if matches_ci(bytes, pos, "<!--") {
+            // A comment ends at the first ">" preceded by "--" (the dashes may be the comment's own opening).
+            let mut e = pos + 2
+            while e < n && !(bytes[e] == 62 && e >= pos + 4 && bytes[e - 1] == 45 && bytes[e - 2] == 45) { e += 1 }
+            pos = e + 1
+        } else if matches_ci(bytes, pos, "<meta") && is_space_or_slash(at(bytes, pos + 5)) {
+            pos += 5
+            let mut seen: Vec<string> = []
+            let mut got_pragma = false
+            let mut need_pragma = -1
+            let mut charset = ""
+            let mut have_charset = false
+            let mut more = true
+            while more {
+                let a = get_attribute(bytes, pos)
+                if a.next < 0 {
+                    more = false
+                    pos = if pos < n { pos } else { n }
+                    // Skip the rest up to the end of the tag so "<meta ...>" is not read twice.
+                    while pos < n && bytes[pos] != 62 { pos += 1 }
+                } else {
+                    pos = a.next
+                    if seen.contains(a.name) { continue }
+                    seen.push(a.name)
+                    if a.name == "http-equiv" {
+                        if a.value == "content-type" { got_pragma = true }
+                    } else if a.name == "content" {
+                        if !have_charset {
+                            let e = extract_from_content(a.value)
+                            if e != "" {
+                                charset = e
+                                have_charset = true
+                                need_pragma = 1
+                            }
+                        }
+                    } else if a.name == "charset" {
+                        charset = get_encoding(a.value)
+                        have_charset = charset != ""
+                        need_pragma = 0
+                    }
+                }
+            }
+            if need_pragma >= 0 && have_charset && !(need_pragma == 1 && !got_pragma) {
+                return prescan_result(charset)
+            }
+        } else if (c == 60 && is_ascii_alpha(at(bytes, pos + 1)))
+            || (c == 60 && at(bytes, pos + 1) == 47 && is_ascii_alpha(at(bytes, pos + 2))) {
+            // Any other tag: skip its name, then its attributes.
+            pos += 1
+            while pos < n && !is_ascii_ws(bytes[pos]) && bytes[pos] != 62 { pos += 1 }
+            let mut more = true
+            while more {
+                let a = get_attribute(bytes, pos)
+                if a.next < 0 { more = false } else { pos = a.next }
+            }
+        } else if at(bytes, pos + 1) == 33 || at(bytes, pos + 1) == 47 || at(bytes, pos + 1) == 63 {
+            while pos < n && bytes[pos] != 62 { pos += 1 }
+        } else {
+            pos += 1
+        }
+    }
+    ""
+}

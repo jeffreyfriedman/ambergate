@@ -1,0 +1,248 @@
+// Decoders (Encoding Standard sections 9 to 14): UTF-8, UTF-16, single-byte, x-user-defined, replacement.
+use crate::encoding::decoder::Decoder
+use crate::encoding::decoder::decode_all
+
+fn dec(name: string, bytes: Vec<int>) -> Vec<int> { decode_all(name, bytes) }
+
+fn utf8(bytes: Vec<int>) -> Vec<int> { dec("UTF-8", bytes) }
+
+fn make_with(name: string, fatal: bool, ignore_bom: bool) -> Decoder {
+    match Decoder::try_new(name, fatal, ignore_bom) {
+        Some(d) => d,
+        None => panic("no decoder for " + name),
+    }
+}
+
+fn make(name: string, fatal: bool) -> Decoder { make_with(name, fatal, false) }
+
+// Decodes `all` in two chunks cut at `cut`, as a stream.
+fn split_decode(name: string, all: Vec<int>, cut: int) -> Vec<int> {
+    let mut d = make(name, false)
+    let mut a: Vec<int> = []
+    let mut b: Vec<int> = []
+    let mut i = 0
+    while i < all.len() as int {
+        if i < cut { a.push(all[i]) } else { b.push(all[i]) }
+        i += 1
+    }
+    let mut got = d.decode(a, true)
+    for c in d.decode(b, false) { got.push(c) }
+    got
+}
+
+@test
+fn utf8_decodes_every_length() {
+    assert_eq(utf8([0x7A, 0xC2, 0xA2, 0xE6, 0xB0, 0xB4, 0xF0, 0x9D, 0x84, 0x9E]), [0x7A, 0xA2, 0x6C34, 0x1D11E])
+}
+
+@test
+fn utf8_bad_lead_bytes_are_one_replacement_each() {
+    assert_eq(utf8([0x80]), [0xFFFD])
+    assert_eq(utf8([0xC0, 0xC1]), [0xFFFD, 0xFFFD])
+    assert_eq(utf8([0xF5, 0xFF]), [0xFFFD, 0xFFFD])
+}
+
+@test
+fn utf8_truncated_sequence_is_one_replacement_and_the_next_byte_is_kept() {
+    assert_eq(utf8([0xE6, 0xB0, 0x41]), [0xFFFD, 0x41])
+    assert_eq(utf8([0xF0, 0x9D, 0x84]), [0xFFFD])
+    assert_eq(utf8([0xE6, 0xE6, 0xB0, 0xB4]), [0xFFFD, 0x6C34])
+}
+
+@test
+fn utf8_overlongs_surrogates_and_out_of_range_are_rejected() {
+    assert_eq(utf8([0xE0, 0x80, 0x80]), [0xFFFD, 0xFFFD, 0xFFFD])
+    assert_eq(utf8([0xED, 0xA0, 0x80]), [0xFFFD, 0xFFFD, 0xFFFD])
+    assert_eq(utf8([0xF4, 0x90, 0x80, 0x80]), [0xFFFD, 0xFFFD, 0xFFFD, 0xFFFD])
+    assert_eq(utf8([0xE0, 0xA0, 0x80]), [0x800])
+    assert_eq(utf8([0xED, 0x9F, 0xBF]), [0xD7FF])
+    assert_eq(utf8([0xF4, 0x8F, 0xBF, 0xBF]), [0x10FFFF])
+    assert_eq(utf8([0xF0, 0x90, 0x80, 0x80]), [0x10000])
+}
+
+@test
+fn utf8_replacement_character_in_input_is_kept() {
+    assert_eq(utf8([0xEF, 0xBF, 0xBD]), [0xFFFD])
+}
+
+@test
+fn utf8_bom_is_dropped_once() {
+    assert_eq(utf8([0xEF, 0xBB, 0xBF, 0x61]), [0x61])
+    assert_eq(utf8([0xEF, 0xBB, 0xBF, 0xEF, 0xBB, 0xBF]), [0xFEFF])
+}
+
+@test
+fn utf8_other_encodings_boms_are_not_stripped() {
+    assert_eq(utf8([0xFF, 0xFE, 0x61]), [0xFFFD, 0xFFFD, 0x61])
+}
+
+@test
+fn utf8_ignore_bom_keeps_it() {
+    let mut d = make_with("UTF-8", false, true)
+    assert_eq(d.decode([0xEF, 0xBB, 0xBF, 0x61], false), [0xFEFF, 0x61])
+}
+
+@test
+fn utf8_streaming_split_at_every_point_matches_whole() {
+    let all = [0x7A, 0xC2, 0xA2, 0xE6, 0xB0, 0xB4, 0xF0, 0x9D, 0x84, 0x9E, 0xE6, 0x41]
+    let whole = utf8(all)
+    let mut cut = 0
+    while cut <= all.len() as int {
+        assert_eq(split_decode("UTF-8", all, cut), whole)
+        cut += 1
+    }
+}
+
+@test
+fn utf8_stream_ending_mid_sequence_is_one_replacement() {
+    let mut d = make("UTF-8", false)
+    assert_eq(d.decode([0xE6, 0xB0], true), [])
+    assert_eq(d.decode([], false), [0xFFFD])
+}
+
+@test
+fn utf8_bom_split_across_chunks_is_still_dropped() {
+    let mut d = make("UTF-8", false)
+    assert_eq(d.decode([0xEF], true), [])
+    assert_eq(d.decode([0xBB, 0xBF, 0x62], false), [0x62])
+}
+
+@test
+fn decoder_is_reusable_after_the_end_of_a_stream() {
+    let mut d = make("UTF-8", false)
+    assert_eq(d.decode([0xEF, 0xBB, 0xBF, 0x61], false), [0x61])
+    assert_eq(d.decode([0xEF, 0xBB, 0xBF, 0x61], false), [0x61])
+}
+
+@test
+fn utf8_fatal_stops_at_the_first_error() {
+    let mut d = make("UTF-8", true)
+    let out = d.decode([0x61, 0xFF, 0x62], false)
+    assert_eq(d.failed, true)
+    assert_eq(out, [0x61])
+    assert_eq(d.decode([0x63], false), [0x63])
+    assert_eq(d.failed, false)
+}
+
+@test
+fn utf8_fatal_truncation_at_the_end_fails() {
+    let mut d = make("UTF-8", true)
+    let _ = d.decode([0xE6, 0xB0], false)
+    assert_eq(d.failed, true)
+}
+
+@test
+fn utf16le_and_be_decode_the_wpt_string() {
+    let le = [0x7A, 0x00, 0xA2, 0x00, 0x34, 0x6C, 0x34, 0xD8, 0x1E, 0xDD, 0xFF, 0xDB, 0xFD, 0xDF]
+    let be = [0x00, 0x7A, 0x00, 0xA2, 0x6C, 0x34, 0xD8, 0x34, 0xDD, 0x1E, 0xDB, 0xFF, 0xDF, 0xFD]
+    let want = [0x7A, 0xA2, 0x6C34, 0x1D11E, 0x10FFFD]
+    assert_eq(dec("UTF-16LE", le), want)
+    assert_eq(dec("UTF-16BE", be), want)
+}
+
+@test
+fn utf16_boms_are_dropped_only_for_their_own_encoding() {
+    assert_eq(dec("UTF-16LE", [0xFF, 0xFE, 0x61, 0x00]), [0x61])
+    assert_eq(dec("UTF-16BE", [0xFE, 0xFF, 0x00, 0x61]), [0x61])
+    assert_eq(dec("UTF-16LE", [0xFE, 0xFF, 0x61, 0x00]), [0xFFFE, 0x61])
+}
+
+@test
+fn utf16_lone_surrogates() {
+    assert_eq(dec("UTF-16LE", [0x00, 0xD8]), [0xFFFD])
+    assert_eq(dec("UTF-16LE", [0x00, 0xDC]), [0xFFFD])
+    assert_eq(dec("UTF-16LE", [0x00, 0xD8, 0x00, 0x00]), [0xFFFD, 0x00])
+    assert_eq(dec("UTF-16LE", [0x00, 0xDC, 0x00, 0x00]), [0xFFFD, 0x00])
+    assert_eq(dec("UTF-16LE", [0x00, 0xDC, 0x00, 0xD8]), [0xFFFD, 0xFFFD])
+}
+
+@test
+fn utf16_odd_trailing_byte_is_one_replacement() {
+    assert_eq(dec("UTF-16LE", [0x61, 0x00, 0x62]), [0x61, 0xFFFD])
+    assert_eq(dec("UTF-16BE", [0x00]), [0xFFFD])
+}
+
+@test
+fn utf16_unmatched_lead_followed_by_another_lead() {
+    assert_eq(dec("UTF-16LE", [0x00, 0xD8, 0x00, 0xD8, 0x00, 0xDC]), [0xFFFD, 0x10000])
+}
+
+@test
+fn utf16_streaming_splits_inside_units_and_pairs() {
+    let all = [0x7A, 0x00, 0x34, 0xD8, 0x1E, 0xDD, 0x41, 0x00]
+    let whole = dec("UTF-16LE", all)
+    let mut cut = 0
+    while cut <= all.len() as int {
+        assert_eq(split_decode("UTF-16LE", all, cut), whole)
+        cut += 1
+    }
+}
+
+@test
+fn utf16_fatal() {
+    let mut d = make("UTF-16LE", true)
+    let _ = d.decode([0x00, 0xD8], false)
+    assert_eq(d.failed, true)
+}
+
+@test
+fn windows_1252_c1_range_and_ascii() {
+    assert_eq(dec("windows-1252", [0x41, 0x80, 0x81, 0x93, 0x94, 0xA0, 0xE9, 0xFF]),
+        [0x41, 0x20AC, 0x81, 0x201C, 0x201D, 0xA0, 0xE9, 0xFF])
+}
+
+@test
+fn other_single_byte_tables() {
+    assert_eq(dec("ISO-8859-2", [0xA1, 0xB1]), [0x104, 0x105])
+    assert_eq(dec("ISO-8859-5", [0xB0, 0xF0]), [0x410, 0x2116])
+    assert_eq(dec("KOI8-R", [0xC1, 0xE1]), [0x430, 0x410])
+    assert_eq(dec("IBM866", [0x80, 0xE0]), [0x410, 0x440])
+    assert_eq(dec("macintosh", [0x80]), [0xC4])
+    assert_eq(dec("windows-1251", [0xC0]), [0x410])
+    assert_eq(dec("windows-874", [0xA1]), [0xE01])
+    assert_eq(dec("ISO-8859-8-I", [0xE0]), [0x5D0])
+}
+
+@test
+fn single_byte_bytes_without_a_code_point_are_replaced() {
+    assert_eq(dec("ISO-8859-3", [0xA5]), [0xFFFD])
+    assert_eq(dec("windows-1253", [0xAA, 0x41]), [0xFFFD, 0x41])
+    assert_eq(dec("windows-874", [0xDB]), [0xFFFD])
+}
+
+@test
+fn single_byte_fatal_on_unmapped_only() {
+    let mut d = make("windows-1253", true)
+    assert_eq(d.decode([0xE1], false), [0x3B1])
+    assert_eq(d.failed, false)
+    let _ = d.decode([0xAA], false)
+    assert_eq(d.failed, true)
+}
+
+@test
+fn single_byte_decoders_have_no_bom_rule() {
+    assert_eq(dec("windows-1252", [0xEF, 0xBB, 0xBF]), [0xEF, 0xBB, 0xBF])
+}
+
+@test
+fn x_user_defined_maps_high_bytes_to_the_private_use_area() {
+    assert_eq(dec("x-user-defined", [0x41, 0x80, 0xFF]), [0x41, 0xF780, 0xF7FF])
+}
+
+@test
+fn replacement_decoder_is_one_error_for_any_nonempty_input() {
+    assert_eq(dec("replacement", [0x41, 0x42, 0x43, 0xA0]), [0xFFFD])
+    assert_eq(dec("replacement", []), [])
+    let mut d = make("replacement", false)
+    assert_eq(d.decode([0x41], true), [0xFFFD])
+    assert_eq(d.decode([0x42], false), [])
+}
+
+@test
+fn multi_byte_legacy_encodings_have_no_decoder_yet() {
+    assert_eq(Decoder::supports("Shift_JIS"), false)
+    assert_eq(Decoder::supports("GBK"), false)
+    assert_eq(Decoder::supports("EUC-KR"), false)
+    assert_eq(Decoder::supports("windows-1252"), true)
+    assert_eq(Decoder::supports("UTF-16BE"), true)
+}

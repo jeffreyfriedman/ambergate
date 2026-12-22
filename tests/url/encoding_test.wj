@@ -1,0 +1,38 @@
+// URL query encoding with a document encoding (URL Standard "percent-encode after encoding").
+use crate::url::parser::parse_with_encoding
+
+fn query_of(input: string, encoding: string) -> string {
+    match parse_with_encoding(input, None, encoding) {
+        Ok(u) => u.query,
+        Err(e) => e,
+    }
+}
+
+@test
+fn utf8_is_the_default() {
+    assert_eq(query_of("http://h/?\u{E9}", "UTF-8"), "%C3%A9")
+}
+
+@test
+fn windows_1252_queries_use_single_bytes() {
+    assert_eq(query_of("http://h/?\u{E9}", "windows-1252"), "%E9")
+    assert_eq(query_of("http://h/?\u{20AC}a b", "windows-1252"), "%80a%20b")
+}
+
+@test
+fn unmappable_characters_become_numeric_references() {
+    assert_eq(query_of("http://h/?\u{6C34}", "windows-1252"), "&%2327700;")
+}
+
+@test
+fn utf16_documents_encode_queries_as_utf8() {
+    assert_eq(query_of("http://h/?\u{E9}", "UTF-16LE"), "%C3%A9")
+}
+
+@test
+fn the_path_is_always_utf8() {
+    match parse_with_encoding("http://h/\u{E9}?x", None, "windows-1252") {
+        Ok(u) => assert_eq(u.serialize_path(), "/%C3%A9"),
+        Err(e) => assert(false, e),
+    }
+}

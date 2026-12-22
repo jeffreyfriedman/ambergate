@@ -25,7 +25,7 @@ No global state: one `Tokenizer` value owns everything.
 
 ## Tree builder (spec 13.2.6)
 
-`parse.wj` is the entry point (`parse_document`, `parse_fragment`, each with a `_scripting` variant). A `TreeBuilder`
+`parse_bytes.wj` parses from bytes: it sniffs the encoding (`src/encoding`), decodes, parses, and reparses with the meta's encoding when the first guess was tentative and differs (`parse_document_bytes`). `parse.wj` is the entry point (`parse_document`, `parse_fragment`, each with a `_scripting` variant). A `TreeBuilder`
 (`tree_state.wj`) is passed through free functions; stack entries carry a parallel key list (local name, or
 `svg <name>` / `math <name>` for foreign elements) so special, scope and implied-end checks are plain string matches.
 

@@ -2,6 +2,7 @@
 // in head, in head noscript and after head.
 use crate::dom::html_ops
 use crate::dom::node::*
+use crate::encoding::prescan
 use crate::html::state::State
 use crate::html::tree_driver
 use crate::html::tree_format
@@ -87,6 +88,17 @@ fn void_element(tb: TreeBuilder, t: TbToken) {
     tb.ack = true
 }
 
+// Records the encoding a meta start tag asks for (charset attribute, or http-equiv content-type with a content value).
+fn note_meta_encoding(tb: TreeBuilder, t: TbToken) {
+    let mut names: Vec<string> = []
+    let mut values: Vec<string> = []
+    for a in t.attrs {
+        names.push(a.name)
+        values.push(a.value)
+    }
+    tb.meta_encodings.push(prescan::meta_encoding(names, values))
+}
+
 pub fn in_head(tb: TreeBuilder, t: TbToken) {
     if t.kind == TK_CHAR && char_class(t.data) == 0 { tree_insert::insert_text(tb, t.data); return }
     if t.kind == TK_COMMENT || t.kind == TK_PI { tree_insert::insert_comment_or_pi(tb, t); return }
@@ -94,7 +106,8 @@ pub fn in_head(tb: TreeBuilder, t: TbToken) {
     if t.kind == TK_START {
         match t.name {
             "html" => { tree_m_body::in_body(tb, t); return },
-            "base" | "basefont" | "bgsound" | "link" | "meta" => { void_element(tb, t); return },
+            "meta" => { note_meta_encoding(tb, t); void_element(tb, t); return },
+            "base" | "basefont" | "bgsound" | "link" => { void_element(tb, t); return },
             "title" => { tree_insert::start_text_element(tb, t, State::Rcdata); return },
             "noscript" => {
                 if tb.scripting {

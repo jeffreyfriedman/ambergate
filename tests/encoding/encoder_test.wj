@@ -1,0 +1,58 @@
+// Encoders: UTF-8, single-byte, x-user-defined, and the HTML numeric-reference error mode.
+use crate::encoding::encoder::*
+use crate::encoding::text::to_cps
+
+@test
+fn utf8_encodes_every_length() {
+    assert_eq(encode_utf8([0x7A, 0xA2, 0x6C34, 0x1D11E]), [0x7A, 0xC2, 0xA2, 0xE6, 0xB0, 0xB4, 0xF0, 0x9D, 0x84, 0x9E])
+}
+
+@test
+fn utf8_surrogates_become_the_replacement_character() {
+    assert_eq(encode_utf8([0xD800]), [0xEF, 0xBF, 0xBD])
+}
+
+@test
+fn output_encoding_maps_utf16_and_replacement_to_utf8() {
+    assert_eq(output_encoding("UTF-16LE"), "UTF-8")
+    assert_eq(output_encoding("UTF-16BE"), "UTF-8")
+    assert_eq(output_encoding("replacement"), "UTF-8")
+    assert_eq(output_encoding("windows-1252"), "windows-1252")
+}
+
+@test
+fn single_byte_encoders_use_the_index() {
+    assert_eq(encode_html("windows-1252", [0x41, 0xE9, 0x20AC, 0x201C]), [0x41, 0xE9, 0x80, 0x93])
+    assert_eq(encode_html("ISO-8859-2", [0x104]), [0xA1])
+    assert_eq(encode_html("KOI8-R", [0x430]), [0xC1])
+}
+
+@test
+fn unmappable_code_points_become_numeric_references() {
+    assert_eq(encode_html("windows-1252", [0x41, 0x6C34, 0x42]), to_cps("A&#27700;B"))
+    assert_eq(encode_html("windows-1252", [0x1F600]), to_cps("&#128512;"))
+}
+
+@test
+fn fatal_mode_reports_the_first_unmappable_code_point() {
+    assert_eq(encode_fatal("windows-1252", [0x41, 0x6C34]), Err(0x6C34))
+    assert_eq(encode_fatal("windows-1252", [0x41, 0xE9]), Ok([0x41, 0xE9]))
+    assert_eq(encode_fatal("UTF-8", [0xA2]), Ok([0xC2, 0xA2]))
+}
+
+@test
+fn x_user_defined_round_trips_its_private_use_range() {
+    assert_eq(encode_html("x-user-defined", [0x41, 0xF780, 0xF7FF]), [0x41, 0x80, 0xFF])
+}
+
+@test
+fn utf16_is_encoded_as_utf8() {
+    assert_eq(encode_html("UTF-16LE", [0xA2]), [0xC2, 0xA2])
+}
+
+@test
+fn can_encode_covers_utf8_and_single_byte_only() {
+    assert_eq(can_encode("UTF-8"), true)
+    assert_eq(can_encode("windows-1251"), true)
+    assert_eq(can_encode("Shift_JIS"), false)
+}

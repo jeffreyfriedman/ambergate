@@ -1,0 +1,97 @@
+// The HTML Standard's encoding sniffing algorithm (13.2.3.1) over a byte stream: a byte order mark, then the transport
+// layer's charset (given as a parameter), then the meta prescan of the first 1024 bytes, then the default
+// windows-1252. The result carries the encoding and the confidence the standard calls "certain" or "tentative";
+// `change_encoding` is the standard's rule for a `<meta>` that disagrees once the parser has read it.
+use crate::encoding::decoder::Decoder
+use crate::encoding::decoder::decode_all
+use crate::encoding::labels::get_encoding
+use crate::encoding::labels::is_utf16
+use crate::encoding::prescan
+
+pub enum Confidence {
+    Certain,
+    Tentative,
+}
+
+pub struct Sniffed {
+    pub encoding: string,
+    pub confidence: Confidence,
+    // How many leading bytes are a BOM (0 when none). The decoder drops it itself; this is for callers that slice.
+    pub bom_len: int,
+    // Which step decided: "bom", "transport", "prescan" or "default".
+    pub source: string,
+}
+
+impl Sniffed {
+    pub fn is_certain(self) -> bool {
+        match self.confidence {
+            Confidence::Certain => true,
+            Confidence::Tentative => false,
+        }
+    }
+}
+
+/// BOM sniffing: the encoding a leading byte order mark names ("" when none) and the BOM's length.
+pub fn bom_sniff(bytes: Vec<int>) -> Sniffed {
+    let n = bytes.len() as int
+    if n >= 3 && bytes[0] == 239 && bytes[1] == 187 && bytes[2] == 191 {
+        return Sniffed { encoding: "UTF-8", confidence: Confidence::Certain, bom_len: 3, source: "bom" }
+    }
+    if n >= 2 && bytes[0] == 254 && bytes[1] == 255 {
+        return Sniffed { encoding: "UTF-16BE", confidence: Confidence::Certain, bom_len: 2, source: "bom" }
+    }
+    if n >= 2 && bytes[0] == 255 && bytes[1] == 254 {
+        return Sniffed { encoding: "UTF-16LE", confidence: Confidence::Certain, bom_len: 2, source: "bom" }
+    }
+    Sniffed { encoding: "", confidence: Confidence::Tentative, bom_len: 0, source: "" }
+}
+
+/// The encoding sniffing algorithm. `transport` is the charset parameter of the Content-Type header, or "" when
+/// there is none. (The user override, the embedder's hint, a cache and locale-based detection are not inputs.)
+pub fn sniff(bytes: Vec<int>, transport: string) -> Sniffed {
+    let b = bom_sniff(bytes)
+    if b.encoding != "" { return b }
+    let t = get_encoding(transport)
+    if t != "" {
+        return Sniffed { encoding: t, confidence: Confidence::Certain, bom_len: 0, source: "transport" }
+    }
+    let p = prescan::prescan(bytes)
+    if p != "" {
+        return Sniffed { encoding: p, confidence: Confidence::Tentative, bom_len: 0, source: "prescan" }
+    }
+    Sniffed { encoding: "windows-1252", confidence: Confidence::Tentative, bom_len: 0, source: "default" }
+}
+
+/// The outcome of "change the encoding" for a `<meta>` that named `found` while the document is being read as
+/// `current` with a tentative confidence.
+pub struct Change {
+    // The encoding to use from now on (a reparse from the first byte when `reparse`).
+    pub encoding: string,
+    pub reparse: bool,
+    // True when the confidence is now certain.
+    pub certain: bool,
+}
+
+/// change the encoding (13.2.3.5): UTF-16 becomes UTF-8 and x-user-defined becomes windows-1252; the same encoding
+/// as `current` only makes the confidence certain; any other encoding asks for a reparse of the bytes with the new
+/// encoding and certain confidence. A document already read as UTF-16 keeps its encoding.
+pub fn change_encoding(current: string, found: string) -> Change {
+    if is_utf16(current) { return Change { encoding: current, reparse: false, certain: true } }
+    let mut target = found
+    if is_utf16(target) { target = "UTF-8" }
+    if target == "x-user-defined" { target = "windows-1252" }
+    if target == current { return Change { encoding: current, reparse: false, certain: true } }
+    Change { encoding: target, reparse: true, certain: true }
+}
+
+/// The Encoding Standard's "decode" with a fallback: a BOM overrides the label, a label that is not an encoding
+/// falls back to UTF-8 (what XMLHttpRequest text and `<script>` loading do), and an encoding without a decoder
+/// yet falls back to windows-1252. Returns the code points.
+pub fn decode_text(bytes: Vec<int>, label: string) -> Vec<int> {
+    let b = bom_sniff(bytes)
+    let mut name = b.encoding
+    if name == "" { name = get_encoding(label) }
+    if name == "" { name = "UTF-8" }
+    if !Decoder::supports(name) { name = "windows-1252" }
+    decode_all(name, bytes)
+}

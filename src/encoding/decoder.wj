@@ -1,0 +1,138 @@
+// The Encoding Standard's decoders (section 5 onward) behind one streaming `Decoder`: UTF-8, UTF-16LE, UTF-16BE, every
+// single-byte encoding, x-user-defined and the replacement encoding. A decoder keeps its partial-sequence state
+// between `decode` calls, so a byte sequence split at any point decodes the same as the whole. Input is bytes as
+// `Vec<int>`, output is code points as `Vec<int>` (replacement mode puts U+FFFD where the standard reports an
+// error; fatal mode stops and sets `failed`).
+//
+// The multi-byte legacy encodings (gbk, gb18030, Big5, EUC-JP, ISO-2022-JP, Shift_JIS, EUC-KR) have no decoder yet:
+// `Decoder::try_new` returns None for them.
+use crate::encoding::dec_single
+use crate::encoding::dec_utf16
+use crate::encoding::dec_utf8
+use crate::encoding::single_byte::index_for
+
+pub const K_UTF8: int = 0
+pub const K_UTF16: int = 1
+pub const K_SINGLE: int = 2
+pub const K_USER_DEFINED: int = 3
+pub const K_REPLACEMENT: int = 4
+
+pub struct Decoder {
+    pub name: string,
+    pub kind: int,
+    // Fatal mode: the first error stops decoding and sets `failed` (the TextDecoder TypeError case).
+    pub fatal: bool,
+    // Keep a leading U+FEFF in the output instead of stripping it (TextDecoder's ignoreBOM).
+    pub ignore_bom: bool,
+    // True after a `decode` call that hit an error in fatal mode; cleared by the next call.
+    pub failed: bool,
+    // The leading-BOM rule applies to the first output of a stream: this says it has been decided.
+    pub bom_seen: bool,
+    // Single-byte: the index of bytes 0x80..0xFF.
+    pub index: Vec<int>,
+    // UTF-8 state: code point so far, bytes needed, bytes seen, and the allowed range of the next byte.
+    pub u_cp: int,
+    pub u_needed: int,
+    pub u_seen: int,
+    pub u_lower: int,
+    pub u_upper: int,
+    // UTF-16 state: big endian, a pending lead byte (-1 none), a pending lead surrogate (-1 none).
+    pub big: bool,
+    pub w_lead: int,
+    pub w_surr: int,
+    // Replacement: the one error already emitted.
+    pub r_done: bool,
+}
+
+impl Decoder {
+    /// A decoder for the encoding called `name` (an encoding name as `get_encoding` returns it), or None when this
+    /// build has no decoder for it.
+    pub fn try_new(name: string, fatal: bool, ignore_bom: bool) -> Option<Decoder> {
+        let mut kind = -1
+        let mut big = false
+        let mut index: Vec<int> = []
+        if name == "UTF-8" {
+            kind = K_UTF8
+        } else if name == "UTF-16LE" {
+            kind = K_UTF16
+        } else if name == "UTF-16BE" {
+            kind = K_UTF16
+            big = true
+        } else if name == "x-user-defined" {
+            kind = K_USER_DEFINED
+        } else if name == "replacement" {
+            kind = K_REPLACEMENT
+        } else {
+            index = index_for(name)
+            if index.len() == 128 { kind = K_SINGLE }
+        }
+        if kind < 0 { return None }
+        Some(Decoder {
+            name: name, kind: kind, fatal: fatal, ignore_bom: ignore_bom, failed: false, bom_seen: false,
+            index: index, u_cp: 0, u_needed: 0, u_seen: 0, u_lower: 128, u_upper: 191, big: big, w_lead: -1,
+            w_surr: -1, r_done: false,
+        })
+    }
+
+    /// Whether `try_new` would succeed for this name.
+    pub fn supports(name: string) -> bool {
+        match Decoder::try_new(name, false, false) {
+            Some(_) => true,
+            None => false,
+        }
+    }
+
+    /// Forgets every partial sequence and the BOM decision: the decoder is as new again.
+    pub fn reset(self) {
+        self.bom_seen = false
+        self.u_cp = 0
+        self.u_needed = 0
+        self.u_seen = 0
+        self.u_lower = 128
+        self.u_upper = 191
+        self.w_lead = -1
+        self.w_surr = -1
+        self.r_done = false
+    }
+
+    /// Decodes a chunk. With `stream` true the decoder holds an incomplete trailing sequence for the next call;
+    /// with false the input is the end of the stream: an incomplete sequence is an error and the decoder resets.
+    /// A leading BOM of UTF-8 or UTF-16 is dropped unless `ignore_bom`.
+    pub fn decode(self, bytes: Vec<int>, stream: bool) -> Vec<int> {
+        self.failed = false
+        let mut out: Vec<int> = if self.kind == K_UTF8 {
+            dec_utf8::run(self, bytes, stream)
+        } else if self.kind == K_UTF16 {
+            dec_utf16::run(self, bytes, stream)
+        } else if self.kind == K_SINGLE {
+            dec_single::run_single(self, bytes)
+        } else if self.kind == K_USER_DEFINED {
+            dec_single::run_user_defined(self, bytes)
+        } else {
+            dec_single::run_replacement(self, bytes, stream)
+        }
+        if (self.kind == K_UTF8 || self.kind == K_UTF16) && !self.bom_seen && out.len() > 0 {
+            self.bom_seen = true
+            if !self.ignore_bom && out[0] == 65279 {
+                let mut rest: Vec<int> = []
+                let mut i = 1
+                while i < out.len() as int {
+                    rest.push(out[i])
+                    i += 1
+                }
+                out = rest
+            }
+        }
+        if self.failed || !stream { self.reset() }
+        out
+    }
+}
+
+/// Decodes a whole byte sequence in replacement mode: the standard's "decode" for a known encoding but without BOM
+/// sniffing beyond the encoding's own BOM. Empty when no decoder exists for `name`.
+pub fn decode_all(name: string, bytes: Vec<int>) -> Vec<int> {
+    match Decoder::try_new(name, false, false) {
+        Some(d) => d.decode(bytes, false),
+        None => [],
+    }
+}

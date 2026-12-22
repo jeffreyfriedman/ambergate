@@ -1,4 +1,5 @@
 // Percent-encode sets, percent-encode and percent-decode (WHATWG URL Standard section 1.3).
+use crate::encoding::encoder::encode_html
 use crate::url::codepoints::utf8_encode
 use crate::url::codepoints::utf8_decode
 use crate::url::codepoints::pct_byte
@@ -77,6 +78,21 @@ pub fn percent_encode_cp(c: int, set: EncodeSet) -> string {
     let mut out = ""
     for b in utf8_encode(c) {
         out += pct_byte(b)
+    }
+    out
+}
+
+/// "Percent-encode after encoding" (URL Standard 1.3): the code points are encoded with the named encoding's encoder
+/// (a code point it cannot represent becomes its decimal numeric reference), then each byte that is 0x80 or more, or in
+/// the set, is percent-encoded. "UTF-8" gives the same result as `percent_encode_cps`.
+pub fn percent_encode_after_encoding(cps: Vec<int>, encoding: string, set: EncodeSet) -> string {
+    let mut out = ""
+    for b in encode_html(encoding, cps) {
+        if b < 128 && !in_set(set, b) {
+            out += cp_str(b)
+        } else {
+            out += pct_byte(b)
+        }
     }
     out
 }

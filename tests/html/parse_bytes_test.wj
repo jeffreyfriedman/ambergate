@@ -1,0 +1,99 @@
+// Parsing from bytes: sniffing, decoding, and the reparse when a tentative encoding meets a different meta.
+use crate::dom::serialize
+use crate::html::parse_bytes::parse_document_bytes
+use crate::encoding::text::utf8_bytes
+
+fn tree(r: crate::html::parse::ParseResult) -> string { serialize::serialize_children(r.dom, r.root) }
+
+fn bytes_of(prefix: string, tail: Vec<int>) -> Vec<int> {
+    let mut b = utf8_bytes(prefix)
+    for x in tail { b.push(x) }
+    b
+}
+
+@test
+fn utf8_bom_decodes_as_utf8_with_certainty() {
+    let p = parse_document_bytes([0xEF, 0xBB, 0xBF, 0x3C, 0x70, 0x3E, 0xC3, 0xA9], "")
+    assert_eq(p.encoding, "UTF-8")
+    assert_eq(p.certain, true)
+    assert_eq(p.reparsed, false)
+    assert_eq(tree(p.result), "| <html>\n|   <head>\n|   <body>\n|     <p>\n|       \"\u{E9}\"")
+}
+
+@test
+fn transport_charset_decodes_single_byte_text() {
+    let p = parse_document_bytes([0x3C, 0x70, 0x3E, 0xE9], "iso-8859-1")
+    assert_eq(p.encoding, "windows-1252")
+    assert_eq(p.certain, true)
+    assert_eq(tree(p.result), "| <html>\n|   <head>\n|   <body>\n|     <p>\n|       \"\u{E9}\"")
+}
+
+@test
+fn default_is_windows_1252_and_tentative() {
+    let p = parse_document_bytes([0x3C, 0x70, 0x3E, 0x80], "")
+    assert_eq(p.encoding, "windows-1252")
+    assert_eq(p.certain, false)
+    assert_eq(p.source, "default")
+    assert_eq(tree(p.result), "| <html>\n|   <head>\n|   <body>\n|     <p>\n|       \"\u{20AC}\"")
+}
+
+@test
+fn prescan_finds_the_meta_and_no_reparse_is_needed() {
+    let p = parse_document_bytes(bytes_of("<meta charset=koi8-r><p>", [0xC1]), "")
+    assert_eq(p.encoding, "KOI8-R")
+    assert_eq(p.source, "prescan")
+    assert_eq(p.reparsed, false)
+    assert_eq(p.certain, true)
+    assert_eq(tree(p.result), "| <html>\n|   <head>\n|     <meta>\n|       charset=\"koi8-r\"\n|   <body>\n|     <p>\n|       \"\u{430}\"")
+}
+
+@test
+fn a_meta_past_the_prescan_window_reparses_the_document() {
+    let mut pad = ""
+    let mut i = 0
+    while i < 1100 {
+        pad += " "
+        i += 1
+    }
+    let p = parse_document_bytes(bytes_of("<head>" + pad + "<meta charset=koi8-r><p>", [0xC1]), "")
+    assert_eq(p.source, "default")
+    assert_eq(p.reparsed, true)
+    assert_eq(p.encoding, "KOI8-R")
+    assert_eq(p.certain, true)
+    let t = tree(p.result)
+    assert_eq(t.contains("\"\u{430}\""), true)
+}
+
+@test
+fn a_certain_encoding_is_never_changed_by_a_meta() {
+    let p = parse_document_bytes(bytes_of("<meta charset=koi8-r><p>", [0xC1]), "windows-1252")
+    assert_eq(p.encoding, "windows-1252")
+    assert_eq(p.reparsed, false)
+    assert_eq(tree(p.result).contains("\"\u{C1}\""), true)
+}
+
+@test
+fn http_equiv_meta_is_noted_by_the_tree_builder() {
+    let p = parse_document_bytes(utf8_bytes("<meta http-equiv=content-type content=\"text/html; charset=utf-8\"><p>x"), "")
+    assert_eq(p.result.meta_encodings, ["UTF-8"])
+}
+
+@test
+fn a_meta_naming_the_current_encoding_just_makes_it_certain() {
+    let mut pad = ""
+    let mut i = 0
+    while i < 1100 {
+        pad += " "
+        i += 1
+    }
+    let p = parse_document_bytes(utf8_bytes("<head>" + pad + "<meta charset=windows-1252><p>"), "")
+    assert_eq(p.reparsed, false)
+    assert_eq(p.certain, true)
+}
+
+@test
+fn multi_byte_legacy_encodings_fall_back_to_windows_1252_and_say_so() {
+    let p = parse_document_bytes(utf8_bytes("<meta charset=shift_jis><p>x"), "")
+    assert_eq(p.encoding, "Shift_JIS")
+    assert_eq(p.decoded, false)
+}

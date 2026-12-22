@@ -1,0 +1,57 @@
+// The UTF-16LE and UTF-16BE decoders (Encoding Standard 14.1), with their state in the shared `Decoder`.
+use crate::encoding::decoder::Decoder
+
+pub fn run(d: Decoder, bytes: Vec<int>, stream: bool) -> Vec<int> {
+    let mut out: Vec<int> = []
+    let n = bytes.len() as int
+    let mut i = 0
+    while i < n {
+        let b = bytes[i]
+        i += 1
+        if d.w_lead < 0 {
+            d.w_lead = b
+        } else {
+            let mut cu = if d.big { d.w_lead * 256 + b } else { b * 256 + d.w_lead }
+            d.w_lead = -1
+            // A code unit that does not continue a pending lead surrogate reports it, then is read again alone.
+            let mut again = true
+            while again {
+                again = false
+                let mut bad = false
+                if d.w_surr >= 0 {
+                    let lead = d.w_surr
+                    d.w_surr = -1
+                    if cu >= 56320 && cu <= 57343 {
+                        out.push(65536 + (lead - 55296) * 1024 + (cu - 56320))
+                    } else {
+                        bad = true
+                        again = true
+                    }
+                } else if cu >= 55296 && cu <= 56319 {
+                    d.w_surr = cu
+                } else if cu >= 56320 && cu <= 57343 {
+                    bad = true
+                } else {
+                    out.push(cu)
+                }
+                if bad {
+                    if d.fatal {
+                        d.failed = true
+                        return out
+                    }
+                    out.push(65533)
+                }
+            }
+        }
+    }
+    if !stream && (d.w_lead >= 0 || d.w_surr >= 0) {
+        d.w_lead = -1
+        d.w_surr = -1
+        if d.fatal {
+            d.failed = true
+            return out
+        }
+        out.push(65533)
+    }
+    out
+}
