@@ -1,0 +1,10 @@
+target: css-parser
+seed: 5150
+iteration: 11416
+kind: css-value-round-trip
+context: 
+base: 
+scripting: false
+detail: parse, serialize, parse changed the values: [" ",["hash","-0red","id"]," ",["hash","_Red","id"]," ","#",["at-keyword","import"]," ",["url","x"],";",".",["ident","red"]," ",["hash","rêd","id"]," ",["hash", then [" ",["hash","-0red","unrestricted"]," ",["hash","_Red","id"]," ","#",["at-keyword","import"]," ",["url","x"],";",".",["ident","red"]," ",["hash","rêd","id"]," 
+---
+#\-

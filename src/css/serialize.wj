@@ -94,7 +94,8 @@ pub fn serialize_token(t: Token) -> string {
         Token::Ident(s) => serialize_ident(s),
         Token::Function(s) => "${serialize_ident(s)}(",
         Token::AtKeyword(s) => "@${serialize_ident(s)}",
-        Token::Hash { value, is_id } => "#${serialize_name(value, false)}",
+        // An id hash must come back as an id, so its name follows the identifier-start rules.
+        Token::Hash { value, is_id } => "#${serialize_name(value, is_id)}",
         Token::Str(s) => serialize_string(s),
         Token::BadString => "\"\n",
         Token::Url(s) => "url(${serialize_url_body(s)})",

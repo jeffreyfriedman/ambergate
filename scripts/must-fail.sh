@@ -95,5 +95,6 @@ run_mutant src/fuzz/minimize.wj 'checks += 1
 run_mutant src/fuzz/rng.wj '(self.src.next_u31() / 64) % n' 'self.src.next_u31() % 4' fuzz-rng-loses-range tests/fuzz
 run_mutant src/fuzz/casefile.wj 'let input = text[at + 5..]' 'let input = text[at + 4..]' fuzz-casefile-input-offset tests/fuzz
 run_mutant src/extract/markdown.wj 'if strike_depth == 0 {' 'if true {' markdown-nested-strike-fence tests/fuzz
+run_mutant src/css/serialize.wj '"#${serialize_name(value, is_id)}"' '"#${serialize_name(value, false)}"' css-id-hash-start-escape tests/css
 if [ "$FAIL" -ne 0 ]; then echo "must-fail gate: FAILED"; exit 1; fi
 echo "must-fail gate: ok"
