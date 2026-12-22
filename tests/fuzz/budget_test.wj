@@ -11,7 +11,7 @@ use crate::html::tree_sites
 fn result(site: int, steps: int, tokens: int) -> ParseResult {
     let mut per = tree_sites::zeros()
     per[site] = steps
-    ParseResult { dom: Document::new(), root: NodeId::none(), errors: [], scan_steps: steps, site_steps: per, tokens: tokens }
+    ParseResult { dom: Document::new(), root: NodeId::none(), errors: [], scan_steps: steps, site_steps: per, tokens: tokens, meta_encodings: [] }
 }
 
 fn real_known() -> Vec<known::Known> {
