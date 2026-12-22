@@ -4,6 +4,7 @@
 use crate::css::chars::ascii_lower
 use crate::css::sel_input::{P, NsMap, MODE_STRICT, MODE_FORGIVING, MODE_RELATIVE, MAX_NESTING, is_bad}
 use crate::css::sel_pseudo
+use crate::css::serialize::serialize_tokens
 use crate::css::selector::*
 use crate::css::token::Token
 
@@ -63,6 +64,7 @@ pub fn parse_list(p: P, mode: int) -> Option<Vec<Complex>> {
                 if mode != MODE_FORGIVING { return None }
                 p.pos = start
                 if !skip_item(p) { return None }
+                out.push(unparsed_item(p.toks, start, p.pos))
             },
         }
         match p.peek() {
@@ -97,6 +99,18 @@ fn skip_item(p: P) -> bool {
         p.bump()
     }
     true
+}
+
+// A forgiving-list item that did not parse, kept as its serialized text so the list serializes back unchanged.
+fn unparsed_item(all: Vec<Token>, start: int, end: int) -> Complex {
+    let mut toks: Vec<Token> = []
+    let mut i = start
+    while i < end {
+        toks.push(all[i])
+        i += 1
+    }
+    let text = serialize_tokens(toks).trim()
+    Complex { compounds: [Compound { simples: [Simple::Unparsed(text)] }], combs: [], rel: COMB_NONE }
 }
 
 fn comb_of(t: Token) -> int {

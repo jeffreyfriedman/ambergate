@@ -362,5 +362,6 @@ fn match_simple(ctx: MatchCtx, s: Simple, el: NodeId) -> bool {
             ctx.states.has_state(doc, el, "${name}(${args})")
         },
         Simple::PseudoElement { name, has_args, args, list } => false,
+        Simple::Unparsed(text) => false,
     }
 }

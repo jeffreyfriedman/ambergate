@@ -71,6 +71,8 @@ pub enum Simple {
     // Pseudo-elements are kept but never match an element. `args` is serialized text, `list` the selector
     // argument of ::slotted().
     PseudoElement { name: string, has_args: bool, args: string, list: Vec<Complex> },
+    // An invalid item of a forgiving list (:is(), :where()): kept as its serialized text, never matches, no specificity.
+    Unparsed(string),
 }
 
 pub struct Compound {

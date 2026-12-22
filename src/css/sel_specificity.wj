@@ -43,5 +43,6 @@ pub fn of_simple(s: Simple) -> Specificity {
         Simple::Dir(v) => class_like(),
         Simple::Functional { name, args } => class_like(),
         Simple::PseudoElement { name, has_args, args, list } => Specificity { a: 0, b: 0, c: 1 }.add(of_list(list)),
+        Simple::Unparsed(text) => Specificity::zero(),
     }
 }

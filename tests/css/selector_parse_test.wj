@@ -56,7 +56,7 @@ fn functional_pseudos() {
     assert_eq(ser(":not()"), "INVALID")
     assert_eq(ser(":has(> a)"), ":has(> a)")
     assert_eq(ser(":has(:has(a))"), "INVALID")
-    assert_eq(ser(":nth-child(2n+1 of .a)"), ":nth-child(2n + 1 of .a)")
+    assert_eq(ser(":nth-child(2n+1 of .a)"), ":nth-child(2n+1 of .a)")
     assert_eq(ser(":nth-child(n)"), ":nth-child(n)")
 }
 

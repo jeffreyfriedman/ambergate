@@ -70,8 +70,8 @@ pub fn nth_text(a: int, b: int) -> string {
     if a == 1 { out = "n" }
     else if a == -1 { out = "-n" }
     else { out = "${a}n" }
-    if b > 0 { out = "${out} + ${b}" }
-    else if b < 0 { out = "${out} - ${0 - b}" }
+    if b > 0 { out = "${out}+${b}" }
+    else if b < 0 { out = "${out}-${0 - b}" }
     out
 }
 
@@ -112,6 +112,7 @@ pub fn serialize_simple(s: Simple) -> string {
         },
         Simple::Dir(v) => ":dir(${v})",
         Simple::Functional { name, args } => ":${name}(${args})",
+        Simple::Unparsed(text) => text,
         Simple::PseudoElement { name, has_args, args, list } => {
             if has_args {
                 if list.len() > 0 { "::${name}(${serialize_list(list)})" } else { "::${name}(${args})" }
