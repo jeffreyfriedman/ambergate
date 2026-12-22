@@ -20,7 +20,7 @@ WPT_COMMIT="db49fbe837e09ba20962e232f6cd5c5085e5cde3"
 CSS_PARSING_TESTS_COMMIT="203ce36bffd617db7f118c551e32794561fb273d"
 CSS_PARSING_FILES="An+B blocks_contents component_value_list declaration_list one_component_value one_declaration one_rule rule_list stylesheet stylesheet_bytes"
 WPT_DIRS="html/syntax/parsing/resources url/resources encoding/resources"
-SELECTORS_PATHS="css/selectors/parsing dom/nodes/selectors.js dom/nodes/ParentNode-querySelector-All-content.html dom/nodes/ParentNode-querySelector-All.js"
+SELECTORS_PATHS="css/selectors/parsing dom/nodes/selectors.js dom/nodes/ParentNode-querySelector-All-content.html dom/nodes/ParentNode-querySelector-All.js dom/nodes/ParentNode-querySelector-All.html"
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CACHE="$ROOT/.cache/conformance"

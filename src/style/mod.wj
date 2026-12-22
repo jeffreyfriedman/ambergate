@@ -6,5 +6,6 @@
 pub mod dom_state
 pub mod matcher
 pub mod query
+pub mod sel_conformance
 pub mod state
 pub mod testkit

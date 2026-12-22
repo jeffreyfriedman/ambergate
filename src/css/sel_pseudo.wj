@@ -64,7 +64,8 @@ fn last_pseudo_element(so_far: Vec<Simple>) -> Option<string> {
 }
 
 // Classes, ids and attribute selectors may not follow a pseudo-element.
-pub fn may_follow_plain(so_far: Vec<Simple>) -> bool {
+pub fn may_follow_plain(restrict: bool, so_far: Vec<Simple>) -> bool {
+    if restrict { return false }
     match last_pseudo_element(so_far) {
         Some(_) => false,
         None => true,
@@ -196,6 +197,14 @@ fn element_function(p: P, name: string, so_far: Vec<Simple>) -> Step {
 }
 
 fn class_function(p: P, name: string, so_far: Vec<Simple>) -> Step {
+    let saved = p.restrict
+    if last_pseudo_element(so_far).is_some() { p.restrict = true }
+    let step = class_function_inner(p, name, so_far)
+    p.restrict = saved
+    step
+}
+
+fn class_function_inner(p: P, name: string, so_far: Vec<Simple>) -> Step {
     if !class_allowed(so_far, name) { return Step::Fail }
     if name == "is" || name == "where" {
         return logical(p, name, MODE_FORGIVING, false, false)

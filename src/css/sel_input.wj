@@ -44,22 +44,38 @@ pub struct P {
     pub compound_only: bool,
     // Inside :has(): another :has() is invalid.
     pub in_has: bool,
+    // Inside a functional pseudo-class that follows a pseudo-element: no ids, classes or attribute selectors.
+    pub restrict: bool,
+    // The source code points and each token's [start, end) span in them (empty when built from tokens), so an
+    // unparsed forgiving-list item can be kept exactly as written.
+    pub src: Vec<int>,
+    pub starts: Vec<int>,
+    pub ends: Vec<int>,
 }
 
 impl P {
     pub fn from_text(text: string, ns: NsMap) -> P {
+        let sp = lexer::tokenize_spanned(text)
         let mut toks: Vec<Token> = []
-        for t in lexer::tokenize(text) {
-            match t {
+        let mut starts: Vec<int> = []
+        let mut ends: Vec<int> = []
+        let mut i = 0
+        while i < sp.toks.len() as int {
+            match sp.toks[i] {
                 Token::ParseError(_) => {},
-                _ => toks.push(t),
+                t => {
+                    toks.push(t)
+                    starts.push(sp.starts[i])
+                    ends.push(sp.ends[i])
+                },
             }
+            i += 1
         }
-        P { toks: toks, pos: 0, ns: ns, depth: 0, compound_only: false, in_has: false }
+        P { toks: toks, pos: 0, ns: ns, depth: 0, compound_only: false, in_has: false, restrict: false, src: sp.cps, starts: starts, ends: ends }
     }
 
     pub fn from_tokens(toks: Vec<Token>, ns: NsMap) -> P {
-        P { toks: toks, pos: 0, ns: ns, depth: 0, compound_only: false, in_has: false }
+        P { toks: toks, pos: 0, ns: ns, depth: 0, compound_only: false, in_has: false, restrict: false, src: [], starts: [], ends: [] }
     }
 
     pub fn peek(self) -> Token { self.peek_at(0) }

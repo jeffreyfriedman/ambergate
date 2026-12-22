@@ -1,5 +1,6 @@
-//! CSS parsing per CSS Syntax Level 3: the tokenizer, rules, declarations, at-rules, An+B and serialization. Selectors and
-//! property value grammars follow; deciding which rule wins belongs to `style`.
+//! CSS parsing per CSS Syntax Level 3: the tokenizer, rules, declarations, at-rules, An+B and serialization, plus
+//! Selectors Level 4 (`selector` data model, `sel_*` parser, serializer and specificity). Property value grammars
+//! follow; matching selectors against the DOM and deciding which rule wins belong to `style`.
 
 pub mod anb
 pub mod chars
@@ -14,6 +15,7 @@ pub mod lexer
 pub mod parse
 pub mod parse_decl
 pub mod parse_rule
+pub mod sel_conformance
 pub mod sel_input
 pub mod sel_parse
 pub mod sel_pseudo

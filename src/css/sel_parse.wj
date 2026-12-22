@@ -1,10 +1,10 @@
 // Selector grammar (Selectors Level 4, sections 3 and 4) over the CSS token stream: lists, complex selectors with
 // their combinators, compounds, type and universal selectors with namespaces, ids, classes and attributes. Pseudo-class
 // and pseudo-element syntax is in sel_pseudo.
-use crate::css::chars::ascii_lower
+use crate::css::chars::{ascii_lower, push_cp}
 use crate::css::sel_input::{P, NsMap, MODE_STRICT, MODE_FORGIVING, MODE_RELATIVE, MAX_NESTING, is_bad}
 use crate::css::sel_pseudo
-use crate::css::serialize::serialize_tokens
+use crate::css::serialize::serialize_token
 use crate::css::selector::*
 use crate::css::token::Token
 
@@ -64,7 +64,7 @@ pub fn parse_list(p: P, mode: int) -> Option<Vec<Complex>> {
                 if mode != MODE_FORGIVING { return None }
                 p.pos = start
                 if !skip_item(p) { return None }
-                out.push(unparsed_item(p.toks, start, p.pos))
+                out.push(unparsed_item(p.toks, p.src, p.starts, p.ends, start, p.pos))
             },
         }
         match p.peek() {
@@ -75,25 +75,27 @@ pub fn parse_list(p: P, mode: int) -> Option<Vec<Complex>> {
     Some(out)
 }
 
-// Skips to the next top-level comma or ")" (not consumed). False when a bad token makes the list unusable.
+// Skips to the next top-level comma or ")" (not consumed). False when a bad token makes the list unusable, or
+// when a block opened inside the item is still open at the end of the input.
 fn skip_item(p: P) -> bool {
-    let mut depth = 0
+    // Open blocks, innermost last: 0 parenthesis or function, 1 square bracket, 2 curly brace.
+    let mut open: Vec<int> = []
     loop {
         let t = p.peek()
         if is_bad(t) { return false }
         match t {
-            Token::Eof => { return true },
-            Token::Comma => { if depth == 0 { return true } },
+            Token::Eof => { return open.len() == 0 },
+            Token::Comma => { if open.len() == 0 { return true } },
             Token::RParen => {
-                if depth == 0 { return true }
-                depth -= 1
+                if open.len() == 0 { return true }
+                if open[open.len() - 1] == 0 { open.pop() }
             },
-            Token::LParen => { depth += 1 },
-            Token::Function(_) => { depth += 1 },
-            Token::LBracket => { depth += 1 },
-            Token::LBrace => { depth += 1 },
-            Token::RBracket => { if depth > 0 { depth -= 1 } },
-            Token::RBrace => { if depth > 0 { depth -= 1 } },
+            Token::LParen => { open.push(0) },
+            Token::Function(_) => { open.push(0) },
+            Token::LBracket => { open.push(1) },
+            Token::LBrace => { open.push(2) },
+            Token::RBracket => { if open.len() > 0 && open[open.len() - 1] == 1 { open.pop() } },
+            Token::RBrace => { if open.len() > 0 && open[open.len() - 1] == 2 { open.pop() } },
             _ => {},
         }
         p.bump()
@@ -101,15 +103,34 @@ fn skip_item(p: P) -> bool {
     true
 }
 
+// The tokens as written, with no separator comments: an unparsed item serializes as-is.
+fn raw_text(toks: Vec<Token>) -> string {
+    let mut out = ""
+    for t in toks { out = "${out}${serialize_token(t)}" }
+    out
+}
+
 // A forgiving-list item that did not parse, kept as its serialized text so the list serializes back unchanged.
-fn unparsed_item(all: Vec<Token>, start: int, end: int) -> Complex {
-    let mut toks: Vec<Token> = []
-    let mut i = start
-    while i < end {
-        toks.push(all[i])
-        i += 1
+fn unparsed_item(all: Vec<Token>, src: Vec<int>, starts: Vec<int>, ends: Vec<int>, start: int, end: int) -> Complex {
+    let mut text = ""
+    if end > start {
+        if starts.len() > 0 {
+            let mut i = starts[start]
+            while i < ends[end - 1] {
+                text = push_cp(text, src[i])
+                i += 1
+            }
+        } else {
+            let mut toks: Vec<Token> = []
+            let mut i = start
+            while i < end {
+                toks.push(all[i])
+                i += 1
+            }
+            text = raw_text(toks)
+        }
     }
-    let text = serialize_tokens(toks).trim()
+    text = text.trim()
     Complex { compounds: [Compound { simples: [Simple::Unparsed(text)] }], combs: [], rel: COMB_NONE }
 }
 
@@ -193,13 +214,13 @@ fn parse_simple(p: P, first: bool, so_far: Vec<Simple>) -> Step {
         Token::Ident(_) => parse_type(p, first),
         Token::Function(_) => Step::Done,
         Token::Hash { value, is_id } => {
-            if !is_id || !sel_pseudo::may_follow_plain(so_far) { return Step::Fail }
+            if !is_id || !sel_pseudo::may_follow_plain(p.restrict, so_far) { return Step::Fail }
             p.bump()
             Step::Got(Simple::Id(value))
         },
         Token::Delim(c) => {
             if c == 42 || c == 124 { return parse_type(p, first) }
-            if !sel_pseudo::may_follow_plain(so_far) { return Step::Fail }
+            if !sel_pseudo::may_follow_plain(p.restrict, so_far) { return Step::Fail }
             if c == 46 {
                 match p.peek_at(1) {
                     Token::Ident(name) => {
@@ -217,7 +238,7 @@ fn parse_simple(p: P, first: bool, so_far: Vec<Simple>) -> Step {
             }
         },
         Token::LBracket => {
-            if !sel_pseudo::may_follow_plain(so_far) { return Step::Fail }
+            if !sel_pseudo::may_follow_plain(p.restrict, so_far) { return Step::Fail }
             parse_attr(p)
         },
         Token::Colon => sel_pseudo::parse_pseudo(p, so_far),
@@ -293,6 +314,8 @@ fn parse_type(p: P, first: bool) -> Step {
         Token::Delim(c) => {
             if c != 42 { return Step::Fail }
             p.bump()
+            // With no default namespace declared, `*|*` selects exactly what `*` does; keep the shorter form.
+            if ns.kind == NS_ANY && !p.ns.has_default { ns = Ns { kind: NS_NONE, prefix: "", uri: "" } }
             Step::Got(Simple::Universal { ns: ns })
         },
         _ => Step::Fail,

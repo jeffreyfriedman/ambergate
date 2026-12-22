@@ -1,0 +1,98 @@
+// WPT css/selectors/parsing conformance, one @test per file. Run tools/fetch-conformance.sh selectors first.
+// `cases` is the exact number of expanded cases and `skipped` the calls with non-literal arguments (see
+// crate::css::sel_conformance for what is counted). Floors are ratchets: raise, never lower.
+use crate::css::sel_conformance as runner
+
+fn check(file: string, cases: int, floor: int) {
+    let r = runner::run_file(file)
+    assert_eq(r.cases, cases)
+    assert(r.passed >= floor)
+}
+
+@test
+fn conformance_invalid_pseudos() { check("invalid-pseudos.html", 12, 12) }
+
+@test
+fn conformance_parse_anplusb() { check("parse-anplusb.html", 112, 112) }
+
+@test
+fn conformance_parse_attribute() { check("parse-attribute.html", 16, 16) }
+
+@test
+fn conformance_parse_child() { check("parse-child.html", 2, 2) }
+
+@test
+fn conformance_parse_class() { check("parse-class.html", 4, 4) }
+
+@test
+fn conformance_parse_descendant() { check("parse-descendant.html", 3, 3) }
+
+@test
+fn conformance_parse_focus_visible() { check("parse-focus-visible.html", 3, 3) }
+
+@test
+fn conformance_parse_has_disallow_nesting_has_inside_has() { check("parse-has-disallow-nesting-has-inside-has.html", 1, 1) }
+
+@test
+fn conformance_parse_has_forgiving_selector() { check("parse-has-forgiving-selector.html", 3, 3) }
+
+@test
+fn conformance_parse_has() { check("parse-has.html", 29, 29) }
+
+@test
+fn conformance_parse_heading() { check("parse-heading.html", 28, 28) }
+
+@test
+fn conformance_parse_id() { check("parse-id.html", 3, 3) }
+
+@test
+fn conformance_parse_is_where() { check("parse-is-where.html", 45, 45) }
+
+@test
+fn conformance_parse_is() { check("parse-is.html", 6, 6) }
+
+@test
+fn conformance_parse_not() { check("parse-not.html", 26, 26) }
+
+@test
+fn conformance_parse_part() { check("parse-part.html", 32, 32) }
+
+@test
+fn conformance_parse_sibling() { check("parse-sibling.html", 3, 3) }
+
+@test
+fn conformance_parse_slotted() { check("parse-slotted.html", 19, 19) }
+
+@test
+fn conformance_parse_state() { check("parse-state.html", 24, 24) }
+
+@test
+fn conformance_parse_universal() { check("parse-universal.html", 3, 3) }
+
+@test
+fn conformance_parse_where() { check("parse-where.html", 6, 6) }
+
+// Every file together: the extraction must find all 380 cases and pass them all.
+@test
+fn conformance_total() {
+    let mut cases = 0
+    let mut passed = 0
+    for f in runner::files() {
+        let r = runner::run_file(f)
+        cases += r.cases
+        passed += r.passed
+    }
+    assert_eq(cases, 380)
+    assert(passed >= 380)
+}
+
+// The extractor itself, on text that needs no fetched data.
+@test
+fn extractor_reads_literals_and_expands() {
+    let text = "test_valid_selector('a  b', 'a b'); test_invalid_selector(\"a >\"); assert_valid(true, \"{}(x)\", null, \"d\"); test_valid_selector(f(x));"
+    let r = runner::run_text("inline.html", text)
+    assert_eq(r.calls, 4)
+    assert_eq(r.skipped, 1)
+    assert_eq(r.cases, 4)
+    assert_eq(r.passed, 4)
+}

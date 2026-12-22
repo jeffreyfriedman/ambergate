@@ -1,0 +1,280 @@
+//! WPT css/selectors/parsing conformance, extracted mechanically from the pinned HTML test files (fetch them
+//! with tools/fetch-conformance.sh selectors).
+//!
+//! What is counted. The runner scans each file for calls of the parsing helpers it defines or uses and reads
+//! their literal arguments with `crate::conformance::js_lit`:
+//!   test_valid_selector(sel[, expected])           kind valid
+//!   test_valid_forgiving_selector(sel[, expected]) kind forgiving (valid only because the list is forgiving)
+//!   test_invalid_selector(sel)                     kind invalid
+//!   assert_valid(valid, pattern, expected, desc)   expands to `:is` and `:where`, two cases
+//!   assert_selector_serializes_to(src, expected), assert_invalid_selector(src), expanded over the sources of
+//!   run_tests_on_anplusb_selector(src) when the arguments are `source + '...'`
+//! One expanded call is one case. A call whose arguments are not literals is counted as skipped, never as a
+//! pass. A case passes when: an invalid selector fails to parse; a valid or forgiving selector parses, serializes
+//! to the expected text (the selector itself unless the test names another, or any of an array), and parsing that
+//! serialization again gives the same text. Files named *.tentative.html are not part of the run.
+//! Not checked: CSS.supports() results and insertRule behavior beyond the parse outcome.
+use std::fs
+use crate::conformance::cache::suite_dir
+use crate::conformance::js_lit::Reader
+use crate::css::chars::{is_ident_char, is_ident_start}
+use crate::css::sel_parse::parse_selector_list
+use crate::css::sel_serialize::serialize_list
+
+pub const KIND_VALID: int = 1
+pub const KIND_INVALID: int = 2
+pub const KIND_FORGIVING: int = 3
+
+// Marks "source + " in an argument; replaced by each source of run_tests_on_anplusb_selector.
+pub const SOURCE_MARK: string = "\u{1}"
+
+pub struct Case {
+    pub kind: int,
+    pub selector: string,
+    pub expected: Vec<string>,
+    pub pseudo_pair: bool,
+}
+
+pub struct Arg {
+    pub kind: int,
+    pub text: string,
+    pub list: Vec<string>,
+}
+
+pub struct FileResult {
+    pub file: string,
+    pub calls: int,
+    pub skipped: int,
+    pub cases: int,
+    pub passed: int,
+    pub failures: Vec<string>,
+}
+
+pub struct Extracted {
+    pub raw: Vec<Case>,
+    pub sources: Vec<string>,
+    pub calls: int,
+    pub skipped: int,
+}
+
+pub fn cache_dir() -> Result<string, string> { suite_dir("selectors") }
+
+pub fn files() -> Vec<string> {
+    ["invalid-pseudos.html", "parse-anplusb.html", "parse-attribute.html", "parse-child.html", "parse-class.html",
+     "parse-descendant.html", "parse-focus-visible.html", "parse-has-disallow-nesting-has-inside-has.html",
+     "parse-has-forgiving-selector.html", "parse-has.html", "parse-heading.html", "parse-id.html",
+     "parse-is-where.html", "parse-is.html", "parse-not.html", "parse-part.html", "parse-sibling.html",
+     "parse-slotted.html", "parse-state.html", "parse-universal.html", "parse-where.html"]
+}
+
+fn is_helper(name: string) -> bool {
+    name == "test_valid_selector" || name == "test_valid_forgiving_selector" || name == "test_invalid_selector"
+        || name == "assert_valid" || name == "assert_selector_serializes_to" || name == "assert_invalid_selector"
+        || name == "run_tests_on_anplusb_selector"
+}
+
+fn fail_arg() -> Arg { Arg { kind: 0, text: "", list: [] } }
+
+// Arg kinds: 0 not a literal, 1 string, 2 null, 3 true, 4 false, 5 array of strings.
+fn read_arg(r: Reader) -> Arg {
+    r.skip_ws()
+    match r.str_array() {
+        Some(list) => return Arg { kind: 5, text: "", list: list },
+        None => {},
+    }
+    let c = r.peek()
+    if c == 34 || c == 39 || c == 96 {
+        let mut text = r.read_string() ?? ""
+        loop {
+            r.skip_ws()
+            if r.peek() != 43 { break }
+            r.pos += 1
+            match r.read_string() {
+                Some(more) => text = "${text}${more}",
+                None => return fail_arg(),
+            }
+        }
+        return Arg { kind: 1, text: text, list: [] }
+    }
+    let w = r.word()
+    if w == "null" { return Arg { kind: 2, text: "", list: [] } }
+    if w == "true" { return Arg { kind: 3, text: "", list: [] } }
+    if w == "false" { return Arg { kind: 4, text: "", list: [] } }
+    if w == "source" {
+        if !r.eat(43) { return fail_arg() }
+        match r.read_string() {
+            Some(s) => return Arg { kind: 1, text: "${SOURCE_MARK}${s}", list: [] },
+            None => return fail_arg(),
+        }
+    }
+    fail_arg()
+}
+
+fn preceded_by_function(r: Reader, start: int) -> bool {
+    let mut i = start - 1
+    while i >= 0 && (r.cps[i] == 32 || r.cps[i] == 10 || r.cps[i] == 9) { i -= 1 }
+    let word = [102, 117, 110, 99, 116, 105, 111, 110]
+    if i < 7 { return false }
+    let mut k = 0
+    while k < 8 {
+        if r.cps[i - 7 + k] != word[k] { return false }
+        k += 1
+    }
+    true
+}
+
+fn expected_of(selector: string, a: Arg) -> Vec<string> {
+    if a.kind == 1 { return [a.text] }
+    if a.kind == 5 { return a.list }
+    [selector]
+}
+
+pub fn extract(text: string) -> Extracted {
+    let mut r = Reader::new(text)
+    let mut out = Extracted { raw: [], sources: [], calls: 0, skipped: 0 }
+    while !r.at_end() {
+        let c = r.peek()
+        if !is_ident_start(c) {
+            r.pos += 1
+            continue
+        }
+        let start = r.pos
+        let before = if start > 0 { r.cps[start - 1] } else { -1 }
+        let name = r.word()
+        if is_ident_char(before) || before == 46 || !is_helper(name) || preceded_by_function(r, start) { continue }
+        if !r.eat(40) { continue }
+        out.calls += 1
+        let a1 = read_arg(r)
+        if a1.kind == 0 {
+            out.skipped += 1
+            continue
+        }
+        let mut a2 = Arg { kind: 2, text: "", list: [] }
+        let mut a3 = Arg { kind: 2, text: "", list: [] }
+        if r.eat(44) {
+            r.skip_ws()
+            if r.peek() != 41 { a2 = read_arg(r) }
+        }
+        if name == "assert_valid" {
+            if a2.kind == 0 || !r.eat(44) {
+                out.skipped += 1
+                continue
+            }
+            a3 = read_arg(r)
+            if a3.kind == 0 || a2.kind != 1 {
+                out.skipped += 1
+                continue
+            }
+        }
+        if name == "run_tests_on_anplusb_selector" {
+            if a1.kind == 1 { out.sources.push(a1.text) } else { out.skipped += 1 }
+        } else if name == "test_invalid_selector" || name == "assert_invalid_selector" {
+            if a1.kind == 1 { out.raw.push(Case { kind: KIND_INVALID, selector: a1.text, expected: [], pseudo_pair: false }) }
+            else { out.skipped += 1 }
+        } else if name == "test_valid_selector" || name == "test_valid_forgiving_selector" {
+            if a1.kind != 1 || a2.kind == 0 {
+                out.skipped += 1
+                continue
+            }
+            let kind = if name == "test_valid_selector" { KIND_VALID } else { KIND_FORGIVING }
+            out.raw.push(Case { kind: kind, selector: a1.text, expected: expected_of(a1.text, a2), pseudo_pair: false })
+        } else if name == "assert_selector_serializes_to" {
+            if a1.kind != 1 || a2.kind != 1 {
+                out.skipped += 1
+                continue
+            }
+            out.raw.push(Case { kind: KIND_VALID, selector: a1.text, expected: [a2.text], pseudo_pair: false })
+        } else if name == "assert_valid" {
+            // a1 is the validity flag, a2 the pattern, a3 the expected pattern (or null).
+            if a1.kind != 3 && a1.kind != 4 {
+                out.skipped += 1
+                continue
+            }
+            let kind = if a1.kind == 3 { KIND_VALID } else { KIND_FORGIVING }
+            let pattern = a2.text
+            let want = if a3.kind == 1 { a3.text } else { pattern }
+            out.raw.push(Case { kind: kind, selector: pattern, expected: [want], pseudo_pair: true })
+        }
+    }
+    out
+}
+
+// Expands pseudo pairs (`{}` as :is and :where) and anplusb sources into concrete cases.
+pub fn expand(x: Extracted) -> Vec<Case> {
+    let mut out: Vec<Case> = []
+    for c in x.raw {
+        let mut variants: Vec<Case> = []
+        if c.pseudo_pair {
+            for p in [":is", ":where"] {
+                variants.push(Case { kind: c.kind, selector: c.selector.replace("{}", p), expected: [c.expected[0].replace("{}", p)], pseudo_pair: false })
+            }
+        } else {
+            variants.push(c)
+        }
+        for v in variants {
+            if v.selector.contains(SOURCE_MARK) {
+                for s in x.sources {
+                    let mut want: Vec<string> = []
+                    for e in v.expected { want.push(e.replace(SOURCE_MARK, s)) }
+                    out.push(Case { kind: v.kind, selector: v.selector.replace(SOURCE_MARK, s), expected: want, pseudo_pair: false })
+                }
+            } else {
+                out.push(v)
+            }
+        }
+    }
+    out
+}
+
+fn listed(items: Vec<string>, s: string) -> bool {
+    for i in items { if i == s { return true } }
+    false
+}
+
+// None when the case passes, else a one-line reason.
+pub fn judge(c: Case) -> Option<string> {
+    match parse_selector_list(c.selector) {
+        None => {
+            if c.kind == KIND_INVALID { return None }
+            Some("${c.selector}: rejected, expected accepted")
+        },
+        Some(list) => {
+            if c.kind == KIND_INVALID { return Some("${c.selector}: accepted, expected rejected") }
+            let text = serialize_list(list)
+            if !listed(c.expected, text) { return Some("${c.selector}: serialized ${text}, expected ${c.expected.join(" | ")}") }
+            match parse_selector_list(text) {
+                None => Some("${c.selector}: serialization ${text} does not reparse"),
+                Some(again) => {
+                    if serialize_list(again) != text { Some("${c.selector}: ${text} does not round-trip") } else { None }
+                },
+            }
+        },
+    }
+}
+
+pub fn run_text(file: string, text: string) -> FileResult {
+    let x = extract(text)
+    let mut res = FileResult { file: file, calls: x.calls, skipped: x.skipped, cases: 0, passed: 0, failures: [] }
+    for c in expand(x) {
+        res.cases += 1
+        match judge(c) {
+            None => { res.passed += 1 },
+            Some(why) => res.failures.push(why),
+        }
+    }
+    res
+}
+
+// A missing file reports zero cases and a failure line, so callers asserting the case count go red.
+pub fn run_file(file: string) -> FileResult {
+    let dir = match cache_dir() {
+        Ok(d) => d,
+        Err(e) => return FileResult { file: file, calls: 0, skipped: 0, cases: 0, passed: 0, failures: [e] },
+    }
+    let text = fs::read_to_string("${dir}/css/selectors/parsing/${file}").unwrap_or("")
+    run_text(file, text)
+}
+
+pub fn report_line(r: FileResult) -> string {
+    "${r.file}: ${r.passed}/${r.cases} (calls ${r.calls}, skipped ${r.skipped})"
+}

@@ -82,7 +82,7 @@ pub fn serialize_simple(s: Simple) -> string {
         Simple::Class(n) => ".${serialize_ident(n)}",
         Simple::Id(n) => "#${serialize_ident(n)}",
         Simple::Attr { ns, name, op, value, mode } => {
-            let mut out = "[${ns_prefix(ns)}${serialize_ident(name)}"
+            let mut out = "[${if ns.kind == NS_NULL { "" } else { ns_prefix(ns) }}${serialize_ident(name)}"
             if op != OP_EXISTS {
                 out = "${out}${op_text(op)}${serialize_string(value)}"
                 if mode == CASE_INSENSITIVE { out = "${out} i" }

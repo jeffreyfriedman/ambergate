@@ -1,0 +1,276 @@
+//! WPT dom/nodes selector conformance over the DOM: the invalid and valid selector tables of selectors.js run
+//! against the test document ParentNode-querySelector-All-content.html, as ParentNode-querySelector-All.html runs
+//! them. Fetch the data with tools/fetch-conformance.sh selectors.
+//!
+//! What is counted. The tables are read from the pinned selectors.js with `crate::conformance::js_lit`. The
+//! document is parsed by our HTML parser, then setupSpecialElements is replayed on #root (null and undefined
+//! elements, the namespace test divs, a namespaced `title` attribute) and #target is the target state. The run
+//! is for an HTML document (docType "html") and testType TEST_QSA:
+//!   invalid   each entry of invalidSelectors: querySelector and querySelectorAll both give a SyntaxError
+//!   document  each validSelectors entry flagged TEST_QSA: querySelectorAll on the document returns exactly the
+//!             expected ids in tree order and querySelector returns the first (or nothing)
+//!   element   the same on #root, with a deep clone of #root marked data-clone appended to the body after the
+//!             document cases, so a
+//!             result outside the root fails
+//!   matches   each validSelectors entry flagged TEST_MATCH: matches() is true for every expected element
+//! Entries whose `exclude` list names the context ("document", "element") or "html" are not counted, as in the
+//! WPT runner. The scopedSelectors table (find/matches with a context node) and the fragment, detached and XHTML
+//! contexts are not run.
+use std::fs
+use crate::conformance::cache::suite_dir
+use crate::conformance::js_lit::Reader
+use crate::css::chars::{is_ident_char, is_ident_start}
+use crate::dom::attrs
+use crate::dom::clone
+use crate::dom::create
+use crate::dom::document::Document
+use crate::dom::insert
+use crate::dom::node::*
+use crate::dom::traverse
+use crate::html::parse
+use crate::style::query
+use crate::style::state::{StateProvider, state_set}
+use crate::style::testkit::labels
+
+pub const TEST_QSA: int = 1
+pub const TEST_FIND: int = 4
+pub const TEST_MATCH: int = 16
+
+pub struct Entry {
+    pub name: string,
+    pub selector: string,
+    pub expect: Vec<string>,
+    pub exclude: Vec<string>,
+    pub test_type: int,
+}
+
+pub struct GroupResult {
+    pub group: string,
+    pub cases: int,
+    pub passed: int,
+    pub failures: Vec<string>,
+}
+
+pub fn cache_dir() -> Result<string, string> { suite_dir("selectors") }
+
+fn flag_of(word: string) -> int {
+    if word == "TEST_QSA" { TEST_QSA } else if word == "TEST_FIND" { TEST_FIND } else if word == "TEST_MATCH" { TEST_MATCH } else { 0 }
+}
+
+// Moves the reader just past `var <name> = [`; false when the table is not there.
+fn seek_table(r: Reader, name: string) -> bool {
+    r.pos = 0
+    while !r.at_end() {
+        let c = r.peek()
+        let before = if r.pos > 0 { r.cps[r.pos - 1] } else { -1 }
+        if is_ident_start(c) && !is_ident_char(before) {
+            let w = r.word()
+            if w == "var" {
+                if r.word() == name && r.eat(61) && r.eat(91) { return true }
+            }
+        } else {
+            r.pos += 1
+        }
+    }
+    false
+}
+
+fn read_entry(r: Reader) -> Option<Entry> {
+    let mut e = Entry { name: "", selector: "", expect: [], exclude: [], test_type: 0 }
+    loop {
+        if r.eat(125) { return Some(e) }
+        let key = r.word()
+        if key == "" || !r.eat(58) { return None }
+        if key == "name" { e.name = r.read_string() ?? "" }
+        else if key == "selector" { e.selector = r.read_string() ?? "" }
+        else if key == "expect" { e.expect = r.str_array() ?? [] }
+        else if key == "exclude" { e.exclude = r.str_array() ?? [] }
+        else if key == "level" { let n = r.number() }
+        else if key == "testType" {
+            e.test_type = flag_of(r.word())
+            while r.eat(124) { e.test_type = e.test_type | flag_of(r.word()) }
+        } else {
+            return None
+        }
+        r.eat(44)
+    }
+    None
+}
+
+// The entries of the named table in selectors.js; empty when the table is missing.
+pub fn read_table(text: string, name: string) -> Vec<Entry> {
+    let mut r = Reader::new(text)
+    let mut out: Vec<Entry> = []
+    if !seek_table(r, name) { return out }
+    loop {
+        if r.eat(93) { break }
+        if !r.eat(123) { break }
+        match read_entry(r) {
+            Some(e) => out.push(e),
+            None => break,
+        }
+        r.eat(44)
+    }
+    out
+}
+
+fn load(file: string) -> Result<string, string> {
+    let dir = cache_dir()?
+    match fs::read_to_string("${dir}/dom/nodes/${file}") {
+        Ok(t) => Ok(t),
+        Err(e) => Err("cannot read ${file}: ${e}"),
+    }
+}
+
+fn excluded(e: Entry, context: string) -> bool {
+    for x in e.exclude { if x == context || x == "html" { return true } }
+    false
+}
+
+fn same_ids(doc: Document, found: Vec<NodeId>, expect: Vec<string>) -> bool {
+    labels_equal(labels(doc, found), expect.join(","))
+}
+
+fn labels_equal(a: string, b: string) -> bool { a == b }
+
+fn mark_clones(doc: Document, root: NodeId) {
+    let mut n = root
+    while n.is_some() {
+        if doc.is_element(n) { attrs::set_attribute(doc, n, "data-clone", "") }
+        n = traverse::following(doc, n, root)
+    }
+}
+
+// Replays setupSpecialElements on `parent`.
+fn special_elements(doc: Document, document: NodeId, parent: NodeId) {
+    insert::append_child(doc, parent, create::create_element(doc, document, "null").unwrap_or(NodeId::none()))
+    insert::append_child(doc, parent, create::create_element(doc, document, "undefined").unwrap_or(NodeId::none()))
+    let any_ns = create::create_element(doc, document, "div").unwrap_or(NodeId::none())
+    let no_ns = create::create_element(doc, document, "div").unwrap_or(NodeId::none())
+    attrs::set_attribute(doc, any_ns, "id", "any-namespace")
+    attrs::set_attribute(doc, no_ns, "id", "no-namespace")
+    let mut round = 0
+    while round < 2 {
+        let holder = if round == 0 { any_ns } else { no_ns }
+        let prefix = if round == 0 { "any-namespace-div" } else { "no-namespace-div" }
+        let a = create::create_element(doc, document, "div").unwrap_or(NodeId::none())
+        let b = create::create_element_ns(doc, document, HTML_NS, "div").unwrap_or(NodeId::none())
+        let c = create::create_element_ns(doc, document, "", "div").unwrap_or(NodeId::none())
+        let d = create::create_element_ns(doc, document, "http://www.example.org/ns", "div").unwrap_or(NodeId::none())
+        attrs::set_attribute(doc, a, "id", "${prefix}1")
+        attrs::set_attribute(doc, b, "id", "${prefix}2")
+        attrs::set_attribute(doc, c, "id", "${prefix}3")
+        attrs::set_attribute(doc, d, "id", "${prefix}4")
+        insert::append_child(doc, holder, a)
+        insert::append_child(doc, holder, b)
+        insert::append_child(doc, holder, c)
+        insert::append_child(doc, holder, d)
+        round += 1
+    }
+    insert::append_child(doc, parent, any_ns)
+    insert::append_child(doc, parent, no_ns)
+    let span = traverse::get_element_by_id(doc, document, "attr-presence-i1")
+    attrs::set_attribute_ns(doc, span, "http://www.example.org/ns", "title", "")
+}
+
+fn states_for(doc: Document, document: NodeId) -> Box<dyn StateProvider> {
+    let mut s = state_set()
+    let target = traverse::get_element_by_id(doc, document, "target")
+    if target.is_some() { s.add(target, "target") }
+    Box::new(s)
+}
+
+fn new_group(name: string) -> GroupResult { GroupResult { group: name, cases: 0, passed: 0, failures: [] } }
+
+fn record(g: GroupResult, why: Option<string>) {
+    g.cases += 1
+    match why {
+        None => { g.passed += 1 },
+        Some(w) => { g.failures.push(w) },
+    }
+}
+
+fn check_query(doc: Document, root: NodeId, e: Entry) -> Option<string> {
+    let all = match query::query_selector_all_with(doc, root, e.selector, states_for(doc, doc_of(doc, root))) {
+        Ok(v) => v,
+        Err(err) => return Some("${e.selector}: ${err.name()}"),
+    }
+    if !same_ids(doc, all, e.expect) { return Some("${e.name}: ${e.selector}: got [${labels(doc, all)}], expected [${e.expect.join(",")}]") }
+    let first = match query::query_selector_with(doc, root, e.selector, states_for(doc, doc_of(doc, root))) {
+        Ok(n) => n,
+        Err(err) => return Some("${e.selector}: querySelector ${err.name()}"),
+    }
+    if e.expect.len() == 0 {
+        if first.is_some() { return Some("${e.selector}: querySelector found a match, expected none") }
+    } else if first.is_none() || labels(doc, [first]) != e.expect[0] {
+        return Some("${e.selector}: querySelector did not return the first match")
+    }
+    None
+}
+
+fn doc_of(doc: Document, n: NodeId) -> NodeId { if doc.is_document(n) { n } else { doc.owner_document(n) } }
+
+fn check_matches(doc: Document, document: NodeId, e: Entry) -> Option<string> {
+    for id in e.expect {
+        let el = traverse::get_element_by_id(doc, document, id)
+        if el.is_none() { return Some("${e.selector}: no element #${id}") }
+        match query::matches_with(doc, el, e.selector, states_for(doc, document)) {
+            Ok(true) => {},
+            Ok(false) => return Some("${e.name}: ${e.selector}: #${id} does not match"),
+            Err(err) => return Some("${e.selector}: ${err.name()}"),
+        }
+    }
+    None
+}
+
+// Runs every group; one error line (in `failures` of a group named "setup") when the data is missing.
+pub fn run() -> Vec<GroupResult> {
+    let js = match load("selectors.js") {
+        Ok(t) => t,
+        Err(e) => { let mut g = new_group("setup"); g.failures.push(e); return [g] },
+    }
+    let html = match load("ParentNode-querySelector-All-content.html") {
+        Ok(t) => t,
+        Err(e) => { let mut g = new_group("setup"); g.failures.push(e); return [g] },
+    }
+    let r = parse::parse_document(html)
+    let mut doc = r.dom
+    let document = r.root
+    let root = traverse::get_element_by_id(doc, document, "root")
+    special_elements(doc, document, root)
+    let mut invalid = new_group("invalid")
+    let mut in_doc = new_group("document")
+    let mut in_el = new_group("element")
+    let mut matched = new_group("matches")
+    for e in read_table(js, "invalidSelectors") {
+        let mut why: Option<string> = None
+        match query::query_selector_all(doc, document, e.selector) {
+            Ok(_) => { why = Some("${e.selector}: no SyntaxError from querySelectorAll") },
+            Err(err) => {},
+        }
+        match query::query_selector(doc, document, e.selector) {
+            Ok(_) => { if why.is_none() { why = Some("${e.selector}: no SyntaxError from querySelector") } },
+            Err(err) => {},
+        }
+        record(invalid, why)
+    }
+    for e in read_table(js, "validSelectors") {
+        if (e.test_type & TEST_QSA) != 0 {
+            if !excluded(e, "document") { record(in_doc, check_query(doc, document, e)) }
+        }
+        if (e.test_type & TEST_MATCH) != 0 && !excluded(e, "document") && e.expect.len() > 0 {
+            record(matched, check_matches(doc, document, e))
+        }
+    }
+    // The out-of-scope clone goes in after the document tests, as ParentNode-querySelector-All.html does.
+    let body = traverse::get_element_by_id(doc, document, "body")
+    let copy = clone::clone_node(doc, root, true).unwrap_or(NodeId::none())
+    mark_clones(doc, copy)
+    insert::append_child(doc, body, copy)
+    for e in read_table(js, "validSelectors") {
+        if (e.test_type & TEST_QSA) != 0 && !excluded(e, "element") { record(in_el, check_query(doc, root, e)) }
+    }
+    [invalid, in_doc, in_el, matched]
+}
+
+pub fn report_line(g: GroupResult) -> string { "${g.group}: ${g.passed}/${g.cases}" }

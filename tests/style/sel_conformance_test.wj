@@ -1,0 +1,38 @@
+// WPT dom/nodes selectors.js conformance over the DOM. Run tools/fetch-conformance.sh selectors first. See
+// crate::style::sel_conformance for exactly what is counted. Each `cases` is exact (a missing or shrunken data
+// file fails it); `floor` is a ratchet: raise, never lower.
+use crate::style::sel_conformance as runner
+
+fn group(name: string, cases: int, floor: int) {
+    let mut found = false
+    for g in runner::run() {
+        if g.group == name {
+            found = true
+            assert_eq(g.cases, cases)
+            assert(g.passed >= floor)
+        }
+    }
+    assert(found)
+}
+
+@test
+fn invalid_selectors_throw() { group("invalid", 34, 34) }
+
+@test
+fn query_selector_all_on_document() { group("document", 110, 110) }
+
+@test
+fn query_selector_all_on_element() { group("element", 111, 111) }
+
+@test
+fn matches_expected_elements() { group("matches", 89, 89) }
+
+@test
+fn table_reader_reads_entries() {
+    let text = "var validSelectors = [\n  // c\n  {name: \"A\", selector: \"b\\_c\", expect: [\"x\", \"y\"] /*z*/, exclude: [\"html\"], level: 2, testType: TEST_QSA | TEST_MATCH},\n];"
+    let t = runner::read_table(text, "validSelectors")
+    assert_eq(t.len() as int, 1)
+    assert_eq(t[0].selector, "b_c")
+    assert_eq(t[0].expect.join(","), "x,y")
+    assert_eq(t[0].test_type, 17)
+}
