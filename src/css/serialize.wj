@@ -1,0 +1,219 @@
+// Serialization of tokens and component values (Syntax Level 3, section 9).
+// Adjacent tokens that would merge or re-tokenize differently get an empty
+// comment between them, so serialize -> tokenize yields the same tokens.
+use crate::css::chars::{cp_char, hex_string, is_digit, is_ident_char, is_ident_start, push_cp}
+use crate::css::cv::{CV, flatten}
+use crate::css::token::Token
+
+fn hex_escape(c: int) -> string { "\\${hex_string(c)} " }
+
+// Escapes a name (identifier body). When start_rules is set, the first
+// characters follow the identifier-start restrictions.
+fn serialize_name(s: string, start_rules: bool) -> string {
+    let mut out = ""
+    let mut idx = 0
+    let cps: Vec<int> = s.chars().map(|c| c as int).collect()
+    let n = cps.len() as int
+    for c in cps {
+        if c == 0 {
+            out.push(cp_char(65533))
+        } else if (c >= 1 && c <= 31) || c == 127 {
+            out = "${out}${hex_escape(c)}"
+        } else if start_rules && idx == 0 && is_digit(c) {
+            out = "${out}${hex_escape(c)}"
+        } else if start_rules && idx == 1 && is_digit(c) && cps[0] == 45 {
+            out = "${out}${hex_escape(c)}"
+        } else if start_rules && idx == 0 && c == 45 && n == 1 {
+            out = "${out}\\-"
+        } else if is_ident_char(c) {
+            out = push_cp(out, c)
+        } else {
+            out = "${out}\\"
+            out = push_cp(out, c)
+        }
+        idx += 1
+    }
+    out
+}
+
+pub fn serialize_ident(s: string) -> string { serialize_name(s, true) }
+
+fn serialize_string(s: string) -> string {
+    let mut out = "\""
+    for ch in s.chars() {
+        let c = ch as int
+        if c == 34 || c == 92 {
+            out = "${out}\\"
+            out = push_cp(out, c)
+        } else if c == 10 {
+            out = "${out}\\a "
+        } else if c == 0 {
+            out.push(cp_char(65533))
+        } else if (c >= 1 && c <= 31) || c == 127 {
+            out = "${out}${hex_escape(c)}"
+        } else {
+            out = push_cp(out, c)
+        }
+    }
+    "${out}\""
+}
+
+fn serialize_url_body(s: string) -> string {
+    let mut out = ""
+    for ch in s.chars() {
+        let c = ch as int
+        if c == 0 {
+            out.push(cp_char(65533))
+        } else if c <= 32 || c == 127 {
+            out = "${out}${hex_escape(c)}"
+        } else if c == 34 || c == 39 || c == 40 || c == 41 || c == 92 {
+            out = "${out}\\"
+            out = push_cp(out, c)
+        } else {
+            out = push_cp(out, c)
+        }
+    }
+    out
+}
+
+fn serialize_unit(u: string) -> string {
+    let cps: Vec<int> = u.chars().map(|c| c as int).collect()
+    if cps.len() >= 2 && (cps[0] == 101 || cps[0] == 69) && (is_digit(cps[1]) || cps[1] == 45) {
+        let rest = serialize_name(u[1..].to_string(), false)
+        return "${hex_escape(cps[0])}${rest}"
+    }
+    serialize_name(u, true)
+}
+
+fn urange(start: int, end: int) -> string {
+    if start == end { "U+${hex_string(start)}" } else { "U+${hex_string(start)}-${hex_string(end)}" }
+}
+
+pub fn serialize_token(t: Token) -> string {
+    match t {
+        Token::Ident(s) => serialize_ident(s),
+        Token::Function(s) => "${serialize_ident(s)}(",
+        Token::AtKeyword(s) => "@${serialize_ident(s)}",
+        Token::Hash { value, is_id } => "#${serialize_name(value, false)}",
+        Token::Str(s) => serialize_string(s),
+        Token::BadString => "\"\n",
+        Token::Url(s) => "url(${serialize_url_body(s)})",
+        Token::BadUrl => "url(a b)",
+        Token::Delim(c) => if c == 92 { "\\\n" } else { push_cp("", c) },
+        Token::Number { repr, value, is_int } => repr,
+        Token::Percentage { repr, value, is_int } => "${repr}%",
+        Token::Dimension { repr, value, is_int, unit } => "${repr}${serialize_unit(unit)}",
+        Token::UnicodeRange { start, end } => urange(start, end),
+        Token::IncludeMatch => "~=",
+        Token::DashMatch => "|=",
+        Token::PrefixMatch => "^=",
+        Token::SuffixMatch => "$=",
+        Token::SubstringMatch => "*=",
+        Token::Column => "||",
+        Token::Whitespace => " ",
+        Token::Cdo => "<!--",
+        Token::Cdc => "-->",
+        Token::Colon => ":",
+        Token::Semicolon => ";",
+        Token::Comma => ",",
+        Token::LBracket => "[",
+        Token::RBracket => "]",
+        Token::LParen => "(",
+        Token::RParen => ")",
+        Token::LBrace => "{",
+        Token::RBrace => "}",
+        Token::ParseError(_) => "",
+        Token::Eof => "",
+    }
+}
+
+fn is_num(t: Token) -> bool {
+    match t {
+        Token::Number { repr, value, is_int } => true,
+        Token::Percentage { repr, value, is_int } => true,
+        Token::Dimension { repr, value, is_int, unit } => true,
+        _ => false,
+    }
+}
+
+fn is_identlike(t: Token) -> bool {
+    match t {
+        Token::Ident(_) => true,
+        Token::Function(_) => true,
+        Token::Url(_) => true,
+        Token::BadUrl => true,
+        Token::UnicodeRange { start, end } => true,
+        _ => false,
+    }
+}
+
+fn is_ident(t: Token) -> bool {
+    match t { Token::Ident(_) => true, _ => false }
+}
+
+fn is_name_start_token(t: Token) -> bool {
+    match t {
+        Token::AtKeyword(_) => true,
+        Token::Hash { value, is_id } => true,
+        Token::Dimension { repr, value, is_int, unit } => true,
+        _ => false,
+    }
+}
+
+fn is_number(t: Token) -> bool {
+    match t { Token::Number { repr, value, is_int } => true, _ => false }
+}
+
+fn ident_ends_dash(t: Token) -> bool {
+    match t { Token::Ident(s) => s.ends_with("-"), _ => false }
+}
+
+// True when a and b need an empty comment between them.
+fn needs_separator(a: Token, b: Token) -> bool {
+    let b_dash = b.is_delim(45)
+    let b_id = is_identlike(b)
+    let b_num = is_num(b)
+    if is_ident(a) {
+        return b_id || b_dash || b_num || match b { Token::Cdc => true, Token::LParen => true, _ => false }
+            || (b.is_delim(43)) || (b.is_delim(62) && ident_ends_dash(a))
+    }
+    if is_name_start_token(a) {
+        return b_id || b_dash || b_num || match b { Token::Cdc => true, _ => false }
+    }
+    if is_number(a) {
+        return b_id || b_num || b.is_delim(37)
+    }
+    match a {
+        Token::UnicodeRange { start, end } => {
+            return b_id || b_num || b.is_delim(63) || b_dash || b.is_delim(43)
+        },
+        _ => {},
+    }
+    if a.is_delim(35) || a.is_delim(45) {
+        return b_id || b_dash || b_num
+    }
+    if a.is_delim(64) { return b_id || b_dash }
+    if a.is_delim(46) || a.is_delim(43) { return b_num }
+    if a.is_delim(47) { return b.is_delim(42) || match b { Token::SubstringMatch => true, _ => false } }
+    if a.is_delim(124) { return b.is_delim(124) || b.is_delim(61) || match b { Token::DashMatch => true, Token::Column => true, _ => false } }
+    if a.is_delim(126) || a.is_delim(94) || a.is_delim(36) || a.is_delim(42) { return b.is_delim(61) }
+    if a.is_delim(60) { return b.is_delim(33) }
+    false
+}
+
+pub fn serialize_tokens(toks: Vec<Token>) -> string {
+    let mut out = ""
+    let mut prev = Token::Eof
+    let mut have_prev = false
+    for t in toks {
+        let s = serialize_token(t)
+        if s.len() == 0 { continue }
+        if have_prev && needs_separator(prev, t) { out = "${out}/**/" }
+        out = "${out}${s}"
+        prev = t
+        have_prev = true
+    }
+    out
+}
+
+pub fn serialize_values(values: Vec<CV>) -> string { serialize_tokens(flatten(values)) }

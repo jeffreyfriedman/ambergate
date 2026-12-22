@@ -1,0 +1,138 @@
+// Parser entry points (Syntax Level 3, 5.3). Each takes text; the *_of
+// variants take component values (for example a block's contents).
+use crate::css::cv::{CV, Item, flatten}
+use crate::css::encoding
+use crate::css::lexer
+use crate::css::parse_decl
+use crate::css::parse_rule
+use crate::css::stream::{Stream, consume_component_value, consume_list}
+use crate::css::token::Token
+
+fn stream_of(text: string) -> Stream { Stream::new(lexer::tokenize(text)) }
+
+pub fn parse_stylesheet(text: string) -> Vec<Item> {
+    parse_rule::consume_rule_list(stream_of(text), true)
+}
+
+// Parses a stylesheet from bytes; returns the rules and the name of the
+// encoding that was used.
+pub struct BytesResult {
+    pub rules: Vec<Item>,
+    pub encoding: string,
+}
+
+pub fn parse_stylesheet_bytes(bytes: Vec<int>, protocol: string, environment: string) -> BytesResult {
+    let d = encoding::decode_stylesheet(bytes, protocol, environment)
+    let toks = lexer::tokenize_code_points(d.cps)
+    BytesResult { rules: parse_rule::consume_rule_list(Stream::new(toks), true), encoding: d.name }
+}
+
+pub fn parse_rule_list(text: string) -> Vec<Item> {
+    parse_rule::consume_rule_list(stream_of(text), false)
+}
+
+fn rule_of(s: Stream) -> Item {
+    s.skip_whitespace()
+    if s.peek().is_eof() { return Item::Error("empty") }
+    let mut r = Item::Error("invalid")
+    match s.peek() {
+        Token::AtKeyword(_) => { r = parse_rule::consume_at_rule(s) },
+        _ => {
+            match parse_rule::consume_qualified_rule(s, false) {
+                Some(q) => { r = q },
+                None => { return Item::Error("invalid") },
+            }
+        },
+    }
+    s.skip_whitespace()
+    if s.peek().is_eof() { r } else { Item::Error("extra-input") }
+}
+
+pub fn parse_rule(text: string) -> Item { rule_of(stream_of(text)) }
+
+fn declaration_of(s: Stream) -> Item {
+    s.skip_whitespace()
+    if s.peek().is_eof() { return Item::Error("empty") }
+    match parse_decl::consume_declaration(s, false, false) {
+        Some(d) => {
+            s.skip_whitespace()
+            if s.peek().is_eof() { d } else { Item::Error("invalid") }
+        },
+        None => Item::Error("invalid"),
+    }
+}
+
+pub fn parse_declaration(text: string) -> Item { declaration_of(stream_of(text)) }
+
+// Declarations and at-rules (the pre-nesting "list of declarations").
+pub fn parse_declaration_list(text: string) -> Vec<Item> {
+    declaration_list_of(stream_of(text), false)
+}
+
+// Declarations, at-rules and qualified rules (a block's contents).
+pub fn parse_block_contents(text: string) -> Vec<Item> {
+    declaration_list_of(stream_of(text), true)
+}
+
+pub fn parse_block_contents_of(values: Vec<CV>) -> Vec<Item> {
+    declaration_list_of(Stream::new(flatten(values)), true)
+}
+
+fn declaration_list_of(s: Stream, with_rules: bool) -> Vec<Item> {
+    let mut out: Vec<Item> = []
+    loop {
+        let t = s.peek()
+        if t.is_eof() { break }
+        if t.is_whitespace() || t.is_semicolon() {
+            s.pos += 1
+            continue
+        }
+        match t {
+            Token::AtKeyword(_) => { out.push(parse_rule::consume_at_rule(s)) },
+            Token::Ident(_) => {
+                let save = s.pos
+                match parse_decl::consume_declaration(s, true, with_rules) {
+                    Some(d) => { out.push(d) },
+                    None => {
+                        if with_rules {
+                            s.pos = save
+                            match parse_rule::consume_qualified_rule(s, true) {
+                                Some(r) => out.push(r),
+                                None => out.push(Item::Error("invalid")),
+                            }
+                        } else {
+                            out.push(Item::Error("invalid"))
+                            parse_decl::consume_bad_remnants(s)
+                        }
+                    },
+                }
+            },
+            _ => {
+                if with_rules {
+                    match parse_rule::consume_qualified_rule(s, true) {
+                        Some(r) => out.push(r),
+                        None => out.push(Item::Error("invalid")),
+                    }
+                } else {
+                    out.push(Item::Error("invalid"))
+                    parse_decl::consume_bad_remnants(s)
+                }
+            },
+        }
+    }
+    out
+}
+
+// Parses one component value. Err carries "empty" or "extra-input".
+pub fn parse_component_value(text: string) -> Result<CV, string> {
+    let mut s = stream_of(text)
+    s.skip_whitespace()
+    if s.peek().is_eof() { return Err("empty") }
+    let v = consume_component_value(s)
+    s.skip_whitespace()
+    if s.peek().is_eof() { Ok(v) } else { Err("extra-input") }
+}
+
+pub fn parse_component_value_list(text: string) -> Vec<CV> {
+    consume_list(stream_of(text), false)
+}

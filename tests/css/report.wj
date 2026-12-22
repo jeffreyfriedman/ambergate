@@ -1,0 +1,27 @@
+// Prints the css-parsing-tests conformance report.
+//   wj run --interpret tests/css/report.wj [file.json ...]
+use std::env
+use runner
+
+fn main() {
+    let mut names: Vec<string> = []
+    let mut first = true
+    for a in env::args() {
+        if first { first = false } else { names.push(a) }
+    }
+    if names.len() == 0 { names = runner::files() }
+    let mut cases = 0
+    let mut passed = 0
+    for f in names {
+        let r = runner::run_file(f)
+        println(runner::report_line(r))
+        let mut shown = 0
+        for line in r.failures {
+            if shown < 12 { println("  FAIL ${line}") }
+            shown += 1
+        }
+        cases += r.cases
+        passed += r.passed
+    }
+    println("TOTAL ${passed}/${cases}")
+}

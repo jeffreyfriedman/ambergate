@@ -1,0 +1,91 @@
+// Declarations (Syntax Level 3, 5.4.5-5.4.6).
+//
+// The community test data keeps whitespace around a declaration value: only the
+// "!important" pair (and whitespace after the "!") is removed from the end.
+use crate::css::chars::eq_ascii_ci
+use crate::css::cv::{CV, Item}
+use crate::css::stream::{Stream, consume_component_value, consume_list}
+use crate::css::token::Token
+
+fn is_bang(v: CV) -> bool {
+    match v { CV::Tok(t) => t.is_delim(33), _ => false }
+}
+
+fn is_important_ident(v: CV) -> bool {
+    match v {
+        CV::Tok(t) => match t {
+            Token::Ident(n) => eq_ascii_ci(n, "important"),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+// Splits a trailing "! important" off a value. Returns the index of the "!"
+// or -1 when the value has no such pair.
+fn important_index(value: Vec<CV>) -> int {
+    let mut last = -1
+    let mut prev = -1
+    let mut i = 0
+    let n = value.len() as int
+    while i < n {
+        if !value[i].is_whitespace() {
+            prev = last
+            last = i
+        }
+        i += 1
+    }
+    if prev >= 0 && is_bang(value[prev]) && is_important_ident(value[last]) { prev } else { -1 }
+}
+
+// A top-level {} block in a value is only allowed as the whole value (nested
+// rules versus declarations, "a:hover {c:1}").
+fn has_block_with_company(value: Vec<CV>) -> bool {
+    let mut blocks = 0
+    let mut others = 0
+    for v in value {
+        match v {
+            CV::Block { open, items } => {
+                if open == 123 { blocks += 1 } else { others += 1 }
+            },
+            _ => { if !v.is_whitespace() { others += 1 } },
+        }
+    }
+    blocks > 0 && others > 0
+}
+
+// Consumes a declaration whose name (an ident) is next. Returns None when the
+// tokens do not form one; the stream is then left after the name and any
+// whitespace. stop_semicolon ends the value at a semicolon. block_mode applies
+// the nested-rule disambiguation.
+pub fn consume_declaration(s: Stream, stop_semicolon: bool, block_mode: bool) -> Option<Item> {
+    let name = match s.next() {
+        Token::Ident(n) => n,
+        _ => { return None },
+    }
+    s.skip_whitespace()
+    if !s.peek().is_colon() { return None }
+    s.pos += 1
+    let mut value = consume_list(s, stop_semicolon)
+    let bang = important_index(value)
+    let mut important = false
+    if bang >= 0 {
+        important = true
+        value = value[0..bang].to_vec()
+    }
+    if block_mode && !name.starts_with("--") && has_block_with_company(value) { return None }
+    Some(Item::Declaration { name: name, value: value, important: important })
+}
+
+// Consumes the remnants of a bad declaration: up to and including a semicolon.
+pub fn consume_bad_remnants(s: Stream) {
+    loop {
+        let t = s.peek()
+        if t.is_eof() { return }
+        if t.is_semicolon() {
+            s.pos += 1
+            return
+        }
+        let _ = consume_component_value(s)
+    }
+}

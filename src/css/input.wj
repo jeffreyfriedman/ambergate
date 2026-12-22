@@ -1,0 +1,29 @@
+// Input preprocessing (CSS Syntax Level 3, section 3.3): CR, FF and CRLF become
+// LF, NUL and surrogates become U+FFFD.
+
+pub fn preprocess_code_points(cps: Vec<int>) -> Vec<int> {
+    let mut out: Vec<int> = []
+    let mut prev_cr = false
+    for c in cps {
+        if c == 13 || c == 12 {
+            out.push(10)
+            prev_cr = c == 13
+        } else {
+            if !(c == 10 && prev_cr) {
+                if c == 0 || (c >= 55296 && c <= 57343) {
+                    out.push(65533)
+                } else {
+                    out.push(c)
+                }
+            }
+            prev_cr = false
+        }
+    }
+    out
+}
+
+pub fn preprocess(text: string) -> Vec<int> {
+    let mut cps: Vec<int> = []
+    for ch in text.chars() { cps.push(ch as int) }
+    preprocess_code_points(cps)
+}

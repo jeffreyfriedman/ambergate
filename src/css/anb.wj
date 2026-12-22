@@ -1,0 +1,145 @@
+// The An+B microsyntax (Syntax Level 3, section 6). Returns None for invalid input.
+use crate::css::chars::{ascii_lower, is_digit}
+use crate::css::cv::CV
+use crate::css::lexer
+use crate::css::token::Token
+
+pub struct AnB {
+    pub a: int,
+    pub b: int,
+}
+
+fn all_digits(s: string) -> bool {
+    if s.len() == 0 { return false }
+    for ch in s.chars() {
+        if !is_digit(ch as int) { return false }
+    }
+    true
+}
+
+fn digits_value(s: string) -> int { s.parse::<int>().unwrap_or(0) }
+
+// Parses text such as "2n+1", "odd" or "-n".
+pub fn parse_anb(text: string) -> Option<AnB> {
+    let toks = lexer::tokenize(text)
+    parse_anb_tokens(toks)
+}
+
+pub fn parse_anb_tokens(all: Vec<Token>) -> Option<AnB> {
+    let mut toks: Vec<Token> = []
+    for t in all { toks.push(t) }
+    let n = toks.len() as int
+    let mut i = 0
+    while i < n && toks[i].is_whitespace() { i += 1 }
+    let mut end = n
+    while end > i && toks[end - 1].is_whitespace() { end -= 1 }
+    if i >= end { return None }
+    // mode: 0 closed (b known), 1 open (optional b), 2 dash (needs signless integer)
+    let mut a = 0
+    let mut b = 0
+    let mut mode = 0
+    let first = toks[i]
+    i += 1
+    let mut ident = ""
+    let mut have_ident = false
+    let mut plus = false
+    match first {
+        Token::Ident(s) => {
+            ident = ascii_lower(s)
+            have_ident = true
+        },
+        Token::Delim(c) => {
+            if c == 43 && i < end {
+                match toks[i] {
+                    Token::Ident(s) => {
+                        ident = ascii_lower(s)
+                        have_ident = true
+                        plus = true
+                        i += 1
+                    },
+                    _ => {},
+                }
+            }
+        },
+        Token::Number { repr, value, is_int } => {
+            if !is_int { return None }
+            a = 0
+            b = value as int
+            mode = 0
+        },
+        Token::Dimension { repr, value, is_int, unit } => {
+            if !is_int { return None }
+            ident = ascii_lower(unit)
+            a = value as int
+            if ident == "n" { mode = 1 }
+            else if ident == "n-" { mode = 2 }
+            else if ident.starts_with("n-") && all_digits(ident[2..].to_string()) {
+                b = 0 - digits_value(ident[2..].to_string())
+                mode = 0
+            } else { return None }
+        },
+        _ => { return None },
+    }
+    match first {
+        Token::Number { repr, value, is_int } => {},
+        Token::Dimension { repr, value, is_int, unit } => {},
+        _ => {
+            if !have_ident { return None }
+            if !plus && (ident == "odd" || ident == "even") {
+                if i != end { return None }
+                return Some(AnB { a: 2, b: if ident == "odd" { 1 } else { 0 } })
+            }
+            let mut name = ident
+            let mut sign = 1
+            if !plus && name.starts_with("-") {
+                sign = -1
+                name = name[1..].to_string()
+            }
+            if name == "n" { a = sign; mode = 1 }
+            else if name == "n-" { a = sign; mode = 2 }
+            else if name.starts_with("n-") && all_digits(name[2..].to_string()) {
+                a = sign
+                b = 0 - digits_value(name[2..].to_string())
+                mode = 0
+            } else { return None }
+        },
+    }
+    if mode == 0 {
+        if i != end { return None }
+        return Some(AnB { a: a, b: b })
+    }
+    while i < end && toks[i].is_whitespace() { i += 1 }
+    if mode == 1 && i == end { return Some(AnB { a: a, b: 0 }) }
+    if i >= end { return None }
+    let mut sgn = 0
+    match toks[i] {
+        Token::Delim(c) => {
+            if c == 43 { sgn = 1 } else if c == 45 { sgn = -1 } else { return None }
+            if mode == 2 { return None }
+            i += 1
+            while i < end && toks[i].is_whitespace() { i += 1 }
+        },
+        _ => {},
+    }
+    if i >= end { return None }
+    match toks[i] {
+        Token::Number { repr, value, is_int } => {
+            if !is_int { return None }
+            let signed = repr.starts_with("+") || repr.starts_with("-")
+            if sgn != 0 {
+                if signed { return None }
+                b = sgn * (value as int)
+            } else if mode == 2 {
+                if signed { return None }
+                b = 0 - (value as int)
+            } else {
+                if !signed { return None }
+                b = value as int
+            }
+        },
+        _ => { return None },
+    }
+    i += 1
+    if i != end { return None }
+    Some(AnB { a: a, b: b })
+}

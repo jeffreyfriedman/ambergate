@@ -1,0 +1,58 @@
+// CSS tokens (CSS Syntax Level 3, section 4). Match tokens (~= |= ^= $= *= ||)
+// and unicode-range follow the 2019 CR tokenizer, which the community
+// css-parsing-tests data encodes. ParseError tokens mark an end of input inside
+// a string or url, directly after the token that was cut short.
+
+pub enum Token {
+    Ident(string),
+    Function(string),
+    AtKeyword(string),
+    Hash { value: string, is_id: bool },
+    Str(string),
+    BadString,
+    Url(string),
+    BadUrl,
+    Delim(int),
+    Number { repr: string, value: float, is_int: bool },
+    Percentage { repr: string, value: float, is_int: bool },
+    Dimension { repr: string, value: float, is_int: bool, unit: string },
+    UnicodeRange { start: int, end: int },
+    IncludeMatch,
+    DashMatch,
+    PrefixMatch,
+    SuffixMatch,
+    SubstringMatch,
+    Column,
+    Whitespace,
+    Cdo,
+    Cdc,
+    Colon,
+    Semicolon,
+    Comma,
+    LBracket,
+    RBracket,
+    LParen,
+    RParen,
+    LBrace,
+    RBrace,
+    ParseError(string),
+    Eof,
+}
+
+impl Token {
+    pub fn is_eof(self) -> bool {
+        match self { Token::Eof => true, _ => false }
+    }
+    pub fn is_whitespace(self) -> bool {
+        match self { Token::Whitespace => true, _ => false }
+    }
+    pub fn is_semicolon(self) -> bool {
+        match self { Token::Semicolon => true, _ => false }
+    }
+    pub fn is_colon(self) -> bool {
+        match self { Token::Colon => true, _ => false }
+    }
+    pub fn is_delim(self, cp: int) -> bool {
+        match self { Token::Delim(c) => c == cp, _ => false }
+    }
+}

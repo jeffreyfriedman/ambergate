@@ -1,0 +1,188 @@
+// The tokenizer (CSS Syntax Level 3, section 4.3). `tokenize` turns text into
+// tokens; the end of input is not emitted (streams return Eof past the end).
+use crate::css::chars::{is_digit, is_hex, is_ident_char, is_ident_start, is_whitespace, push_cp, eq_ascii_ci}
+use crate::css::input
+use crate::css::lex_name
+use crate::css::lex_num
+use crate::css::lex_str
+use crate::css::token::Token
+
+pub struct Lexer {
+    pub cps: Vec<int>,
+    pub pos: int,
+    pub out: Vec<Token>,
+}
+
+impl Lexer {
+    pub fn new(cps: Vec<int>) -> Lexer {
+        Lexer { cps: cps, pos: 0, out: [] }
+    }
+
+    // Code point at offset n from the next one; -1 past the end.
+    pub fn peek(self, n: int) -> int {
+        let i = self.pos + n
+        if i >= self.cps.len() as int { -1 } else { self.cps[i] }
+    }
+
+    // Consumes and returns the next code point; -1 at the end.
+    pub fn next(self) -> int {
+        let c = self.peek(0)
+        if c >= 0 { self.pos += 1 }
+        c
+    }
+
+    pub fn skip(self, n: int) { self.pos += n }
+
+    pub fn emit(self, t: Token) { self.out.push(t) }
+}
+
+pub fn tokenize_code_points(cps: Vec<int>) -> Vec<Token> {
+    let mut l = Lexer::new(input::preprocess_code_points(cps))
+    loop {
+        consume_comments(l)
+        if l.peek(0) < 0 { break }
+        consume_token(l)
+    }
+    l.out
+}
+
+pub fn tokenize(text: string) -> Vec<Token> {
+    let mut cps: Vec<int> = []
+    for ch in text.chars() { cps.push(ch as int) }
+    tokenize_code_points(cps)
+}
+
+fn consume_comments(l: Lexer) {
+    while l.peek(0) == 47 && l.peek(1) == 42 {
+        l.skip(2)
+        loop {
+            let c = l.peek(0)
+            if c < 0 { break }
+            if c == 42 && l.peek(1) == 47 {
+                l.skip(2)
+                break
+            }
+            l.skip(1)
+        }
+    }
+}
+
+fn is_unicode_range_start(l: Lexer) -> bool {
+    let c0 = l.peek(0)
+    (c0 == 117 || c0 == 85) && l.peek(1) == 43 && (is_hex(l.peek(2)) || l.peek(2) == 63)
+}
+
+fn consume_token(l: Lexer) {
+    let c = l.peek(0)
+    if is_whitespace(c) {
+        while is_whitespace(l.peek(0)) { l.skip(1) }
+        l.emit(Token::Whitespace)
+    } else if c == 34 || c == 39 {
+        l.skip(1)
+        lex_str::consume_string(l, c)
+    } else if c == 35 {
+        if is_ident_char(l.peek(1)) || lex_name::valid_escape(l.peek(1), l.peek(2)) {
+            l.skip(1)
+            let id = lex_name::would_start_ident(l.peek(0), l.peek(1), l.peek(2))
+            let name = lex_name::consume_ident_sequence(l)
+            l.emit(Token::Hash { value: name, is_id: id })
+        } else {
+            l.skip(1)
+            l.emit(Token::Delim(35))
+        }
+    } else if c == 40 { l.skip(1); l.emit(Token::LParen) }
+    else if c == 41 { l.skip(1); l.emit(Token::RParen) }
+    else if c == 44 { l.skip(1); l.emit(Token::Comma) }
+    else if c == 58 { l.skip(1); l.emit(Token::Colon) }
+    else if c == 59 { l.skip(1); l.emit(Token::Semicolon) }
+    else if c == 91 { l.skip(1); l.emit(Token::LBracket) }
+    else if c == 93 { l.skip(1); l.emit(Token::RBracket) }
+    else if c == 123 { l.skip(1); l.emit(Token::LBrace) }
+    else if c == 125 { l.skip(1); l.emit(Token::RBrace) }
+    else if c == 43 || c == 46 {
+        if lex_num::starts_number(c, l.peek(1), l.peek(2)) {
+            lex_num::consume_numeric(l)
+        } else {
+            l.skip(1)
+            l.emit(Token::Delim(c))
+        }
+    } else if c == 45 {
+        if lex_num::starts_number(c, l.peek(1), l.peek(2)) {
+            lex_num::consume_numeric(l)
+        } else if l.peek(1) == 45 && l.peek(2) == 62 {
+            l.skip(3)
+            l.emit(Token::Cdc)
+        } else if lex_name::would_start_ident(c, l.peek(1), l.peek(2)) {
+            consume_ident_like(l)
+        } else {
+            l.skip(1)
+            l.emit(Token::Delim(45))
+        }
+    } else if c == 60 {
+        if l.peek(1) == 33 && l.peek(2) == 45 && l.peek(3) == 45 {
+            l.skip(4)
+            l.emit(Token::Cdo)
+        } else {
+            l.skip(1)
+            l.emit(Token::Delim(60))
+        }
+    } else if c == 64 {
+        if lex_name::would_start_ident(l.peek(1), l.peek(2), l.peek(3)) {
+            l.skip(1)
+            let name = lex_name::consume_ident_sequence(l)
+            l.emit(Token::AtKeyword(name))
+        } else {
+            l.skip(1)
+            l.emit(Token::Delim(64))
+        }
+    } else if c == 92 {
+        if lex_name::valid_escape(c, l.peek(1)) {
+            consume_ident_like(l)
+        } else {
+            l.skip(1)
+            l.emit(Token::Delim(92))
+        }
+    } else if is_digit(c) {
+        lex_num::consume_numeric(l)
+    } else if is_unicode_range_start(l) {
+        l.skip(2)
+        lex_num::consume_unicode_range(l)
+    } else if is_ident_start(c) {
+        consume_ident_like(l)
+    } else if l.peek(1) == 61 && (c == 126 || c == 124 || c == 94 || c == 36 || c == 42) {
+        l.skip(2)
+        if c == 126 { l.emit(Token::IncludeMatch) }
+        else if c == 124 { l.emit(Token::DashMatch) }
+        else if c == 94 { l.emit(Token::PrefixMatch) }
+        else if c == 36 { l.emit(Token::SuffixMatch) }
+        else { l.emit(Token::SubstringMatch) }
+    } else if c == 124 && l.peek(1) == 124 {
+        l.skip(2)
+        l.emit(Token::Column)
+    } else {
+        l.skip(1)
+        l.emit(Token::Delim(c))
+    }
+}
+
+fn consume_ident_like(l: Lexer) {
+    let name = lex_name::consume_ident_sequence(l)
+    if l.peek(0) == 40 {
+        l.skip(1)
+        if eq_ascii_ci(name, "url") {
+            // A quote (optionally after whitespace) makes it an ordinary function.
+            while is_whitespace(l.peek(0)) && is_whitespace(l.peek(1)) { l.skip(1) }
+            let a = l.peek(0)
+            let b = l.peek(1)
+            if a == 34 || a == 39 || (is_whitespace(a) && (b == 34 || b == 39)) {
+                l.emit(Token::Function(name))
+            } else {
+                lex_str::consume_url(l)
+            }
+        } else {
+            l.emit(Token::Function(name))
+        }
+    } else {
+        l.emit(Token::Ident(name))
+    }
+}

@@ -1,0 +1,91 @@
+// A token stream and the component value consumers (Syntax Level 3, 5.2, 5.4.8-5.4.10).
+use crate::css::cv::{CV, closer_of}
+use crate::css::token::Token
+
+pub struct Stream {
+    pub toks: Vec<Token>,
+    pub pos: int,
+}
+
+impl Stream {
+    pub fn new(toks: Vec<Token>) -> Stream { Stream { toks: toks, pos: 0 } }
+
+    pub fn peek(self) -> Token {
+        if self.pos >= self.toks.len() as int { Token::Eof } else { self.toks[self.pos] }
+    }
+
+    pub fn next(self) -> Token {
+        let t = self.peek()
+        if self.pos < self.toks.len() as int { self.pos += 1 }
+        t
+    }
+
+    pub fn skip_whitespace(self) {
+        while self.peek().is_whitespace() { self.pos += 1 }
+    }
+}
+
+fn is_closer(t: Token, open: int) -> bool {
+    match t {
+        Token::RBrace => open == 123,
+        Token::RBracket => open == 91,
+        Token::RParen => open == 40,
+        _ => false,
+    }
+}
+
+fn consume_block(s: Stream, open: int) -> CV {
+    let mut items: Vec<CV> = []
+    loop {
+        let t = s.peek()
+        if t.is_eof() { break }
+        if is_closer(t, open) {
+            s.pos += 1
+            break
+        }
+        items.push(consume_component_value(s))
+    }
+    CV::Block { open: open, items: items }
+}
+
+fn consume_function(s: Stream, name: string) -> CV {
+    let mut args: Vec<CV> = []
+    loop {
+        let t = s.peek()
+        if t.is_eof() { break }
+        match t {
+            Token::RParen => {
+                s.pos += 1
+                break
+            },
+            _ => {},
+        }
+        args.push(consume_component_value(s))
+    }
+    CV::Func { name: name, args: args }
+}
+
+// Consumes one component value; the next token must not be Eof.
+pub fn consume_component_value(s: Stream) -> CV {
+    let t = s.next()
+    match t {
+        Token::LBrace => consume_block(s, 123),
+        Token::LBracket => consume_block(s, 91),
+        Token::LParen => consume_block(s, 40),
+        Token::Function(name) => consume_function(s, name),
+        _ => CV::Tok(t),
+    }
+}
+
+// Consumes component values until Eof, or until a semicolon (not consumed)
+// when stop_semicolon is set.
+pub fn consume_list(s: Stream, stop_semicolon: bool) -> Vec<CV> {
+    let mut out: Vec<CV> = []
+    loop {
+        let t = s.peek()
+        if t.is_eof() { break }
+        if stop_semicolon && t.is_semicolon() { break }
+        out.push(consume_component_value(s))
+    }
+    out
+}
