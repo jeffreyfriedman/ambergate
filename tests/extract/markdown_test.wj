@@ -359,3 +359,49 @@ fn pre_with_deeply_indented_backticks_keeps_the_short_fence() {
     et(d, b, "pre", "a\n    ```\nb")
     assert_eq(md(d, b), "```\na\n    ```\nb\n```\n")
 }
+
+fn two_column_table(d: Document, b: NodeId) -> NodeId {
+    let table = e(d, b, "table")
+    let hr = e(d, table, "tr")
+    et(d, hr, "th", "h1")
+    et(d, hr, "th", "h2")
+    let r = e(d, table, "tr")
+    e(d, r, "td")
+}
+
+@test
+fn table_cell_image_alt_pipe_is_escaped() {
+    let mut d = Document::new()
+    let b = page(d)
+    let c = two_column_table(d, b)
+    ea(d, c, "img", ["alt", "a|b", "src", "x.png"])
+    assert_eq(md(d, b), "| h1 | h2 |\n| --- | --- |\n| ![a\\|b](x.png) |  |\n")
+}
+
+@test
+fn table_cell_pre_pipe_is_escaped() {
+    let mut d = Document::new()
+    let b = page(d)
+    let c = two_column_table(d, b)
+    et(d, c, "pre", "p|q")
+    assert_eq(md(d, b), "| h1 | h2 |\n| --- | --- |\n| `p\\|q` |  |\n")
+}
+
+@test
+fn table_cell_link_destination_pipe_is_percent_encoded() {
+    let mut d = Document::new()
+    let b = page(d)
+    let c = two_column_table(d, b)
+    eat(d, c, "a", ["href", "/x?a|b"], "go")
+    ea(d, c, "img", ["alt", "i", "src", "/y|z.png"])
+    assert_eq(md(d, b), "| h1 | h2 |\n| --- | --- |\n| [go](/x?a%7Cb)![i](/y%7Cz.png) |  |\n")
+}
+
+@test
+fn link_destination_pipe_outside_a_cell_is_kept() {
+    let mut d = Document::new()
+    let b = page(d)
+    let p = e(d, b, "p")
+    eat(d, p, "a", ["href", "/x?a|b"], "go")
+    assert_eq(md(d, b), "[go](/x?a|b)\n")
+}

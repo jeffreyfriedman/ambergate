@@ -60,5 +60,8 @@ run_mutant src/extract/accname.wj "let by_ref = labeled_by(doc, idx, el)
 run_mutant src/extract/outline.wj "html::is_hidden(doc, n) || accname::is_aria_hidden(doc, n)" "html::is_hidden(doc, n)" outline-shows-aria-hidden tests/extract/outline_test.wj
 run_mutant src/extract/md_escape.wj "if i == 0 && hash_only { esc = true }" "" markdown-heading-trailing-hash tests/extract/markdown_test.wj
 run_mutant src/extract/md_escape.wj "if n == 0 && c == 32 && spaces < 3 { spaces += 1 }" "if false { spaces += 1 }" markdown-fence-indented-ticks tests/extract/markdown_test.wj
+run_mutant src/extract/md_escape.wj "else if c == 124 && cell { out += \"%7C\" }" "" markdown-cell-destination-pipe tests/extract/markdown_test.wj
+run_mutant src/extract/md_escape.wj "escape_word(strings::collapse_ws(s), false, cell, false)" "escape_word(strings::collapse_ws(s), false, false, false)" markdown-cell-alt-pipe tests/extract/markdown_test.wj
+run_mutant src/extract/markdown.wj "code_span(if w.cell > 0 { flat.replace" "code_span(if false { flat.replace" markdown-cell-pre-pipe tests/extract/markdown_test.wj
 if [ "$FAIL" -ne 0 ]; then echo "must-fail gate: FAILED"; exit 1; fi
 echo "must-fail gate: ok"

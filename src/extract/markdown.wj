@@ -204,7 +204,8 @@ pub fn render(doc: Document, root: NodeId, base: string) -> string {
                 } else if t == "pre" {
                     let body = collect::raw_text(doc, n)
                     if soft {
-                        w.raw(md_escape::code_span(one_line(body)))
+                        let flat = one_line(body)
+                        w.raw(md_escape::code_span(if w.cell > 0 { flat.replace("|", "\\|") } else { flat }))
                     } else {
                         let mut text = body
                         if text.len() > 0 && strings::ends_with_char(text, 10) { text = text[0..text.len() - 1].to_string() }
@@ -230,15 +231,15 @@ pub fn render(doc: Document, root: NodeId, base: string) -> string {
                 } else if t == "a" {
                     let href = strings::trim_ws(html::attr(doc, n, "href"))
                     if href.len() > 0 && link_depth == 0 {
-                        w.open_span("[", "](${md_escape::destination(resolve::resolve(href, base))})")
+                        w.open_span("[", "](${md_escape::destination(resolve::resolve(href, base), w.cell > 0)})")
                         link_depth += 1
                         f = f | F_SPAN | F_LINK
                     }
                 } else if t == "img" {
-                    let alt = md_escape::escape_alt(html::attr(doc, n, "alt"))
+                    let alt = md_escape::escape_alt(html::attr(doc, n, "alt"), w.cell > 0)
                     let src = strings::trim_ws(html::attr(doc, n, "src"))
                     if src.len() > 0 {
-                        w.raw("![${alt}](${md_escape::destination(resolve::resolve(src, base))})")
+                        w.raw("![${alt}](${md_escape::destination(resolve::resolve(src, base), w.cell > 0)})")
                     } else if alt.len() > 0 {
                         w.raw(alt)
                     }

@@ -36,14 +36,15 @@ pub fn escape_word(word: string, line_start: bool, cell: bool, heading: bool) ->
     out
 }
 
-// Escapes link text or image alt text: the word rules, with line breaks turned into spaces.
-pub fn escape_alt(s: string) -> string {
-    escape_word(strings::collapse_ws(s), false, false, false)
+// Escapes link text or image alt text: the word rules, with line breaks turned into spaces; `cell` also escapes `|`.
+pub fn escape_alt(s: string, cell: bool) -> string {
+    escape_word(strings::collapse_ws(s), false, cell, false)
 }
 
 // A link destination: bare when it has no space, parenthesis, angle bracket or control character, else in angle
-// brackets with `<`, `>` and line breaks percent-encoded.
-pub fn destination(url: string) -> string {
+// brackets with `<`, `>` and line breaks percent-encoded. In a table cell `|` is percent-encoded too, because a
+// backslash escape would be part of the URL for a reader that does not unescape destinations.
+pub fn destination(url: string, cell: bool) -> string {
     let mut bare = url.len() > 0
     let mut out = ""
     for ch in url.chars() {
@@ -53,6 +54,7 @@ pub fn destination(url: string) -> string {
         else if c == 62 { out += "%3E" }
         else if c == 10 { out += "%0A" }
         else if c == 13 { out += "%0D" }
+        else if c == 124 && cell { out += "%7C" }
         else { out += "${ch}" }
     }
     if bare { out } else { "<${out}>" }
