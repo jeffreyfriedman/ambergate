@@ -7,6 +7,13 @@ use crate::encoding::sniff::sniff
 use crate::html::parse_bytes::parse_document_bytes
 use crate::url::parser::parse_with_encoding
 
+fn make(name: string) -> Decoder {
+    match Decoder::try_new(name, false, false) {
+        Some(d) => d,
+        None => panic("no decoder for " + name),
+    }
+}
+
 fn bytes_of(s: string) -> Vec<int> {
     let mut out: Vec<int> = []
     for c in s.chars() { out.push(c as int) }
@@ -33,18 +40,18 @@ fn adv_utf8_mixed_counts() {
 @test
 fn adv_utf8_stream_split_boundaries() {
     // Split E0 | A0 80 ; and E0 | 80 (boundary must survive the chunk)
-    let mut d = Decoder::try_new("UTF-8", false, false).unwrap()
+    let mut d = make("UTF-8")
     let mut got = d.decode([0xE0], true)
     for c in d.decode([0x80, 0x80], false) { got.push(c) }
     assert_eq(got, [0xFFFD, 0xFFFD, 0xFFFD])
-    let mut e = Decoder::try_new("UTF-8", false, false).unwrap()
+    let mut e = make("UTF-8")
     let mut g2 = e.decode([0xF4], true)
     for c in e.decode([0x8F], true) { g2.push(c) }
     for c in e.decode([0xBF, 0xBF], true) { g2.push(c) }
     for c in e.decode([], false) { g2.push(c) }
     assert_eq(g2, [0x10FFFF])
     // BOM split across chunks is still stripped
-    let mut f = Decoder::try_new("UTF-8", false, false).unwrap()
+    let mut f = make("UTF-8")
     let mut g3 = f.decode([0xEF, 0xBB], true)
     for c in f.decode([0xBF, 0x41], false) { g3.push(c) }
     assert_eq(g3, [0x41])
@@ -60,7 +67,7 @@ fn adv_utf16_edges() {
     assert_eq(decode_all("UTF-16LE", [0x00, 0xD8, 0x00, 0xD8, 0x00, 0xDC]), [0xFFFD, 0x10000])
     assert_eq(decode_all("UTF-16LE", [0x00, 0xDC, 0x00, 0xD8]), [0xFFFD, 0xFFFD])
     assert_eq(decode_all("UTF-16BE", [0xD8, 0x00, 0x00, 0x41]), [0xFFFD, 0x41])
-    let mut d = Decoder::try_new("UTF-16BE", false, false).unwrap()
+    let mut d = make("UTF-16BE")
     let mut got = d.decode([0xD8], true)
     for c in d.decode([0x00, 0xDC], true) { got.push(c) }
     for c in d.decode([0x00], false) { got.push(c) }
