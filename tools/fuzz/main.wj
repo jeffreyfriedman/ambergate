@@ -6,7 +6,7 @@
 //   --seed N               seed (default 1); a case is addressed by (target, seed, iteration)
 //   --start N              first iteration (default 0)
 //   --iterations N         iterations per target (default 200)
-//   --minutes M            stop at this wall time even if iterations remain (default: no limit)
+//   --minutes M            stop at this wall time; without --iterations, run until then (default: no limit)
 //   --time-budget-ms N     an input slower than this is a finding; wall-clock based, so 0 (off) for pull requests
 //   --findings DIR         where minimized findings go (default .wj-cache/fuzz/findings)
 //   --known FILE           "target kind" lines that are reported but do not fail the run (default tests/fuzz/known.txt)
@@ -61,6 +61,8 @@ fn parse_args() -> Options {
         }
         i += 1
     }
+    // A timed run goes until its time is up unless the caller also gave an iteration count.
+    if o.minutes > 0 && !args.contains("--iterations") { o.iterations = 1000000000 }
     o
 }
 
