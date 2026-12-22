@@ -1,0 +1,15 @@
+[package]
+name = "ambergate-fuzz"
+version = "0.1.0"
+edition = "2025"
+
+[dependencies]
+ambergate = { path = "../.." }
+
+[capabilities]
+fs.read = true
+fs.write = ["../../.wj-cache/**"]
+
+# The engine reads conformance data and nothing else; only this program writes, and only into the cache.
+[capabilities.dependencies.ambergate]
+fs.read = true

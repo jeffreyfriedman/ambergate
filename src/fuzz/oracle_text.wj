@@ -1,0 +1,81 @@
+// Oracles over extraction output: Markdown fences balance, the outline JSON parses, and no output carries a NUL.
+use std::json
+use crate::fuzz::violation::Violation
+use crate::fuzz::violation::violation
+
+fn leading_spaces(line: string) -> int {
+    let mut n = 0
+    for c in line.chars() {
+        if c == ' ' { n += 1 } else { break }
+    }
+    n
+}
+
+/// The run of one fence character (` or ~) at the start of `s`: (character, length), or ("", 0).
+fn fence_run(s: string) -> (string, int) {
+    let mut ch = ""
+    let mut n = 0
+    for c in s.chars() {
+        if n == 0 {
+            if c == '`' { ch = "`" } else if c == '~' { ch = "~" } else { break }
+            n = 1
+        } else if "${c}" == ch {
+            n += 1
+        } else {
+            break
+        }
+    }
+    (ch, n)
+}
+
+/// "" when every fenced code block that opens also closes (CommonMark fence rules: an opening run of three or more
+/// backticks or tildes, indented at most three spaces; a closing run of the same character, at least as long, followed
+/// only by spaces), else a description of the unclosed fence.
+pub fn fence_problem(md: string) -> string {
+    let mut open_ch = ""
+    let mut open_len = 0
+    let mut open_line = 0
+    let mut line_no = 0
+    for line in md.split("\n") {
+        line_no += 1
+        let ind = leading_spaces(line)
+        if ind > 3 { continue }
+        let rest = line.trim_start()
+        let run = fence_run(rest)
+        if open_ch == "" {
+            if run.1 >= 3 {
+                // A backtick fence's info string may not contain a backtick; otherwise it is inline code.
+                let info = rest[run.1 as usize..]
+                if run.0 == "`" && info.contains("`") { continue }
+                open_ch = run.0
+                open_len = run.1
+                open_line = line_no
+            }
+        } else if run.0 == open_ch && run.1 >= open_len && rest[run.1 as usize..].trim() == "" {
+            open_ch = ""
+            open_len = 0
+        }
+    }
+    if open_ch != "" { return "fence opened on line ${open_line} is never closed" }
+    ""
+}
+
+pub fn has_nul(s: string) -> bool {
+    for c in s.chars() {
+        if (c as int) == 0 { return true }
+    }
+    false
+}
+
+pub fn check_outputs(text: string, markdown: string, outline_json: string) -> Vec<Violation> {
+    let mut out: Vec<Violation> = []
+    let f = fence_problem(markdown)
+    if f != "" { out.push(violation("markdown-fences", f)) }
+    match json.parse(outline_json) {
+        Ok(_) => {},
+        Err(e) => out.push(violation("outline-json", "outline JSON does not parse: ${e}")),
+    }
+    if has_nul(text) { out.push(violation("text-nul", "rendered text contains a NUL")) }
+    if has_nul(markdown) { out.push(violation("markdown-nul", "markdown contains a NUL")) }
+    out
+}

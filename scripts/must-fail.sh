@@ -75,5 +75,25 @@ run_mutant src/html/tree_quirks.wj 'p.starts_with("-//w3c//dtd xhtml 1.0 framese
 run_mutant src/html/tree_quirks.wj 'p == "-//w3o//dtd w3 html strict 3.0//en//" || ' '' quirks-exact-public-id tests/html/tree_quirks_test.wj
 run_mutant src/html/tree_quirks.wj 'if !has_system && (p.starts_with("-//w3c//dtd html 4.01 frameset//")' 'if has_system && (p.starts_with("-//w3c//dtd html 4.01 frameset//")' quirks-401-system-id-polarity tests/html/tree_quirks_test.wj
 run_mutant src/html/tree_quirks.wj '"-//ietf//dtd html//",' '"-//zzz//",' quirks-prefix-table-entry tests/html/tree_quirks_test.wj
+# The fuzzer's oracles and harness: each planted fault must turn tests/fuzz red.
+run_mutant src/fuzz/oracle_tree.wj 'pub fn link_problem(d: Document) -> string {
+' 'pub fn link_problem(d: Document) -> string {
+    return ""
+' fuzz-link-oracle-always-clean tests/fuzz
+run_mutant src/fuzz/oracle_tree.wj 'if (f < 0) != (l < 0) {' 'if false {' fuzz-oracle-ignores-half-empty-child-list tests/fuzz
+run_mutant src/fuzz/oracle_html.wj 'else if cp == 60 && !attribute { out += "&lt;" }' 'else if cp == 60 && !attribute { out += "<" }' fuzz-serializer-skips-text-escape tests/fuzz
+run_mutant src/fuzz/oracle_html.wj 'else if cp == 34 && attribute { out += "&quot;" }' 'else if cp == 34 && attribute { out += "\"" }' fuzz-serializer-skips-attribute-quote tests/fuzz
+run_mutant src/fuzz/oracle_text.wj 'if open_ch != "" { return' 'if false { return' fuzz-oracle-accepts-open-fence tests/fuzz
+run_mutant src/fuzz/oracle_text.wj 'Err(e) => out.push(violation("outline-json"' 'Err(e) => out.push(violation("outline-json-ignored"' fuzz-oracle-renames-json-kind tests/fuzz
+run_mutant src/fuzz/minimize.wj 'checks += 1
+            if still(from_cps(candidate)) {
+                cps = candidate
+                parts' 'checks += 0
+            if still(from_cps(candidate)) {
+                cps = candidate
+                parts' fuzz-minimizer-ignores-check-budget tests/fuzz
+run_mutant src/fuzz/rng.wj '(self.src.next_u31() / 64) % n' 'self.src.next_u31() % 4' fuzz-rng-loses-range tests/fuzz
+run_mutant src/fuzz/casefile.wj 'let input = text[at + 5..]' 'let input = text[at + 4..]' fuzz-casefile-input-offset tests/fuzz
+run_mutant src/extract/markdown.wj 'if strike_depth == 0 {' 'if true {' markdown-nested-strike-fence tests/fuzz
 if [ "$FAIL" -ne 0 ]; then echo "must-fail gate: FAILED"; exit 1; fi
 echo "must-fail gate: ok"

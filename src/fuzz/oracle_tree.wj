@@ -1,0 +1,154 @@
+// Structural oracles for a parsed DOM: the arena links agree with each other, the tree is acyclic and rooted, and a
+// parse result has the shape the HTML Standard guarantees. Everything is iterative and linear in the arena size.
+use crate::dom::document::Document
+use crate::dom::node::*
+use crate::fuzz::violation::Violation
+use crate::fuzz::violation::violation
+
+fn can_have_children(kind: int) -> bool {
+    kind == ELEMENT_NODE || kind == DOCUMENT_NODE || kind == DOCUMENT_FRAGMENT_NODE
+}
+
+/// Link consistency of every live node in the arena: parent, first, last, previous and next agree, children lists end
+/// where `lasts` says, and no node's parent chain loops. Returns the first problem found, or "" when consistent.
+pub fn link_problem(d: Document) -> string {
+    let n = d.kinds.len() as int
+    let live = d.live_count()
+    let mut i = 0
+    while i < n {
+        if !d.alive[i] { i += 1; continue }
+        let p = d.parents[i]
+        if p >= 0 {
+            if p >= n || !d.alive[p] { return "node ${i} has a dead or missing parent ${p}" }
+            if !can_have_children(d.kinds[p]) { return "node ${i} has parent ${p} of kind ${d.kinds[p]}" }
+        }
+        let nx = d.nexts[i]
+        if nx >= 0 {
+            if nx >= n || !d.alive[nx] { return "node ${i} has a dead next sibling ${nx}" }
+            if d.prevs[nx] != i { return "next of ${i} is ${nx}, but prev of ${nx} is ${d.prevs[nx]}" }
+            if d.parents[nx] != p { return "siblings ${i} and ${nx} have different parents" }
+        } else if p >= 0 && d.lasts[p] != i {
+            return "node ${i} has no next sibling but is not last of parent ${p} (last ${d.lasts[p]})"
+        }
+        let pv = d.prevs[i]
+        if pv >= 0 {
+            if pv >= n || !d.alive[pv] { return "node ${i} has a dead previous sibling ${pv}" }
+            if d.nexts[pv] != i { return "prev of ${i} is ${pv}, but next of ${pv} is ${d.nexts[pv]}" }
+        } else if p >= 0 && d.firsts[p] != i {
+            return "node ${i} has no previous sibling but is not first of parent ${p} (first ${d.firsts[p]})"
+        }
+        let f = d.firsts[i]
+        let l = d.lasts[i]
+        if (f < 0) != (l < 0) { return "node ${i} has first ${f} but last ${l}" }
+        if f >= 0 {
+            if !can_have_children(d.kinds[i]) { return "node ${i} of kind ${d.kinds[i]} has children" }
+            if f >= n || !d.alive[f] || d.parents[f] != i || d.prevs[f] >= 0 { return "first child ${f} of ${i} is not linked back" }
+            if l >= n || !d.alive[l] || d.parents[l] != i || d.nexts[l] >= 0 { return "last child ${l} of ${i} is not linked back" }
+            // Walk the children: the list must end at `lasts` within `live` steps.
+            let mut c = f
+            let mut steps = 0
+            while c >= 0 && steps <= live {
+                if d.parents[c] != i { return "child ${c} in the list of ${i} has parent ${d.parents[c]}" }
+                if d.nexts[c] < 0 && c != l { return "children of ${i} end at ${c}, not at last ${l}" }
+                c = d.nexts[c]
+                steps += 1
+            }
+            if steps > live { return "children list of ${i} loops" }
+        }
+        // The parent chain must reach a root within `live` steps.
+        let mut up = p
+        let mut hops = 0
+        while up >= 0 && hops <= live {
+            up = d.parents[up]
+            hops += 1
+        }
+        if hops > live { return "parent chain of ${i} loops" }
+        i += 1
+    }
+    ""
+}
+
+/// Every element, text, comment and doctype reachable from `root` is alive; text nodes are not empty. Counts the
+/// nodes it saw so a caller can compare with the arena.
+pub fn reachable_problem(d: Document, root: NodeId) -> string {
+    let mut stack: Vec<int> = [root.index]
+    let mut seen = 0
+    let limit = d.kinds.len() as int + 1
+    while stack.len() > 0 {
+        let i = stack.pop().unwrap_or(-1)
+        if i < 0 { continue }
+        seen += 1
+        if seen > limit { return "tree below the root visits more nodes than the arena holds" }
+        if !d.alive[i] { return "reachable node ${i} is dead" }
+        if d.kinds[i] == TEXT_NODE && d.datas[i].len() == 0 { return "empty text node ${i}" }
+        let ct = d.contents[i]
+        if d.kinds[i] == ELEMENT_NODE && ct >= 0 {
+            if !d.alive[ct] || d.kinds[ct] != DOCUMENT_FRAGMENT_NODE { return "template contents of ${i} is not a live fragment" }
+            stack.push(ct)
+        }
+        let mut c = d.firsts[i]
+        let mut guard = 0
+        while c >= 0 && guard <= limit {
+            stack.push(c)
+            c = d.nexts[c]
+            guard += 1
+        }
+    }
+    ""
+}
+
+fn count_kind(d: Document, parent: NodeId, kind: int, local: string) -> int {
+    let mut n = 0
+    let mut c = d.firsts[parent.index]
+    while c >= 0 {
+        if d.kinds[c] == kind && (local == "" || (d.locals[c] == local && d.nss[c] == HTML_NS)) { n += 1 }
+        c = d.nexts[c]
+    }
+    n
+}
+
+/// The shape the HTML Standard guarantees for a document parse: one html element holding a head and a body or
+/// frameset, at most one doctype, no stray text at the top level.
+pub fn document_shape_problem(d: Document, doc: NodeId) -> string {
+    if count_kind(d, doc, ELEMENT_NODE, "") != 1 { return "document has ${count_kind(d, doc, ELEMENT_NODE, "")} element children" }
+    if count_kind(d, doc, ELEMENT_NODE, "html") != 1 { return "document element is not html" }
+    if count_kind(d, doc, DOCUMENT_TYPE_NODE, "") > 1 { return "document has more than one doctype" }
+    if count_kind(d, doc, TEXT_NODE, "") > 0 { return "document has a text child" }
+    let mut html = -1
+    let mut c = d.firsts[doc.index]
+    while c >= 0 {
+        if d.kinds[c] == ELEMENT_NODE { html = c }
+        c = d.nexts[c]
+    }
+    let h = NodeId { index: html, gen: d.gens[html], arena: d.arena }
+    if count_kind(d, h, ELEMENT_NODE, "head") != 1 { return "html has ${count_kind(d, h, ELEMENT_NODE, "head")} head children" }
+    let bodies = count_kind(d, h, ELEMENT_NODE, "body") + count_kind(d, h, ELEMENT_NODE, "frameset")
+    if bodies != 1 { return "html has ${bodies} body or frameset children" }
+    ""
+}
+
+/// A fragment parse yields content only: no documents, fragments or doctypes below the root html element.
+pub fn fragment_shape_problem(d: Document, root: NodeId) -> string {
+    let mut c = d.firsts[root.index]
+    while c >= 0 {
+        let k = d.kinds[c]
+        if k == DOCUMENT_NODE || k == DOCUMENT_FRAGMENT_NODE || k == DOCUMENT_TYPE_NODE { return "fragment holds a node of kind ${k}" }
+        c = d.nexts[c]
+    }
+    ""
+}
+
+/// All structural oracles for a parse result. `fragment` selects the shape check.
+pub fn check_tree(d: Document, root: NodeId, fragment: bool) -> Vec<Violation> {
+    let mut out: Vec<Violation> = []
+    let links = link_problem(d)
+    if links != "" {
+        out.push(violation("dom-links", links))
+        return out
+    }
+    let reach = reachable_problem(d, root)
+    if reach != "" { out.push(violation("dom-reach", reach)) }
+    let shape = if fragment { fragment_shape_problem(d, root) } else { document_shape_problem(d, root) }
+    if shape != "" { out.push(violation("dom-shape", shape)) }
+    out
+}

@@ -1,0 +1,176 @@
+// The fuzz harness itself: determinism, ranges, case files, the minimizer, the regression corpus and a fixed-seed smoke.
+use std::fs
+use crate::dom::testkit
+use crate::fuzz::case::new_case
+use crate::fuzz::casefile
+use crate::fuzz::corpus
+use crate::fuzz::driver
+use crate::fuzz::minimize
+use crate::fuzz::mutate
+use crate::fuzz::rng::rng_for
+use crate::fuzz::targets
+
+@test
+fn same_target_seed_iteration_gives_the_same_case() {
+    let c = corpus::empty()
+    for t in targets::names() {
+        let a = driver::make_case(t, 7, 42, c)
+        let b = driver::make_case(t, 7, 42, c)
+        assert_eq(a.input, b.input)
+        assert_eq(a.context, b.context)
+        assert_eq(a.base, b.base)
+    }
+}
+
+@test
+fn different_iterations_give_different_cases() {
+    let c = corpus::empty()
+    let mut seen: Vec<string> = []
+    let mut i = 0
+    while i < 20 {
+        seen.push(driver::make_case("tree-document", 1, i, c).input)
+        i += 1
+    }
+    let mut distinct = 0
+    for s in seen {
+        let mut n = 0
+        for t in seen { if t == s { n += 1 } }
+        if n == 1 { distinct += 1 }
+    }
+    assert(distinct >= 15)
+}
+
+@test
+fn rng_values_stay_in_range() {
+    let mut r = rng_for("tokenizer", 3, 9)
+    let mut i = 0
+    while i < 500 {
+        let v = r.below(7)
+        assert(v >= 0 && v < 7)
+        let w = r.range(5, 9)
+        assert(w >= 5 && w <= 9)
+        i += 1
+    }
+}
+
+@test
+fn rng_covers_every_value_of_a_small_range() {
+    let mut r = rng_for("url", 1, 1)
+    let mut hit = [false, false, false, false]
+    let mut i = 0
+    while i < 200 {
+        let v = r.below(4)
+        hit[v] = true
+        i += 1
+    }
+    assert(hit[0] && hit[1] && hit[2] && hit[3])
+}
+
+@test
+fn mutated_inputs_respect_the_length_cap() {
+    let mut r = rng_for("tree-document", 5, 5)
+    let mut s = "<p>seed</p>"
+    let mut i = 0
+    while i < 60 {
+        s = mutate::mutate(r, s, [], mutate::HTML)
+        assert(s.chars().count() as int <= mutate::MAX_LEN)
+        i += 1
+    }
+}
+
+@test
+fn case_file_round_trips_with_a_hostile_input() {
+    let mut c = new_case("tree-fragment", "a\n---\nb\r\n\u{0}<x>")
+    c.context = "html div"
+    c.base = "https://example.com/"
+    c.scripting = true
+    let text = casefile::render(c, "dom-links", "detail\nwith newline", 12, 34)
+    let p = testkit::some(casefile::parse(text))
+    assert_eq(p.case.target, "tree-fragment")
+    assert_eq(p.case.input, "a\n---\nb\r\n\u{0}<x>")
+    assert_eq(p.case.context, "html div")
+    assert_eq(p.case.base, "https://example.com/")
+    assert_eq(p.case.scripting, true)
+    assert_eq(p.kind, "dom-links")
+    assert_eq(p.seed, 12)
+    assert_eq(p.iteration, 34)
+}
+
+@test
+fn case_file_without_a_separator_is_rejected() {
+    assert(casefile::parse("target: url\nno separator").is_none())
+}
+
+fn has_ab(s: string) -> bool { s.contains("ab") }
+
+@test
+fn minimizer_reduces_to_the_smallest_input_that_still_matches() {
+    let r = minimize::ddmin("xxxxxxxxabyyyyyyyyyyyyyyzzzzzz", has_ab, 500)
+    assert_eq(r.input, "ab")
+}
+
+fn has_a_and_z(s: string) -> bool { s.contains("a") && s.contains("z") }
+
+@test
+fn minimizer_keeps_both_parts_of_a_two_part_condition() {
+    let r = minimize::ddmin("q a q q q q z q", has_a_and_z, 500)
+    assert_eq(r.input.chars().count() as int, 2)
+    assert(has_a_and_z(r.input))
+}
+
+@test
+fn minimizer_respects_its_check_budget() {
+    let r = minimize::ddmin("xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxabxxxxxxxxxxxx", has_ab, 3)
+    assert(r.checks <= 4)
+    assert(r.input.chars().count() as int > 2)
+    assert(has_ab(r.input))
+}
+
+@test
+fn every_target_is_listed_and_known() {
+    for t in targets::names() {
+        assert_eq(targets::check(new_case(t, "")).len() as int, 0)
+    }
+    assert_eq(targets::check(new_case("no-such-target", "")).len() as int, 1)
+}
+
+fn known_findings() -> Vec<string> {
+    let text = fs::read_to_string("tests/fuzz/known.txt") ?? ""
+    let mut out: Vec<string> = []
+    for line in text.split("\n") {
+        let l = line.trim()
+        if l.len() > 0 && !l.starts_with("#") { out.push(l.to_string()) }
+    }
+    out
+}
+
+@test
+fn regression_corpus_replays_clean() {
+    let files = fs::read_dir("tests/fuzz/corpus") ?? []
+    let mut replayed = 0
+    for f in files {
+        if !f.name.ends_with(".case") { continue }
+        let path = "tests/fuzz/corpus/${f.name}"
+        let p = testkit::some(casefile::parse(fs::read_to_string(path) ?? ""))
+        let vs = targets::check(p.case)
+        for v in vs { println("${path}: ${v.kind}: ${v.detail}") }
+        assert_eq(vs.len() as int, 0)
+        replayed += 1
+    }
+    assert(replayed >= 2)
+}
+
+@test
+fn fixed_seed_smoke_over_every_target_is_clean() {
+    let c = corpus::empty()
+    let known = known_findings()
+    for t in targets::names() {
+        for f in driver::run(t, 1, 0, 40, c, 0) {
+            let key = "${f.case.target} ${f.kind}"
+            let mut is_known = false
+            for k in known { if k == key { is_known = true } }
+            if !is_known { println("${key}: ${f.detail}") }
+            assert(is_known)
+        }
+    }
+}

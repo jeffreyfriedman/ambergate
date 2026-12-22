@@ -137,3 +137,30 @@ jobs:
           test -d .cache/conformance/html5lib-tests/*/tokenizer
           test "$(ls .cache/conformance/css/*/*.json | wc -l)" -eq 10
           git status --porcelain | grep -q . && { git status --porcelain; echo "::error::fetched data is not ignored"; exit 1; } || true
+
+  # Parser fuzzing, short and fixed: seed 1, a fixed number of iterations per target, no wall-clock budget, so the
+  # same commit gives the same verdict. Known slow paths are listed in tests/fuzz/known.txt and do not fail the run.
+  fuzz:
+    name: Parser fuzz (fixed seed)
+    needs: toolchain
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: wj
+          path: wj-bin
+      - run: chmod +x wj-bin/wj && echo "$PWD/wj-bin" >> "$GITHUB_PATH"
+      - name: Fetch conformance data
+        run: tools/fetch-conformance.sh html5lib wpt css
+      - name: Fuzz harness tests
+        run: wj test --interpret -j 2 tests/fuzz
+      - name: Fuzz every target, seed 1
+        run: wj run --interpret tools/fuzz --seed 1 --iterations 400
+      - name: Findings
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-findings
+          path: .wj-cache/fuzz/findings
+          if-no-files-found: ignore

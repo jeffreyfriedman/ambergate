@@ -1,0 +1,7 @@
+# Known slow paths, tracked in t-3e2845 and not fixed here. "target kind" per line; the runner reports these but they
+# do not fail a run.
+#   - end tags that scan a deep stack of open elements (any other end tag, </button> scope, formatting adoption)
+#   - Noah's Ark clause scans over runs of identical formatting elements
+#   - a foster-parented insert scanning for a template (tree_insert.wj)
+tree-document tree-steps
+tree-fragment tree-steps

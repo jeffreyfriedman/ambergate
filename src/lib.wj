@@ -11,6 +11,7 @@ pub mod html
 pub mod dom
 pub mod extract
 pub mod css
+pub mod fuzz
 pub mod style
 pub mod layout
 pub mod paint

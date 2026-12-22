@@ -1,0 +1,23 @@
+// What an oracle reports: a short stable kind (it names the oracle, and keys de-duplication of findings) and a detail
+// line for a human.
+
+pub struct Violation {
+    pub kind: string,
+    pub detail: string,
+}
+
+pub fn violation(kind: string, detail: string) -> Violation {
+    Violation { kind: kind, detail: detail }
+}
+
+/// The first line of `s`, cut to 160 characters, for detail lines.
+pub fn brief(s: string) -> string {
+    let mut out = ""
+    let mut n = 0
+    for c in s.chars() {
+        if c == '\n' || n >= 160 { break }
+        out += "${c}"
+        n += 1
+    }
+    out
+}

@@ -1,0 +1,232 @@
+// The fuzz targets: one function per stage under test. Each runs the stage on a case and applies the oracles that fit,
+// returning every violation (an empty list means the case is clean). A crash or interpreter trap ends the run and is
+// attributed by the driver to the case it was running.
+use crate::css::conformance as css_repr
+use crate::css::lexer
+use crate::css::parse as css_parse
+use crate::css::serialize as css_serialize
+use crate::dom::node::*
+use crate::extract::markdown
+use crate::extract::outline
+use crate::extract::text
+use crate::fuzz::case::Case
+use crate::fuzz::oracle_html
+use crate::fuzz::oracle_text
+use crate::fuzz::oracle_tree
+use crate::fuzz::violation::Violation
+use crate::fuzz::violation::brief
+use crate::fuzz::violation::violation
+use crate::html::core::Tokenizer
+use crate::html::errors
+use crate::html::parse
+use crate::html::token::Token
+use crate::url::parser as url_parser
+
+pub fn names() -> Vec<string> {
+    ["tokenizer", "tree-document", "tree-fragment", "url", "css-tokenizer", "css-parser", "extract"]
+}
+
+/// Tree-builder work allowed per input: stack elements examined, as counted by the parser itself. Linear parses stay
+/// far below it; a parse above it is a superlinear path.
+pub fn step_budget(code_points: int, tokens: int) -> int {
+    64 * (tokens + code_points) + 5000
+}
+
+fn code_points(s: string) -> int {
+    let mut n = 0
+    for _c in s.chars() { n += 1 }
+    n
+}
+
+fn context_parts(spec: string) -> (string, string) {
+    let parts: Vec<string> = spec.split(" ").collect()
+    if parts.len() < 2 { return (HTML_NS, "div") }
+    let ns = if parts[0] == "svg" { SVG_NS } else if parts[0] == "math" { MATHML_NS } else { HTML_NS }
+    (ns, parts[1])
+}
+
+// ---- tokenizer ----
+
+fn check_tokenizer(c: Case) -> Vec<Violation> {
+    let mut out: Vec<Violation> = []
+    let n = code_points(c.input)
+    let mut tk = Tokenizer::new(c.input)
+    let mut count = 0
+    let mut done = false
+    while !done {
+        let t = tk.next_token()
+        if t.is_eof() { done = true }
+        count += 1
+        if count > 2 * n + 16 {
+            out.push(violation("tokenizer-progress", "more than ${count} tokens for ${n} code points"))
+            return out
+        }
+    }
+    for e in tk.parse_errors() {
+        if !errors::is_known_error_code(e.code) {
+            out.push(violation("tokenizer-error-code", "unknown parse error code ${e.code}"))
+            return out
+        }
+        if e.line < 1 || e.col < 0 {
+            out.push(violation("tokenizer-error-position", "${e.code} at line ${e.line} column ${e.col}"))
+            return out
+        }
+    }
+    out
+}
+
+// ---- tree builder ----
+
+fn check_parse(c: Case, fragment: bool) -> Vec<Violation> {
+    let mut out: Vec<Violation> = []
+    let n = code_points(c.input)
+    let ctx = context_parts(c.context)
+    let r = if fragment { parse::parse_fragment_scripting(c.input, ctx.0, ctx.1, c.scripting) } else { parse::parse_document_scripting(c.input, c.scripting) }
+    let tree = oracle_tree::check_tree(r.dom, r.root, fragment)
+    for v in tree { out.push(v) }
+    if tree.len() > 0 { return out }
+    if r.scan_steps > step_budget(n, r.tokens) {
+        out.push(violation("tree-steps", "${r.scan_steps} stack steps for ${n} code points and ${r.tokens} tokens"))
+    }
+    for v in round_trip(c, r.dom, r.root, fragment) { out.push(v) }
+    out
+}
+
+// Serialize, parse, serialize again: stable for the subset of trees the standard guarantees survive.
+fn round_trip(c: Case, d: crate::dom::document::Document, root: NodeId, fragment: bool) -> Vec<Violation> {
+    let mut out: Vec<Violation> = []
+    if c.scripting { return out }
+    // The part of the tree under test: the body of a document, or the fragment itself when its context is a body-like element.
+    let mut under = root
+    if fragment {
+        let ctx = context_parts(c.context)
+        if ctx.0 != HTML_NS || (ctx.1 != "div" && ctx.1 != "body" && ctx.1 != "span") { return out }
+    } else {
+        under = NodeId::none()
+        for h in d.children(root) {
+            if d.is_element(h) {
+                for b in d.children(h) {
+                    if d.is_element(b) && d.local_name(b) == "body" { under = b }
+                }
+            }
+        }
+        if under.is_none() { return out }
+    }
+    if !oracle_html::round_trip_applies(d, under) { return out }
+    let s1 = oracle_html::serialize_children_html(d, under)
+    let r2 = parse::parse_fragment(s1, HTML_NS, "body")
+    let s2 = oracle_html::serialize_children_html(r2.dom, r2.root)
+    if s1 != s2 {
+        out.push(violation("serialize-stable", "serialize, parse, serialize changed the text: ${brief(s1)} then ${brief(s2)}"))
+    }
+    out
+}
+
+// ---- url ----
+
+fn url_problem(input: string, base: string) -> string {
+    let first = if base == "" { url_parser::parse(input) } else { url_parser::parse_relative(input, base) }
+    match first {
+        Err(_) => "",
+        Ok(u) => {
+            let href = u.href()
+            match url_parser::parse(href) {
+                Err(_) => "href ${brief(href)} does not parse again",
+                Ok(v) => {
+                    if v.href() != href { "href ${brief(href)} reparses to ${brief(v.href())}" }
+                    else if u.scheme != v.scheme || u.host != v.host || u.port != v.port || u.path_str != v.path_str {
+                        "components of ${brief(href)} change after reparsing"
+                    } else if u.port > 65535 || u.port < -1 { "port ${u.port} out of range" }
+                    else { "" }
+                },
+            }
+        },
+    }
+}
+
+fn check_url(c: Case) -> Vec<Violation> {
+    let mut out: Vec<Violation> = []
+    let p = url_problem(c.input, "")
+    if p != "" { out.push(violation("url-round-trip", p)) }
+    if c.base != "" {
+        let q = url_problem(c.input, c.base)
+        if q != "" { out.push(violation("url-round-trip-relative", q)) }
+    }
+    out
+}
+
+// ---- css ----
+
+// Two whitespace tokens can sit side by side when a comment between them is dropped; serializing writes both and
+// the next tokenizer pass merges them, so runs of whitespace are compared as one.
+fn collapse_spaces(s: string) -> string {
+    let mut t = s
+    while t.contains("  ") { t = t.replace("  ", " ") }
+    t
+}
+
+fn without_markers(s: string) -> string {
+    let mut t = s.replace(",[\"error\",\"eof-in-string\"]", "").replace(",[\"error\",\"eof-in-url\"]", "")
+    while t.contains("\" \",\" \"") { t = t.replace("\" \",\" \"", "\" \"") }
+    t.replace("[\" \",\" \"", "[\" \"")
+}
+
+fn check_css_tokenizer(c: Case) -> Vec<Violation> {
+    let mut out: Vec<Violation> = []
+    let n = code_points(c.input)
+    let toks = lexer::tokenize(c.input)
+    if toks.len() as int > n + 4 { out.push(violation("css-tokens", "${toks.len()} tokens for ${n} code points")) }
+    let text = collapse_spaces(css_serialize::serialize_tokens(toks))
+    let again = lexer::tokenize(text)
+    let again_text = collapse_spaces(css_serialize::serialize_tokens(again))
+    if text != again_text { out.push(violation("css-token-serialize-stable", "serialize, tokenize, serialize changed: ${brief(text)} then ${brief(again_text)}")) }
+    out
+}
+
+fn check_css_parser(c: Case) -> Vec<Violation> {
+    let mut out: Vec<Violation> = []
+    let first = css_parse::parse_component_value_list(c.input)
+    let again = css_parse::parse_component_value_list(css_serialize::serialize_values(first))
+    let a = without_markers(css_repr::cvs_repr(first))
+    let b = without_markers(css_repr::cvs_repr(again))
+    if a != b { out.push(violation("css-value-round-trip", "parse, serialize, parse changed the values: ${brief(a)} then ${brief(b)}")) }
+    let sheet = css_parse::parse_stylesheet(c.input)
+    let rules = css_parse::parse_rule_list(c.input)
+    let decls = css_parse::parse_declaration_list(c.input)
+    let block = css_parse::parse_block_contents(c.input)
+    // Every entry point returns, and a stylesheet never holds more rules than input code points.
+    let n = code_points(c.input)
+    if sheet.len() as int > n + 1 || rules.len() as int > n + 1 || decls.len() as int > n + 1 || block.len() as int > n + 1 {
+        out.push(violation("css-item-count", "more items than code points"))
+    }
+    out
+}
+
+// ---- extraction ----
+
+fn check_extract(c: Case) -> Vec<Violation> {
+    let mut out: Vec<Violation> = []
+    let ctx = context_parts(c.context)
+    let r = if c.context == "" { parse::parse_document(c.input) } else { parse::parse_fragment(c.input, ctx.0, ctx.1) }
+    let base = if c.base == "" { "https://example.com/" } else { c.base }
+    let t = text::render(r.dom, r.root)
+    let md = markdown::render(r.dom, r.root, base)
+    let o = outline::build(r.dom, r.root)
+    let js = outline::to_json(o)
+    let _plain = outline::to_text(o)
+    oracle_text::check_outputs(t, md, js)
+}
+
+/// Runs the case's target and applies its oracles.
+pub fn check(c: Case) -> Vec<Violation> {
+    match c.target {
+        "tokenizer" => check_tokenizer(c),
+        "tree-document" => check_parse(c, false),
+        "tree-fragment" => check_parse(c, true),
+        "url" => check_url(c),
+        "css-tokenizer" => check_css_tokenizer(c),
+        "css-parser" => check_css_parser(c),
+        "extract" => check_extract(c),
+        _ => [violation("unknown-target", c.target)],
+    }
+}

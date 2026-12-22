@@ -1,0 +1,19 @@
+// One fuzz case: a target, its input, and the parameters that go with it. Findings and regression files store this.
+
+pub struct Case {
+    pub target: string,
+    pub input: string,
+    // Fragment parsing context as "namespace local" ("" for a whole document), where namespace is html, svg or math.
+    pub context: string,
+    // Base URL for relative URL parsing and for Markdown links ("" for none).
+    pub base: string,
+    pub scripting: bool,
+}
+
+pub fn new_case(target: string, input: string) -> Case {
+    Case { target: target, input: input, context: "", base: "", scripting: false }
+}
+
+pub fn with_input(c: Case, input: string) -> Case {
+    Case { target: c.target, input: input, context: c.context, base: c.base, scripting: c.scripting }
+}

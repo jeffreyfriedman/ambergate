@@ -1,0 +1,139 @@
+// Seed inputs. With the conformance cache present (tools/fetch-conformance.sh) the seeds are the inputs of the
+// pinned suites: tree-construction .dat data for HTML, css-parsing-tests for CSS, urltestdata for URLs. Without the
+// cache only the built-in vocabulary seeds apply, so the fuzzer always runs. Regression inputs (tests/fuzz/corpus)
+// join as seeds too. Nothing here is committed data: the cache is read, never copied.
+use std::fs
+use std::json
+use crate::conformance::cache::suite_dir
+use crate::fuzz::vocab
+use crate::html::tree_conformance
+
+pub struct Corpus {
+    pub html: Vec<string>,
+    // Fragment contexts parallel to `html` ("" for a document).
+    pub html_contexts: Vec<string>,
+    pub css: Vec<string>,
+    pub urls: Vec<string>,
+    pub url_bases: Vec<string>,
+    pub loaded: Vec<string>,
+}
+
+pub fn empty() -> Corpus {
+    Corpus { html: [], html_contexts: [], css: [], urls: vocab::urls(), url_bases: vocab::bases(), loaded: [] }
+}
+
+const MAX_SEED_LEN: int = 600
+
+fn short_enough(s: string) -> bool {
+    let mut n = 0
+    for _c in s.chars() { n += 1 }
+    n <= MAX_SEED_LEN
+}
+
+fn context_spec(c: tree_conformance::TreeCase) -> string {
+    if !c.fragment { return "" }
+    let ns = if c.context_ns == "http://www.w3.org/2000/svg" { "svg" } else if c.context_ns == "http://www.w3.org/1998/Math/MathML" { "math" } else { "html" }
+    "${ns} ${c.context_local}"
+}
+
+fn load_html(corpus: Corpus, limit: int) {
+    let dir = match tree_conformance::cache_dir() {
+        Ok(d) => d,
+        Err(_) => return,
+    }
+    let mut files = 0
+    for f in tree_conformance::all_files() {
+        if f.starts_with("scripted") { continue }
+        let text = match fs::read_to_string("${dir}/${f}") {
+            Ok(t) => t,
+            Err(_) => continue,
+        }
+        files += 1
+        for c in tree_conformance::parse_cases(text) {
+            if corpus.html.len() as int >= limit { break }
+            if short_enough(c.data) {
+                corpus.html.push(c.data)
+                corpus.html_contexts.push(context_spec(c))
+            }
+        }
+    }
+    corpus.loaded.push("html5lib tree-construction: ${corpus.html.len()} inputs from ${files} files")
+}
+
+fn load_css(corpus: Corpus) {
+    let dir = match suite_dir("css") {
+        Ok(d) => d,
+        Err(_) => return,
+    }
+    for name in ["component_value_list", "stylesheet", "rule_list", "declaration_list", "one_rule", "one_declaration", "blocks_contents"] {
+        let text = match fs::read_to_string("${dir}/${name}.json") {
+            Ok(t) => t,
+            Err(_) => continue,
+        }
+        let root = match json.parse(text) {
+            Ok(r) => r,
+            Err(_) => continue,
+        }
+        let n = json.len(root) as int
+        let mut i = 0
+        while i < n {
+            match json.as_str(json.get_index(root, i) ?? json.null()) {
+                Some(s) => { if short_enough(s) { corpus.css.push(s) } },
+                None => {},
+            }
+            i += 2
+        }
+    }
+    corpus.loaded.push("css-parsing-tests: ${corpus.css.len()} inputs")
+}
+
+fn load_urls(corpus: Corpus) {
+    let dir = match suite_dir("wpt") {
+        Ok(d) => d,
+        Err(_) => return,
+    }
+    let text = match fs::read_to_string("${dir}/url/resources/urltestdata.json") {
+        Ok(t) => t,
+        Err(_) => return,
+    }
+    let root = match json.parse(text) {
+        Ok(r) => r,
+        Err(_) => return,
+    }
+    let n = json.len(root) as int
+    let mut i = 0
+    while i < n {
+        let v = json.get_index(root, i) ?? json.null()
+        if !json.is_string(v) {
+            match json.as_str(json.get(v, "input") ?? json.null()) {
+                Some(s) => { if short_enough(s) { corpus.urls.push(s) } },
+                None => {},
+            }
+            match json.as_str(json.get(v, "base") ?? json.null()) {
+                Some(s) => { if short_enough(s) && s != "" { corpus.url_bases.push(s) } },
+                None => {},
+            }
+        }
+        i += 1
+    }
+    corpus.loaded.push("wpt urltestdata: ${corpus.urls.len()} inputs, ${corpus.url_bases.len()} bases")
+}
+
+/// Loads the seeds the conformance cache offers (silently none without it). `html_limit` caps the HTML seeds.
+pub fn load(html_limit: int) -> Corpus {
+    let mut c = empty()
+    load_html(c, html_limit)
+    load_css(c)
+    load_urls(c)
+    c
+}
+
+/// Adds one extra seed input (a regression case) to the pool its target draws from.
+pub fn add_seed(corpus: Corpus, target: string, input: string, context: string) {
+    if target == "css-tokenizer" || target == "css-parser" { corpus.css.push(input) }
+    else if target == "url" { corpus.urls.push(input) }
+    else {
+        corpus.html.push(input)
+        corpus.html_contexts.push(context)
+    }
+}

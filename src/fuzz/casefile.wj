@@ -1,0 +1,49 @@
+// The text format of a finding or regression case: header lines, a line "---", then the input verbatim.
+//   target: tree-document
+//   seed: 7
+//   iteration: 1042
+//   kind: dom-links
+//   context: html div
+//   base: https://example.com/
+//   scripting: false
+//   detail: one line for a human
+//   ---
+//   <the input, byte for byte>
+// A regression case omits seed and iteration. Replaying needs only the target and the input.
+use crate::fuzz::case::Case
+
+pub struct Parsed {
+    pub case: Case,
+    pub kind: string,
+    pub seed: int,
+    pub iteration: int,
+}
+
+pub fn render(c: Case, kind: string, detail: string, seed: int, iteration: int) -> string {
+    let one_line = detail.replace("\n", " ")
+    "target: ${c.target}\nseed: ${seed}\niteration: ${iteration}\nkind: ${kind}\ncontext: ${c.context}\nbase: ${c.base}\nscripting: ${c.scripting}\ndetail: ${one_line}\n---\n${c.input}"
+}
+
+fn field(header: string, key: string) -> string {
+    let prefix = "${key}: "
+    for line in header.split("\n") {
+        if line.starts_with(prefix) { return line[prefix.len()..] }
+    }
+    ""
+}
+
+/// Parses case-file text; None when it has no separator line or no target.
+pub fn parse(text: string) -> Option<Parsed> {
+    let at = match text.find("\n---\n") {
+        Some(i) => i,
+        None => return None,
+    }
+    let header = text[0..at]
+    let input = text[at + 5..]
+    let target = field(header, "target")
+    if target == "" { return None }
+    let seed = field(header, "seed").parse::<int>().unwrap_or(0)
+    let iteration = field(header, "iteration").parse::<int>().unwrap_or(0)
+    let c = Case { target: target, input: input, context: field(header, "context"), base: field(header, "base"), scripting: field(header, "scripting") == "true" }
+    Some(Parsed { case: c, kind: field(header, "kind"), seed: seed, iteration: iteration })
+}

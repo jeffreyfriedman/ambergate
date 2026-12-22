@@ -1,0 +1,8 @@
+target: tree-document
+kind: serialize-stable
+context: 
+base: 
+scripting: false
+detail: a carriage return in text is normalized by input preprocessing
+---
+>&#xD
