@@ -28,6 +28,27 @@ fn fence_run(s: string) -> (string, int) {
     (ch, n)
 }
 
+// The part of a line after its container markers: block quote markers, indentation and (when `markers` is set) list
+// markers such as "- " or "12. ". A fence inside a list item or quote is still a fence.
+fn strip_containers(line: string, markers: bool) -> string {
+    let mut rest = line
+    let mut progress = true
+    while progress {
+        progress = false
+        let t = rest.trim_start()
+        if t.starts_with(">") { rest = t[1..]; progress = true; continue }
+        if markers {
+            if t.starts_with("- ") || t.starts_with("* ") || t.starts_with("+ ") { rest = t[2..]; progress = true; continue }
+            let mut k = 0
+            for c in t.chars() {
+                if c >= '0' && c <= '9' { k += 1 } else { break }
+            }
+            if k > 0 && k <= 9 && t[k..].starts_with(". ") { rest = t[k + 2..]; progress = true; continue }
+        }
+    }
+    rest
+}
+
 /// "" when every fenced code block that opens also closes (CommonMark fence rules: an opening run of three or more
 /// backticks or tildes, indented at most three spaces; a closing run of the same character, at least as long, followed
 /// only by spaces), else a description of the unclosed fence.
@@ -38,9 +59,10 @@ pub fn fence_problem(md: string) -> string {
     let mut line_no = 0
     for line in md.split("\n") {
         line_no += 1
-        let ind = leading_spaces(line)
+        let stripped = strip_containers(line, open_ch == "")
+        let ind = leading_spaces(stripped)
         if ind > 3 { continue }
-        let rest = line.trim_start()
+        let rest = stripped.trim_start()
         let run = fence_run(rest)
         if open_ch == "" {
             if run.1 >= 3 {

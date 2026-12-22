@@ -131,6 +131,10 @@ pub fn round_trip_applies(d: Document, root: NodeId) -> bool {
                 "sub" | "sup" | "abbr" | "cite" => {},
                 _ => return false,
             }
+            // A carriage return in an attribute is normalized to a line feed on the way back in, as in text.
+            for a in d.attributes(n) {
+                if a.local.contains("\r") || a.value.contains("\r") { return false }
+            }
             for c in d.children(n) { stack.push(c) }
         } else if k == TEXT_NODE || k == COMMENT_NODE {
             // Input preprocessing turns a carriage return into a line feed, so text that holds one cannot survive.
