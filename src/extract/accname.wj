@@ -123,7 +123,7 @@ fn reference_text(doc: Document, el: NodeId) -> string {
     content_text(doc, el, NodeId::none())
 }
 
-fn labelled_by(doc: Document, idx: Index, el: NodeId) -> string {
+fn labeled_by(doc: Document, idx: Index, el: NodeId) -> string {
     let mut parts: Vec<string> = []
     for id in strings::words(html::attr(doc, el, "aria-labelledby")) {
         let r = by_id(idx, id)
@@ -174,7 +174,7 @@ pub fn takes_name_from_content(role: string) -> bool {
 
 // The accessible name of `el` for `role`, "" when it has none.
 pub fn name_of(doc: Document, idx: Index, el: NodeId, role: string) -> string {
-    let by_ref = labelled_by(doc, idx, el)
+    let by_ref = labeled_by(doc, idx, el)
     if by_ref.len() > 0 { return by_ref }
     let al = strings::collapse_ws(html::attr(doc, el, "aria-label"))
     if al.len() > 0 { return al }

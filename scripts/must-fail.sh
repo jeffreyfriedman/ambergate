@@ -50,12 +50,12 @@ run_mutant src/extract/text.wj "if t == \"p\" { out.require(2) } else if html::i
 run_mutant src/extract/md_writer.wj "self.cur += md_escape::escape_word(w, ls, self.cell > 0)" "self.cur += w" markdown-skips-escape tests/extract/markdown_test.wj
 run_mutant src/extract/markdown.wj "strings::spaces(marker.len() as int)" "strings::spaces(0)" markdown-list-nesting-indent tests/extract/markdown_test.wj
 run_mutant src/extract/md_escape.wj "if c == 124 && cell { esc = true }" "" markdown-table-pipe-escape tests/extract/markdown_test.wj
-run_mutant src/extract/accname.wj "let by_ref = labelled_by(doc, idx, el)
+run_mutant src/extract/accname.wj "let by_ref = labeled_by(doc, idx, el)
     if by_ref.len() > 0 { return by_ref }
     let al = strings::collapse_ws(html::attr(doc, el, \"aria-label\"))
     if al.len() > 0 { return al }" "let al = strings::collapse_ws(html::attr(doc, el, \"aria-label\"))
     if al.len() > 0 { return al }
-    let by_ref = labelled_by(doc, idx, el)
+    let by_ref = labeled_by(doc, idx, el)
     if by_ref.len() > 0 { return by_ref }" outline-name-precedence tests/extract/outline_test.wj
 run_mutant src/extract/outline.wj "html::is_hidden(doc, n) || accname::is_aria_hidden(doc, n)" "html::is_hidden(doc, n)" outline-shows-aria-hidden tests/extract/outline_test.wj
 if [ "$FAIL" -ne 0 ]; then echo "must-fail gate: FAILED"; exit 1; fi
