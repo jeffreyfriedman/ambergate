@@ -1,0 +1,156 @@
+//! The Fetch algorithm above the Fetcher port (Fetch Standard section 4): scheme dispatch, `data:` and
+//! `about:blank` handled in place, and the HTTP-redirect fetch loop. Every network byte leaves through the Fetcher
+//! passed in, so its capability grants decide every hop, including each redirect target. Not yet here, tracked as
+//! follow-ups: CORS, cookies, the HTTP cache, credentials, referrer policy and request bodies that are streams.
+
+use crate::ports::fetcher::Fetcher
+use crate::ports::fetcher::FetchRequest
+use crate::ports::fetcher::FetchError
+use crate::ports::fetcher::Header
+use crate::net::headers
+use crate::net::data_url
+use crate::net::request::Request
+use crate::net::request::Response
+use crate::net::request::RedirectMode
+use crate::net::request::NetworkError
+use crate::net::request::network_error
+use crate::net::request::response_from_port
+use crate::url::parser::parse
+use crate::url::parser::parse_relative
+use crate::url::origin::origin
+use crate::url::record::Url
+
+/// A request may follow at most this many redirects; the next one is a network error.
+pub const REDIRECT_LIMIT: int = 20
+
+pub fn is_redirect_status(status: int) -> bool {
+    status == 301 || status == 302 || status == 303 || status == 307 || status == 308
+}
+
+fn is_http_scheme(s: string) -> bool {
+    s == "http" || s == "https"
+}
+
+fn ints_to_bytes(v: Vec<int>) -> Vec<u8> {
+    let mut out: Vec<u8> = []
+    for b in v { out.push(b as u8) }
+    out
+}
+
+fn synthetic(url: string, content_type: string, body: Vec<int>) -> Response {
+    Response {
+        status: 200,
+        url: url,
+        url_list: [url],
+        headers: [Header { name: "Content-Type", value: content_type }],
+        body: body,
+        redirected: false,
+    }
+}
+
+fn fetch_data(url: Url, original: Request) -> Result<Response, NetworkError> {
+    match data_url::process(url) {
+        None => Err(network_error("invalid data: URL")),
+        Some(d) => Ok(synthetic(original.url, d.mime.serialize(), d.body)),
+    }
+}
+
+/// The method and body a redirect leaves the request with (Fetch Standard, HTTP-redirect fetch step 12).
+pub fn redirect_changes_method(status: int, method: string) -> bool {
+    if (status == 301 || status == 302) && method == "POST" { return true }
+    status == 303 && method != "GET" && method != "HEAD"
+}
+
+fn same_origin(a: Url, b: Url) -> bool {
+    let oa = origin(a)
+    oa != "null" && oa == origin(b)
+}
+
+/// Runs the fetch to completion: the final response, or a network error.
+pub fn fetch<F: Fetcher>(port: F, request: Request) -> Result<Response, NetworkError> {
+    let mut req = request
+    while true {
+        let url = match parse(req.url) {
+            Ok(u) => u,
+            Err(_) => return Err(network_error("invalid URL: ${req.url}")),
+        }
+        if url.scheme == "data" {
+            return fetch_data(url, req)
+        }
+        if url.scheme == "about" {
+            if url.serialize(true) == "about:blank" {
+                return Ok(synthetic(req.url, "text/html;charset=utf-8", []))
+            }
+            return Err(network_error("unsupported about: URL"))
+        }
+        if !is_http_scheme(url.scheme) && url.scheme != "file" {
+            return Err(network_error("unsupported scheme: ${url.scheme}"))
+        }
+        let wire = FetchRequest {
+            method: req.method,
+            url: url.serialize(true),
+            headers: headers::copy(req.headers),
+            body: ints_to_bytes(req.body),
+        }
+        let got = match port.fetch(wire) {
+            Ok(r) => r,
+            Err(FetchError::Denied(u)) => return Err(network_error("denied by capability grant: ${u}")),
+            Err(FetchError::Unavailable(u)) => return Err(network_error("unavailable: ${u}")),
+        }
+        let status = got.status
+        let location = headers::get(got.headers, "location")
+        let got_headers = headers::copy(got.headers)
+        let response = response_from_port(got, req.url_list)
+        if !is_redirect_status(status) {
+            return Ok(response)
+        }
+        match req.redirect {
+            RedirectMode::Error => return Err(network_error("redirect not allowed for ${req.url}")),
+            RedirectMode::Manual => return Ok(response),
+            RedirectMode::Follow => {},
+        }
+        // A single-value header that appears twice is a failure of "extract header list values" (Fetch 3.1.5).
+        if headers::count(got_headers, "location") > 1 {
+            return Err(network_error("more than one Location header"))
+        }
+        let loc = match location {
+            Some(l) => l,
+            None => return Ok(response),
+        }
+        let mut target = match parse_relative(loc, url.serialize(false)) {
+            Ok(t) => t,
+            Err(_) => return Err(network_error("bad Location: ${loc}")),
+        }
+        if !is_http_scheme(target.scheme) {
+            return Err(network_error("redirect to a non-HTTP(S) URL: ${target.scheme}"))
+        }
+        if req.redirect_count >= REDIRECT_LIMIT {
+            return Err(network_error("too many redirects"))
+        }
+        if !target.has_fragment {
+            target.has_fragment = url.has_fragment
+            target.fragment = url.fragment
+        }
+        if redirect_changes_method(status, req.method) {
+            req.method = "GET"
+            req.body = []
+            req.headers = headers::without(req.headers, "content-encoding")
+            req.headers = headers::without(req.headers, "content-language")
+            req.headers = headers::without(req.headers, "content-location")
+            req.headers = headers::without(req.headers, "content-type")
+        }
+        if !same_origin(url, target) {
+            // Fetch strips Authorization; this request model also carries headers a page could never set, so the
+            // credentials a cookie jar or proxy would attach per hop are stripped too.
+            req.headers = headers::without(req.headers, "authorization")
+            req.headers = headers::without(req.headers, "cookie")
+            req.headers = headers::without(req.headers, "cookie2")
+            req.headers = headers::without(req.headers, "proxy-authorization")
+        }
+        req.redirect_count += 1
+        let next = target.serialize(false)
+        req.url = next
+        req.url_list.push(next)
+    }
+    Err(network_error("unreachable"))
+}

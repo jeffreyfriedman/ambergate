@@ -125,6 +125,120 @@ run_mutant src/fuzz/oracle_html.wj 'out += d.data(node)
                 raws += 1' 'out += escape(d.data(node), false)
                 raws += 1' fuzz-serializer-escapes-raw-text tests/fuzz
 run_mutant src/fuzz/oracle_html.wj 'from = d.template_contents(node)' 'from = node' fuzz-serializer-drops-template-contents tests/fuzz
+# Fetch, MIME, sniffing and the extract command: each mutant must turn its suite red.
+run_mutant src/net/fetch.wj "if req.redirect_count >= REDIRECT_LIMIT {" "if req.redirect_count > REDIRECT_LIMIT {" fetch-redirect-limit-off-by-one tests/net/fetch_test.wj
+run_mutant src/net/fetch.wj "return Err(network_error(\"too many redirects\"))" "return Ok(response)" fetch-redirect-limit-returns-response tests/net/fetch_test.wj
+run_mutant src/net/fetch.wj "status == 303 && method != \"GET\" && method != \"HEAD\"" "status == 304 && method != \"GET\" && method != \"HEAD\"" fetch-303-keeps-post tests/net/fetch_test.wj
+run_mutant src/net/fetch.wj "(status == 301 || status == 302) && method == \"POST\"" "(status == 301 || status == 302) && method == \"GET\"" fetch-301-302-keep-post tests/net/fetch_test.wj
+run_mutant src/net/fetch.wj "if !same_origin(url, target) {" "if false {" fetch-authorization-kept-cross-origin tests/net/fetch_test.wj
+run_mutant src/net/fetch.wj "match parse_relative(loc, url.serialize(false))" "match parse(loc)" fetch-location-not-resolved tests/net/fetch_test.wj
+run_mutant src/net/fetch.wj "if !target.has_fragment {" "if false {" fetch-fragment-not-inherited tests/net/fetch_test.wj
+run_mutant src/net/fetch.wj "if !is_http_scheme(target.scheme) {" "if false {" fetch-redirect-to-any-scheme tests/net/fetch_test.wj
+run_mutant src/net/fetch.wj "Err(FetchError::Denied(u)) => return Err(network_error(\"denied by capability grant: \${u}\"))," "Err(FetchError::Denied(u)) => return Ok(synthetic(u, \"text/plain\", []))," fetch-denied-becomes-empty-page tests/net/fetch_test.wj
+run_mutant src/net/mime.wj "let name_cps = lower_ascii(slice(cps, name_start, pos))" "let name_cps = slice(cps, name_start, pos)" mime-parameter-name-case tests/net/mime_test.wj
+run_mutant src/net/mime.wj "if ok && !seen.contains(name) {" "if ok {" mime-duplicate-parameter-last-wins tests/net/mime_test.wj
+run_mutant src/net/mime.wj "if plain {
+                out += self.values[i]" "if true {
+                out += self.values[i]" mime-serialize-never-quotes tests/net/mime_test.wj
+run_mutant src/net/mime.wj "type_name: from_cps(lower_ascii(type_cps))," "type_name: from_cps(type_cps)," mime-type-case tests/net/mime_test.wj
+run_mutant src/net/mime.wj "} else if !m.has_param(\"charset\") && have_charset {" "} else if false {" mime-extract-charset-inheritance tests/net/mime_test.wj
+run_mutant src/net/sniff.wj "t == 32 || t == 62" "t == 32" sniff-html-tag-terminator tests/net/sniff_test.wj
+run_mutant src/net/sniff.wj "if matches_at(bytes, at, \"<?xml\") { return \"text/xml\" }" "if matches_at(bytes, at, \"<?xmx\") { return \"text/xml\" }" sniff-xml-signature tests/net/sniff_test.wj
+run_mutant src/net/sniff.wj "let at = skip_ws(bytes)" "let at = 0" sniff-leading-whitespace tests/net/sniff_test.wj
+run_mutant src/net/sniff.wj "(b >= 14 && b <= 26)" "(b >= 14 && b <= 25)" sniff-binary-byte-range tests/net/sniff_test.wj
+run_mutant src/net/sniff.wj "if is_apache_bug_value(raw_content_type) { return text_or_binary(resource_header(bytes)) }" "" sniff-apache-bug tests/net/sniff_test.wj
+run_mutant src/net/data_url.wj "if data.len() % 4 == 1 { return None }" "" data-url-base64-bad-length tests/net/data_url_test.wj
+run_mutant src/net/data_url.wj "let mut pos = 5" "let mut pos = 4" data-url-scheme-prefix tests/net/data_url_test.wj
+run_mutant src/net/request.wj "Some(m) => m.charset()," "Some(m) => \"\"," transport-encoding-dropped tests/net/fetch_test.wj
+run_mutant src/shell/extract_cmd.wj "        origins.push(g)
+    }" "        origins.push(\"https://other.example\")
+    }" extract-allow-ignored tests/shell/extract_test.wj
+run_mutant src/shell/extract_cmd.wj "if o == \"null\" { [] } else { [o] }" "if o == \"null\" { [] } else { [o, \"https://other.example\"] }" extract-grant-too-wide tests/shell/extract_test.wj
+run_mutant src/shell/extract_cmd.wj "if kind.is_html() || kind.is_xml() {" "if false {" extract-html-not-parsed tests/shell/extract_test.wj
+run_mutant src/shell/file_fetcher.wj "if request.method != \"GET\" {" "if false {" file-fetcher-any-method tests/shell/extract_test.wj
+# Review fixes: the capability boundary, redirect credentials, header edge cases, Windows paths, linear parsing.
+run_mutant src/ports/fetcher.wj "if g.starts_with(\"file://\") && g.ends_with(\"/\") && key.starts_with(g) { return true }" "if key.starts_with(g) { return true }" guard-file-grant-prefix-compare tests/ports/fetcher_test.wj
+run_mutant src/ports/fetcher.wj "    if u.scheme == \"file\" {
+        if u.opaque_path { return None }
+        if has_encoded_separator(u.serialize_path()) { return None }" "    if u.scheme == \"file\" {
+        if u.opaque_path { return None }" guard-allows-encoded-separator tests/ports/fetcher_test.wj
+run_mutant src/ports/fetcher.wj "return Some(origin(u))
+    }
+    if u.scheme == \"file\" {
+        if u.has_query" "return Some(value)
+    }
+    if u.scheme == \"file\" {
+        if u.has_query" guard-grant-value-not-normalized tests/ports/fetcher_test.wj
+run_mutant src/ports/fetcher.wj "if u.has_query || u.has_fragment || u.includes_credentials() { return None }" "" guard-grant-origin-with-userinfo tests/ports/fetcher_test.wj
+run_mutant src/ports/fetcher.wj "        return Some(origin(u))
+    }
+    if u.scheme == \"file\" {
+        if u.opaque_path { return None }" "        return Some(\"\${u.scheme}://\${u.host}\")
+    }
+    if u.scheme == \"file\" {
+        if u.opaque_path { return None }" guard-origin-drops-port tests/ports/fetcher_test.wj
+run_mutant src/shell/file_fetcher.wj "if u.serialize(true) != spelled && u.serialize(false) != spelled { return None }" "" file-adapter-accepts-unnormalized-url tests/shell/extract_test.wj
+run_mutant src/shell/file_fetcher.wj "if lowered.contains(\"%2f\") || lowered.contains(\"%5c\") || lowered.contains(\"%00\") { return None }" "" file-adapter-accepts-encoded-separator tests/shell/extract_test.wj
+run_mutant src/shell/file_fetcher.wj "if !self.readable.covers(request.url) {" "if false {" file-adapter-skips-own-capability-check tests/shell/extract_test.wj
+run_mutant src/shell/extract_cmd.wj "&& !grants(read_dirs).covers(url) {" "&& false {" extract-file-outside-read-dirs tests/shell/extract_test.wj
+run_mutant src/shell/extract_cmd.wj "if a.starts_with(\"fs.read=\") { read_dirs.push(g) }" "" extract-allow-fs-read-ignored tests/shell/extract_test.wj
+run_mutant src/shell/extract_cmd.wj "let rel = if has_drive(p) {" "let rel = if false {" file-url-windows-drive-relative tests/shell/extract_test.wj
+run_mutant src/shell/extract_cmd.wj "else if is_unc(path) { \"file:\${escaped}\" }" "else if false { \"file:\${escaped}\" }" file-url-unc-treated-as-relative tests/shell/extract_test.wj
+run_mutant src/net/fetch.wj "req.headers = headers::without(req.headers, \"cookie\")" "" fetch-cookie-kept-cross-origin tests/net/fetch_test.wj
+run_mutant src/net/fetch.wj "req.headers = headers::without(req.headers, \"proxy-authorization\")" "" fetch-proxy-authorization-kept-cross-origin tests/net/fetch_test.wj
+run_mutant src/net/fetch.wj "if headers::count(got_headers, \"location\") > 1 {" "if headers::count(got_headers, \"location\") > 2 {" fetch-two-locations-followed tests/net/fetch_test.wj
+run_mutant src/net/sniff.wj "{ return text_or_binary(resource_header(bytes)) }" "{ return text_or_binary(bytes) }" sniff-apache-bug-scans-whole-body tests/net/sniff_test.wj
+run_mutant src/net/sniff.wj "if (bytes.len() as int) >= RESOURCE_HEADER_LEN { break }" "if (bytes.len() as int) > RESOURCE_HEADER_LEN { break }" sniff-resource-header-off-by-one tests/net/sniff_test.wj
+run_mutant src/net/mime.wj "if ok && !seen.contains(name) {" "if ok && !mime.has_param(name) {" mime-parameter-scan-is-quadratic tests/net/mime_test.wj
+# Review fixes, round 2: symbolic links, file URL hosts, whole-disk grants, the project read root.
+run_mutant src/shell/file_fetcher.wj 'Ok(r) => plain_path(r),' 'Ok(_) => path,' file-adapter-reads-lexical-path tests/shell/file_boundary_test.wj
+run_mutant src/shell/file_fetcher.wj 'if self.has_grants && !self.resolved(self.granted, true).covers(real_url) {' 'if false {' file-adapter-skips-resolved-session-grants tests/shell/file_boundary_test.wj
+run_mutant src/shell/file_fetcher.wj 'if !self.resolved(self.readable, false).covers(real_url) {' 'if false {' file-adapter-skips-resolved-read-capability tests/shell/file_boundary_test.wj
+run_mutant src/shell/file_fetcher.wj '|| g == "file:///" || !safe { return Some(g) }' '|| g == "file:///" { return Some(g) }' file-adapter-resolves-grants-outside-the-capability tests/shell/file_boundary_test.wj
+run_mutant src/shell/file_fetcher.wj 'if real.starts_with("\\\\?\\") { return real[4..real.len()].to_string() }' 'if real.starts_with("\\\\?\\") { return real[3..real.len()].to_string() }' file-adapter-verbatim-prefix tests/shell/file_boundary_test.wj
+run_mutant src/ports/fetcher.wj 'wrapped.inner.attach_grants(grants)' '' guard-does-not-attach-grants tests/shell/file_boundary_test.wj
+run_mutant src/shell/file_fetcher.wj 'if foreign_host_message(url) != "" { return None }' '' file-url-host-dropped tests/shell/file_boundary_test.wj
+run_mutant src/shell/file_fetcher.wj 'if host_message != "" { return Err(FetchError::Unavailable(host_message)) }' 'if false { return Err(FetchError::Unavailable(host_message)) }' file-adapter-host-check-skipped tests/shell/file_boundary_test.wj
+run_mutant src/shell/file_fetcher.wj 'starts_with("file://localhost/") {' 'starts_with("file://localhostx/") {' file-url-localhost-refused tests/shell/file_boundary_test.wj
+run_mutant src/shell/extract_cmd.wj 'if host_message != "" { return failure("ambergate: ${host_message}", 1) }' 'if false { return failure("ambergate: ${host_message}", 1) }' extract-host-check-skipped tests/shell/file_boundary_test.wj
+run_mutant src/shell/extract_cmd.wj 'if grant == "file:///" { return true }' 'if false { return true }' allow-whole-disk-root-accepted tests/shell/file_boundary_test.wj
+run_mutant src/shell/extract_cmd.wj 'cps.len() == 3 && is_drive_letter' 'cps.len() == 4 && is_drive_letter' allow-drive-root-accepted tests/shell/file_boundary_test.wj
+run_mutant src/shell/cli.wj 'let root = if is_file_target(args) { project_dir(cwd) } else { cwd }' 'let root = cwd' cli-read-root-is-the-working-directory tests/shell/file_boundary_test.wj
+run_mutant src/shell/cli.wj 'if fs.is_file(fs.join(dir, "wj.toml")) { return dir }' 'if false { return dir }' cli-project-dir-ignores-the-manifest tests/shell/file_boundary_test.wj
+# Text encodings: each mutant must turn its focused test target red.
+run_mutant src/encoding/decoder.wj "if !self.ignore_bom && out[0] == 65279 {" "if false && out[0] == 65279 {" encoding-bom-ignored tests/encoding
+run_mutant src/encoding/dec_single.wj "                out.push(65533)
+            } else {" "            } else {" encoding-single-byte-replacement-skipped tests/encoding
+run_mutant src/encoding/dec_utf8.wj "            out.push(65533)
+        }
+    }
+    if !stream" "        }
+    }
+    if !stream" encoding-utf8-replacement-skipped tests/encoding
+run_mutant src/encoding/prescan.wj "pub const PRESCAN_LIMIT: int = 1024" "pub const PRESCAN_LIMIT: int = 512" encoding-prescan-stops-early tests/encoding
+run_mutant src/encoding/labels_table.wj "latin1=windows-1252" "latin1=windows-1251" encoding-wrong-label tests/encoding
+run_mutant src/encoding/sniff.wj "    let b = bom_sniff(bytes)
+    if b.encoding != \"\" { return b }
+    let t = get_encoding(transport)" "    let b = bom_sniff([])
+    if b.encoding != \"\" { return b }
+    let t = get_encoding(transport)" encoding-sniff-skips-bom tests/encoding
+run_mutant src/encoding/sniff.wj "if target == current { return Change { encoding: current, reparse: false, certain: true } }" "" encoding-change-same-reparses tests/encoding
+run_mutant src/encoding/encoder.wj 'push_text(out, "&#${cp};")' 'push_text(out, "?")' encoding-unmappable-not-escaped tests/encoding
+run_mutant src/html/parse_bytes.wj "if !s.is_certain() {" "if false {" encoding-html-never-reparses tests/html/parse_bytes_test.wj
+run_mutant src/encoding/prescan.wj "if a.ran_out { return get_xml_encoding(bytes) }
+                if a.next < 0 {" "if a.next < 0 {" encoding-prescan-accepts-cut-off-attribute tests/encoding
+run_mutant src/encoding/prescan.wj "if charset_state == 0 {" "if charset_state != 2 {" encoding-prescan-content-after-failed-charset tests/encoding
+run_mutant src/url/encode.wj 'out += "%26%23${cps[i]}%3B"' 'out += "&%23${cps[i]};"' url-numeric-reference-shape tests/url/encoding_test.wj
+run_mutant src/url/parser.wj 'if !self.url.is_special() || self.url.scheme == "ws" || self.url.scheme == "wss" { enc = "UTF-8" }' '' url-query-encoding-always-document tests/url/encoding_test.wj
+run_mutant src/url/parser.wj 'if !self.url.is_special() || self.url.scheme == "ws" || self.url.scheme == "wss" { enc = "UTF-8" }' 'if !self.url.is_special() { enc = "UTF-8" }' url-query-ws-uses-document-encoding tests/url/encoding_test.wj
+run_mutant src/encoding/prescan.wj "    get_xml_encoding(bytes)
+}" '    ""
+}' encoding-prescan-no-xml-fallback tests/encoding
+run_mutant src/encoding/decoder.wj "self.bom_seen = seen" "" encoding-bom-seen-lost-after-fatal tests/encoding
+run_mutant src/encoding/prescan.wj '    let end = find_byte(bytes, 0, 62)
+    if end < 0 { return "" }' '    let end = bytes.len() as int' encoding-xml-search-ignores-first-gt tests/encoding
+run_mutant src/encoding/prescan.wj "        if bytes[j] <= 32 { return \"\" }
+" "" encoding-xml-label-with-space tests/encoding
 # Private-names gate: with the tracker-id check disabled, its self-test must go red.
 run_mutant tools/private_names_gate.wj "if tracker_at(c, i) {
                 return line_no" "if false && tracker_at(c, i) {

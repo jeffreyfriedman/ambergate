@@ -1,0 +1,198 @@
+use std::env
+use std::time
+use crate::ports::fetcher::Fetcher
+use crate::ports::fetcher::FetchRequest
+use crate::ports::fetcher::FetchError
+use crate::ports::fetcher::FetchResponse
+use crate::ports::fetcher::Header
+use crate::ports::fetcher::memory_fetcher
+use crate::ports::fetcher::grants
+use crate::ports::fetcher::normalize_grant
+use crate::ports::fetcher::guarded
+use crate::ports::fetcher::get
+use crate::ports::fetcher::ok_response
+use crate::net::fetch
+use crate::net::sniff
+use crate::net::mime
+use crate::net::request::new_request
+use crate::shell::run_cli_with
+use crate::shell::extract_cmd::decode_utf8
+use crate::shell::extract_cmd::file_url_for_path
+use crate::shell::file_fetcher::file_fetcher
+use crate::shell::file_fetcher::path_of_file_url
+
+fn redirect(status: int, location: string) -> FetchResponse {
+    FetchResponse { status: status, headers: [Header { name: "Location", value: location }], body: [] }
+}
+
+struct Rec2 {
+    routes: Vec<(string, FetchResponse)>,
+    seen: Vec<string>,
+}
+impl Fetcher for Rec2 {
+    fn fetch(self, request: FetchRequest) -> Result<FetchResponse, FetchError> {
+        let mut s = "${request.url}|"
+        for h in request.headers { s += "${h.name};" }
+        self.seen.push(s)
+        for r in self.routes {
+            if r.0 == request.url { return Ok(FetchResponse { status: r.1.status, headers: r.1.headers, body: r.1.body }) }
+        }
+        Err(FetchError::Unavailable(request.url))
+    }
+}
+
+fn cwd() -> string {
+    match env.current_dir() { Ok(d) => d, Err(_) => "/" }
+}
+
+@test
+fn test_rr_mixed_case_scheme_and_host() {
+    assert(grants(["HTTPS://B.EXAMPLE"]).covers("https://b.example/x"), "upper grant")
+    assert(grants(["https://b.example"]).covers("HTTPS://B.Example/x"), "upper request")
+    assert(grants(["file:///w/pub/"]).covers("FILE:///w/pub/x"), "upper file scheme")
+    assert(!grants(["file:///w/pub/"]).covers("file:///w/PUB/x"), "path case must not match")
+}
+
+@test
+fn test_rr_default_port_spelled_out() {
+    assert(grants(["https://b.example:443"]).covers("https://b.example/x"), "explicit 443 grant")
+    assert(grants(["https://b.example"]).covers("https://b.example:443/x"), "explicit 443 request")
+    assert(grants(["http://b.example"]).covers("http://b.example:80/x"), "explicit 80 request")
+    assert(!grants(["https://b.example"]).covers("https://b.example:8443/x"), "other port")
+    assert(!grants(["https://b.example"]).covers("http://b.example/x"), "other scheme")
+    assert(!grants(["https://b.example:80"]).covers("https://b.example/x"), "80 on https")
+}
+
+@test
+fn test_rr_trailing_dot_host_is_a_different_origin() {
+    assert(!grants(["https://b.example"]).covers("https://b.example./x"), "trailing dot request covered")
+    assert(!grants(["https://b.example."]).covers("https://b.example/x"), "trailing dot grant covered plain")
+    assert(!grants(["https://b.example"]).covers("https://b.example.evil/x"), "suffix host")
+    assert(!grants(["https://b.example"]).covers("https://evil.b.example/x"), "subdomain")
+}
+
+@test
+fn test_rr_ipv6_and_idna_origins() {
+    assert(grants(["http://[::1]:8080"]).covers("http://[0:0:0:0:0:0:0:1]:8080/x"), "ipv6 long form")
+    assert(!grants(["http://[::1]"]).covers("http://[::2]/x"), "other ipv6")
+    assert(grants(["https://xn--bcher-kva.example"]).covers("https://B\u{dc}CHER.example/x"), "idna request")
+    assert(grants(["https://b\u{fc}cher.example"]).covers("https://xn--bcher-kva.example/x"), "idna grant")
+    assert(grants(["http://127.0.0.1"]).covers("http://0x7f.1/x"), "ipv4 hex form")
+}
+
+@test
+fn test_rr_file_double_encoding_and_dots() {
+    let g = grants(["file:///w/pub/"])
+    assert(!g.covers("file:///w/pub/%2e%2e/secret"), "%2e%2e")
+    assert(!g.covers("file:///w/pub/.%2E/secret"), ".%2E")
+    assert(!g.covers("file:///w/pub/%2E./secret"), "%2E.")
+    assert(!g.covers("file:///w/pub/..%5csecret"), "%5c")
+    assert(!g.covers("file:///w/pub/..\\..\\secret"), "backslash")
+    assert(!g.covers("file:///w/pub2/x"), "sibling prefix")
+    assert(!g.covers("file://evil/w/pub/x"), "other host")
+    assert(g.covers("file://localhost/w/pub/x"), "localhost")
+    assert(!grants(["file:///w/pub"]).covers("file:///w/pub/x"), "exact grant continued")
+    // %252e decodes once to a literal `%2e` file name, not a traversal
+    assert(g.covers("file:///w/pub/%252e%252e/secret"), "double-encoded literal name")
+    match path_of_file_url("file:///w/pub/%252e%252e/secret") {
+        Some(p) => assert_eq(p, "/w/pub/%2e%2e/secret"),
+        None => {},
+    }
+}
+
+@test
+fn test_rr_unc_file_url_keeps_its_host() {
+    // A grant on \\host\share must not read the local /share
+    match path_of_file_url("file://host/share/f.html") {
+        Some(p) => assert(p != "/share/f.html", "UNC host dropped: file://host/share/f.html reads local ${p}"),
+        None => {},
+    }
+}
+
+@test
+fn test_rr_symlink_inside_granted_dir_is_refused() {
+    // tests/shell/fixtures/link_out.html is a committed link to ../../../wj.toml: inside the project, outside the grant.
+    let dir = file_url_for_path("tests/shell/fixtures/", cwd())
+    let link = file_url_for_path("tests/shell/fixtures/link_out.html", cwd())
+    let mut g = guarded(file_fetcher(), grants([dir]))
+    match g.fetch(get(link)) {
+        Ok(r) => assert(false, "ESCAPE via symlink: ${link} read ${r.body.len()} bytes from outside ${dir}"),
+        Err(FetchError::Denied(u)) => assert(u.contains("symlink"), u),
+        Err(FetchError::Unavailable(u)) => assert(false, "expected a denial, got unavailable: ${u}"),
+    }
+}
+
+@test
+fn test_rr_downgrade_same_host_other_port_strips_credentials() {
+    let mut probe = Rec2 { routes: [("https://a.example/r", redirect(302, "http://a.example:8080/x")), ("http://a.example:8080/x", ok_response("ok"))], seen: [] }
+    let mut req = new_request("https://a.example/r")
+    req.headers = [Header { name: "Authorization", value: "t" }, Header { name: "Cookie", value: "c" }, Header { name: "cookie2", value: "c" }, Header { name: "PROXY-AUTHORIZATION", value: "p" }, Header { name: "X-Keep", value: "k" }]
+    match fetch::fetch(probe, req) { Ok(_) => {}, Err(e) => assert(false, e.message) }
+    assert_eq(probe.seen[1], "http://a.example:8080/x|X-Keep;")
+}
+
+@test
+fn test_rr_same_origin_explicit_port_keeps_cookie() {
+    let mut probe = Rec2 { routes: [("https://a.example/r", redirect(302, "https://a.example:443/x")), ("https://a.example/x", ok_response("ok"))], seen: [] }
+    let mut req = new_request("https://a.example/r")
+    req.headers = [Header { name: "Cookie", value: "c" }]
+    match fetch::fetch(probe, req) { Ok(_) => {}, Err(e) => assert(false, e.message) }
+    assert_eq(probe.seen[1], "https://a.example/x|Cookie;")
+}
+
+@test
+fn test_rr_two_location_one_empty() {
+    let mut f = memory_fetcher()
+    f.route("https://a.example/r", FetchResponse { status: 302, headers: [Header { name: "location", value: "" }, Header { name: "LOCATION", value: "/y" }], body: [] })
+    f.route("https://a.example/y", ok_response("y"))
+    match fetch::fetch(f, new_request("https://a.example/r")) {
+        Ok(r) => assert(false, "followed two Location headers"),
+        Err(_) => {},
+    }
+}
+
+@test
+fn test_rr_apache_window_boundary() {
+    let mut a: Vec<int> = []
+    let mut i = 0
+    while i < 1444 { a.push(97); i += 1 }
+    a.push(1)
+    assert_eq(sniff::computed_type("text/plain", a, false), "application/octet-stream")
+    let mut b: Vec<int> = []
+    i = 0
+    while i < 1445 { b.push(97); i += 1 }
+    b.push(1)
+    assert_eq(sniff::computed_type("text/plain", b, false), "text/plain")
+    assert_eq(sniff::computed_type("text/plain; charset=UTF-8", [255, 254, 0, 1], false), "text/plain")
+    assert_eq(sniff::computed_type("text/plain; charset=utf-8", [0, 1], false), "text/plain;charset=utf-8")
+}
+
+@test
+fn test_rr_allow_values() {
+    let mut f = memory_fetcher()
+    f.route("https://site.example/r", ok_response("x"))
+    let a = run_cli_with(["extract", "https://site.example/r", "--allow", "https://b.example/path"], f, "/w", decode_utf8)
+    assert_eq(a.status, 2)
+    let mut f2 = memory_fetcher()
+    let b = run_cli_with(["extract", "https://site.example/r", "--allow", "HTTPS://B.EXAMPLE:443/"], f2, "/w", decode_utf8)
+    assert(b.status != 2, "valid mixed-case origin refused: ${b.stderr}")
+    let mut f3 = memory_fetcher()
+    let c = run_cli_with(["extract", "https://site.example/r", "--allow", "file:///"], f3, "/w", decode_utf8)
+    println("RRALLOW file:/// status ${c.status} err ${c.stderr}")
+    assert_eq(c.status, 2)
+}
+
+@test
+fn test_rr_mime_params_scale() {
+    let mut s = "text/plain"
+    let mut i = 0
+    while i < 10000 { s += ";p${i}=v"; i += 1 }
+    let t0 = time::now().timestamp()
+    match mime::parse(s) {
+        Some(m) => assert_eq(m.names.len() as int, 10000),
+        None => assert(false, "parse failed"),
+    }
+    let ms = time::now().timestamp() - t0
+    println("RRTIME mime 10000 params: ${ms} s")
+    assert(ms < 20, "10000 params took ${ms} s")
+}

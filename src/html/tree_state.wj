@@ -69,6 +69,9 @@ pub struct TreeBuilder {
     // True once "stop parsing" ran.
     pub stopped: bool,
     pub errors: Vec<string>,
+    // The encoding each <meta> start tag processed by the "in head" rules asked for ("" when none), for the
+    // "change the encoding" rule; see encoding::prescan::meta_encoding.
+    pub meta_encodings: Vec<string>,
     // Work counters used by the linear-time tests: stack elements examined by scope and loop scans.
     pub scan_steps: int,
     // The same work split by site (see tree_sites); the sites sum to scan_steps unless a scan reports no site.
@@ -83,7 +86,7 @@ impl TreeBuilder {
             template_count: 0, fmt: [], mode: IM_INITIAL, orig_mode: IM_INITIAL, template_modes: [],
             head: NodeId::none(), form: NodeId::none(), frameset_ok: true, scripting: scripting, foster: false,
             fragment: false, context: NodeId::none(), table_text: "", table_text_non_ws: false, ack: false,
-            skip_lf: false, stopped: false, errors: [], scan_steps: 0, site_steps: tree_sites::zeros(), tokens: 0,
+            skip_lf: false, stopped: false, errors: [], meta_encodings: [], scan_steps: 0, site_steps: tree_sites::zeros(), tokens: 0,
         }
     }
 

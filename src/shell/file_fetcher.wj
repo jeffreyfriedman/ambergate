@@ -1,0 +1,187 @@
+//! The file-scheme Fetcher adapter of the command line: answers `file:` URLs from the local disk and refuses every
+//! other scheme (a build without a network adapter has nothing to answer http or https with). It is an inner Fetcher:
+//! the session wraps it in a `GuardedFetcher`, so a file is read only when a capability grant names it.
+//!
+//! Symbolic links. A grant names a lexical path, and a link inside a granted directory can point anywhere, so the
+//! adapter resolves the real path of the file (every component, links included, through `fs.canonicalize`) and checks
+//! THAT against the program's own read capability and against the session's grants (handed down by `guarded`), each
+//! resolved the same way. A link that leaves the grant, a dangling link and a link loop are refused with a message
+//! and nothing is read; the file is then read through its resolved path. Remaining limit (time of check to time of
+//! use): between the resolution and the open another process may replace a directory on the resolved path with a
+//! link. The std offers no open-without-following, so that window stays, and it is only as wide as a local attacker
+//! who can already write into the granted tree. Grants that lie outside the program's own read capability are
+//! compared as written (never resolved: the runtime would abort the program on the attempt), which can only deny.
+//!
+//! Hosts. `file://host/share/f` names a file on another machine. This adapter reads local files only: a file URL
+//! whose host is neither empty nor `localhost` is refused with a message and never mapped to a local path.
+
+use std::fs
+use crate::ports::fetcher::Fetcher
+use crate::ports::fetcher::FetchRequest
+use crate::ports::fetcher::FetchResponse
+use crate::ports::fetcher::FetchError
+use crate::ports::fetcher::Header
+use crate::ports::fetcher::CapabilityGrants
+use crate::ports::fetcher::grants
+use crate::url::parser::parse
+use crate::url::encode::percent_decode_bytes
+use crate::url::codepoints::utf8_decode
+use crate::url::codepoints::from_cps
+use crate::url::codepoints::to_cps
+use crate::url::codepoints::utf8_encode
+use crate::shell::extract_cmd::file_url_for_path
+use crate::shell::extract_cmd::foreign_host_message
+
+/// `readable` is the program's own read capability, the directories its `wj.toml` `fs.read` grant covers, as `file:`
+/// directory URLs (each ending in `/`). It is a second gate under the session's grants: a file outside it is refused
+/// here with a message, because the runtime would otherwise abort the process. `granted` holds the session's grants
+/// once `guarded` has attached them.
+pub struct FileFetcher {
+    pub reads: Vec<string>,
+    pub readable: CapabilityGrants,
+    pub granted: CapabilityGrants,
+    pub has_grants: bool,
+}
+
+/// An adapter with no read capability of its own beyond the session grants (tests over a temp tree, embedders that
+/// enforce the capability elsewhere).
+pub fn file_fetcher() -> FileFetcher {
+    FileFetcher { reads: [], readable: grants(["file:///"]), granted: grants([]), has_grants: false }
+}
+
+/// An adapter that reads only under the given `file:` directory URLs.
+pub fn file_fetcher_within(dirs: Vec<string>) -> FileFetcher {
+    FileFetcher { reads: [], readable: grants(dirs), granted: grants([]), has_grants: false }
+}
+
+/// The content type a file extension implies; "" leaves the decision to content sniffing.
+pub fn type_for_path(path: string) -> string {
+    let p = path.to_lowercase()
+    if p.ends_with(".html") || p.ends_with(".htm") { return "text/html" }
+    if p.ends_with(".xhtml") { return "application/xhtml+xml" }
+    if p.ends_with(".xml") { return "text/xml" }
+    if p.ends_with(".txt") || p.ends_with(".md") { return "text/plain" }
+    ""
+}
+
+/// The disk path a `file:` URL names: its percent-decoded path, minus the leading slash of a drive-letter path.
+/// None for a URL that is not a local file URL, including one with a foreign host.
+pub fn path_of_file_url(url: string) -> Option<string> {
+    match parse(url) {
+        Err(_) => None,
+        Ok(u) => {
+            if u.scheme != "file" { return None }
+            if foreign_host_message(url) != "" { return None }
+            // The URL must already be in normal form: the parser resolves dot segments (also `%2e` spellings) and
+            // this check refuses every URL it changed, so no `.` or `..` segment survives to the decoded path. No
+            // segment may hide a separator or NUL behind percent-encoding either, where a later decoder could turn
+            // it into a traversal; `%252e` decodes once, to the literal name `%2e`.
+            // `file://localhost/x` is the same file as `file:///x`: the parser drops the host, so it is compared in
+            // that spelling.
+            let spelled = if url.to_lowercase().starts_with("file://localhost/") { "file://${url[16..url.len()].to_string()}" } else { url }
+            if u.serialize(true) != spelled && u.serialize(false) != spelled { return None }
+            let lowered = u.serialize_path().to_lowercase()
+            if lowered.contains("%2f") || lowered.contains("%5c") || lowered.contains("%00") { return None }
+            let mut bytes: Vec<int> = []
+            for c in to_cps(u.serialize_path()) {
+                for b in utf8_encode(c) { bytes.push(b) }
+            }
+            let mut path = from_cps(utf8_decode(percent_decode_bytes(bytes)))
+            if path.len() >= 3 && path.starts_with("/") {
+                let cps = to_cps(path)
+                let d = cps[1]
+                if ((d >= 65 && d <= 90) || (d >= 97 && d <= 122)) && cps[2] == 58 {
+                    path = from_cps(cps[1..cps.len()].to_vec())
+                }
+            }
+            Some(path)
+        },
+    }
+}
+
+/// `fs.canonicalize` output without the Windows verbatim prefix (the `\?\` forms of drive and UNC paths).
+pub fn plain_path(real: string) -> string {
+    if real.starts_with("\\\\?\\UNC\\") { return "\\\\" + real[8..real.len()].to_string() }
+    if real.starts_with("\\\\?\\") { return real[4..real.len()].to_string() }
+    real
+}
+
+/// The URL of a resolved disk path; `dir` gives it the trailing slash of a directory grant.
+fn url_of_real(real: string, dir: bool) -> string {
+    let u = file_url_for_path(plain_path(real), "/")
+    if dir && !u.ends_with("/") { "${u}/" } else { u }
+}
+
+/// A grant resolved to its real location. `safe` says the grant lies inside the program's own read capability, so
+/// resolving it cannot trip the runtime; a grant outside that (or the whole-disk root) stays as written. A grant
+/// that cannot be resolved (missing directory, link loop) is dropped, which grants nothing.
+fn resolve_grant(g: string, safe: bool) -> Option<string> {
+    if !g.starts_with("file://") || g == "file:///" || !safe { return Some(g) }
+    let path = match path_of_file_url(g) {
+        Some(p) => p,
+        None => return None,
+    }
+    match fs.canonicalize(path) {
+        Ok(real) => Some(url_of_real(real, g.ends_with("/"))),
+        Err(_) => None,
+    }
+}
+
+impl FileFetcher {
+    fn resolved(self, set: CapabilityGrants, within_readable: bool) -> CapabilityGrants {
+        let mut out: Vec<string> = []
+        for g in set.origins {
+            match resolve_grant(g, !within_readable || self.readable.covers(g)) {
+                Some(r) => out.push(r),
+                None => {},
+            }
+        }
+        grants(out)
+    }
+}
+
+impl Fetcher for FileFetcher {
+    fn attach_grants(self, granted: CapabilityGrants) {
+        self.granted = granted
+        self.has_grants = true
+    }
+
+    fn fetch(self, request: FetchRequest) -> Result<FetchResponse, FetchError> {
+        if request.method != "GET" {
+            return Err(FetchError::Unavailable("${request.method} ${request.url}: files are read with GET only"))
+        }
+        let host_message = foreign_host_message(request.url)
+        if host_message != "" { return Err(FetchError::Unavailable(host_message)) }
+        let path = match path_of_file_url(request.url) {
+            Some(p) => p,
+            None => return Err(FetchError::Unavailable("${request.url}: no network adapter in this build")),
+        }
+        // The adapter's own check, on the final decoded path as a normalized URL, after the session's grant passed.
+        if !self.readable.covers(request.url) {
+            return Err(FetchError::Unavailable("${request.url}: outside the read capability of this program (the fs.read grant in wj.toml); widen it to read there"))
+        }
+        // The real path: every component resolved, links included. Missing files, dangling links and link loops
+        // fail here and nothing is read.
+        let real = match fs.canonicalize(path) {
+            Ok(r) => plain_path(r),
+            Err(e) => return Err(FetchError::Unavailable("cannot read ${path}: ${e} (a missing file, a dangling symlink or a symlink loop)")),
+        }
+        let real_url = url_of_real(real, false)
+        if !self.resolved(self.readable, false).covers(real_url) {
+            return Err(FetchError::Unavailable("${request.url}: resolves through a symlink to ${real}, outside the read capability of this program (the fs.read grant in wj.toml)"))
+        }
+        if self.has_grants && !self.resolved(self.granted, true).covers(real_url) {
+            return Err(FetchError::Denied("${request.url} (resolves through a symlink to ${real}, outside every capability grant)"))
+        }
+        match fs.read_bytes(real) {
+            Ok(bytes) => {
+                self.reads.push(real)
+                let mut headers: Vec<Header> = []
+                let t = type_for_path(real)
+                if t != "" { headers.push(Header { name: "Content-Type", value: t }) }
+                Ok(FetchResponse { status: 200, headers: headers, body: bytes })
+            },
+            Err(e) => Err(FetchError::Unavailable("cannot read ${path}: ${e}")),
+        }
+    }
+}

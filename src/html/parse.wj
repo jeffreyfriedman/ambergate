@@ -20,6 +20,8 @@ pub struct ParseResult {
     pub scan_steps: int,
     pub site_steps: Vec<int>,
     pub tokens: int,
+    // The encoding each meta start tag read in the head asked for ("" for none), in document order.
+    pub meta_encodings: Vec<string>,
 }
 
 fn finish(tb: TreeBuilder, root: NodeId) -> ParseResult {
@@ -27,7 +29,7 @@ fn finish(tb: TreeBuilder, root: NodeId) -> ParseResult {
     let mut errors: Vec<string> = []
     for e in tb.tok.parse_errors() { errors.push(e.code) }
     for e in tb.errors { errors.push(e) }
-    ParseResult { dom: tb.dom, root: root, errors: errors, scan_steps: tb.scan_steps, site_steps: tb.site_steps, tokens: tb.tokens }
+    ParseResult { dom: tb.dom, root: root, errors: errors, scan_steps: tb.scan_steps, site_steps: tb.site_steps, tokens: tb.tokens, meta_encodings: tb.meta_encodings }
 }
 
 // Parses a document with scripting disabled.
@@ -36,9 +38,18 @@ pub fn parse_document(text: string) -> ParseResult {
 }
 
 pub fn parse_document_scripting(text: string, scripting: bool) -> ParseResult {
+    parse_with(Tokenizer::new(text), scripting)
+}
+
+// Parses a document from decoded code points (what an encoding decoder produces), with scripting disabled.
+pub fn parse_document_code_points(cps: Vec<int>) -> ParseResult {
+    parse_with(Tokenizer::from_code_points(cps), false)
+}
+
+fn parse_with(tok: Tokenizer, scripting: bool) -> ParseResult {
     let mut dom = Document::new()
     let doc = dom.new_document(true)
-    let mut tb = TreeBuilder::new(dom, doc, Tokenizer::new(text), scripting)
+    let mut tb = TreeBuilder::new(dom, doc, tok, scripting)
     tree_driver::run(tb)
     finish(tb, doc)
 }

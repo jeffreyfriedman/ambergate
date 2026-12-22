@@ -6,7 +6,7 @@ points (`-1` is the spec's EOF).
 | Module | Role |
 | --- | --- |
 | `codepoints.wj` | string/code point conversion, ASCII classes, UTF-8 encode/decode |
-| `encode.wj` | percent-encode sets (one `EncodeSet` enum), percent-encode and percent-decode |
+| `encode.wj` | percent-encode sets (one `EncodeSet` enum), percent-encode (also after encoding with a document encoding, via `src/encoding`) and percent-decode |
 | `punycode.wj` | RFC 3492 encode/decode |
 | `idna.wj` | domain to ASCII: ASCII fast path, case/width folding, Punycode labels (see GAPS.md) |
 | `host.wj` | host parser: domain, IPv4 (all number forms), IPv6 with compression, opaque hosts |

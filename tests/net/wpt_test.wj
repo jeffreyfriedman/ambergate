@@ -1,0 +1,34 @@
+// Conformance gates for the WPT mimesniff and fetch data-url suites, ratcheted at the exact counts: any regression
+// fails, and so does a data change (re-pin deliberately in tools/fetch-conformance.sh and update the counts together).
+// The data is a gitignored cache: run tools/fetch-conformance.sh wpt first.
+use crate::net::conformance::mime_types_report
+use crate::net::conformance::generated_mime_types_report
+use crate::net::conformance::mime_groups_report
+use crate::net::conformance::data_urls_report
+use crate::net::conformance::base64_report
+use crate::url::conformance::Report
+
+fn gate(name: string, res: Result<Report, string>, total: int) {
+    match res {
+        Ok(r) => {
+            assert_eq(r.total, total)
+            assert(r.passed == total, "${name} ${r.passed}/${r.total}; first failure: ${r.failures[0]}")
+        },
+        Err(e) => assert(false, "cannot run WPT (run tools/fetch-conformance.sh wpt): ${e}"),
+    }
+}
+
+@test
+fn test_wpt_mime_types() { gate("mime-types", mime_types_report(), 77) }
+
+@test
+fn test_wpt_generated_mime_types() { gate("generated-mime-types", generated_mime_types_report(), 881) }
+
+@test
+fn test_wpt_mime_groups() { gate("mime-groups", mime_groups_report(), 146) }
+
+@test
+fn test_wpt_data_urls() { gate("data-urls", data_urls_report(), 72) }
+
+@test
+fn test_wpt_base64() { gate("base64", base64_report(), 80) }
