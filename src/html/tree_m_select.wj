@@ -1,0 +1,143 @@
+// The "in select" insertion mode (WHATWG HTML 13.2.6.4.16). Content of a select element is processed by the
+// in body rules except for the tags that shape the option list or end the select.
+use crate::dom::node::*
+use crate::html::tree_driver
+use crate::html::tree_format
+use crate::html::tree_insert
+use crate::html::tree_m_body
+use crate::html::tree_m_body_end
+use crate::html::tree_m_early
+use crate::html::tree_reset
+use crate::html::tree_sets
+use crate::html::tree_stack
+use crate::html::tree_state::*
+use crate::html::tree_token::*
+
+fn pop_option_and_optgroup(tb: TreeBuilder) {
+    if tb.current_key() == "option" { tree_stack::pop_open(tb) }
+    if tb.current_key() == "optgroup" { tree_stack::pop_open(tb) }
+}
+
+fn close_select(tb: TreeBuilder) -> bool {
+    if !tree_stack::in_scope(tb, "select", tree_sets::SC_DEFAULT) {
+        tb.error("unexpected-select-tag")
+        return false
+    }
+    tree_stack::pop_until_key(tb, "select")
+    tree_reset::reset_insertion_mode(tb)
+    true
+}
+
+// True when the nearest open element named `name` lies below the current select (or there is none above it).
+fn formatting_outside_select(tb: TreeBuilder, name: string) -> bool {
+    let mut i = tb.keys.len() as int - 1
+    while i >= 0 {
+        tb.scan_steps += 1
+        if tb.keys[i] == name { return false }
+        if tb.keys[i] == "select" { return true }
+        i -= 1
+    }
+    false
+}
+
+pub fn in_select(tb: TreeBuilder, t: TbToken) {
+    if t.kind == TK_CHAR {
+        if char_class(t.data) == 1 { tb.error("unexpected-null-character"); return }
+        tree_format::reconstruct(tb)
+        tree_insert::insert_text(tb, t.data)
+        return
+    }
+    if t.kind == TK_COMMENT || t.kind == TK_PI { tree_insert::insert_comment_or_pi(tb, t); return }
+    if t.kind == TK_DOCTYPE { tb.error("unexpected-doctype"); return }
+    if t.kind == TK_EOF { tree_m_body::in_body(tb, t); return }
+    if t.kind == TK_START {
+        match t.name {
+            "html" => { tree_m_body::in_body(tb, t); return },
+            "option" => {
+                if tb.current_key() == "option" { tree_stack::pop_open(tb) }
+                tree_format::reconstruct(tb)
+                tree_insert::insert_html_element(tb, t)
+                return
+            },
+            "optgroup" => {
+                pop_option_and_optgroup(tb)
+                tree_format::reconstruct(tb)
+                tree_insert::insert_html_element(tb, t)
+                return
+            },
+            "hr" => {
+                pop_option_and_optgroup(tb)
+                tree_insert::insert_html_element(tb, t)
+                tree_stack::pop_open(tb)
+                tb.ack = true
+                return
+            },
+            "select" => {
+                tb.error("unexpected-select-start")
+                let _ = close_select(tb)
+                return
+            },
+            "input" => {
+                tb.error("unexpected-input-in-select")
+                if close_select(tb) { tree_driver::process_token(tb, t) }
+                return
+            },
+            "script" | "template" => { tree_m_early::in_head(tb, t); return },
+            _ => {},
+        }
+    }
+    if t.kind == TK_END {
+        // A formatting element that is open outside the select is out of reach of its end tag.
+        if tree_m_body_end::is_formatting_end(t.name) && formatting_outside_select(tb, t.name) {
+            tb.error("unexpected-end-tag")
+            return
+        }
+        match t.name {
+            "optgroup" => {
+                let n = tb.keys.len() as int
+                if tb.current_key() == "option" && n >= 2 && tb.keys[n - 2] == "optgroup" { tree_stack::pop_open(tb) }
+                if tb.current_key() == "optgroup" { tree_stack::pop_open(tb) } else { tb.error("unexpected-end-tag") }
+                return
+            },
+            "option" => {
+                if tb.current_key() == "option" { tree_stack::pop_open(tb) } else { tb.error("unexpected-end-tag") }
+                return
+            },
+            "select" => {
+                let _ = close_select(tb)
+                return
+            },
+            "template" => { tree_m_early::in_head(tb, t); return },
+            _ => {},
+        }
+    }
+    tree_m_body::in_body(tb, t)
+}
+
+fn is_table_part(name: string) -> bool {
+    match name {
+        "caption" | "table" | "tbody" | "tfoot" | "thead" | "tr" | "td" | "th" => true,
+        _ => false,
+    }
+}
+
+// The "in select in table" mode: a select inside a table closes on any table structure tag.
+pub fn in_select_in_table(tb: TreeBuilder, t: TbToken) {
+    if (t.kind == TK_START || t.kind == TK_END) && is_table_part(t.name) {
+        if t.kind == TK_START {
+            tb.error("unexpected-table-tag-in-select")
+            tree_stack::pop_until_key(tb, "select")
+            tree_reset::reset_insertion_mode(tb)
+            tree_driver::process_token(tb, t)
+            return
+        }
+        tb.error("unexpected-table-end-tag-in-select")
+        if tree_stack::in_scope(tb, t.name, tree_sets::SC_TABLE) {
+            tree_stack::pop_until_key(tb, "select")
+            tree_reset::reset_insertion_mode(tb)
+            tree_driver::process_token(tb, t)
+        }
+        return
+    }
+    in_select(tb, t)
+}

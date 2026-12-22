@@ -46,7 +46,7 @@ fn comments_and_processing_instructions() {
     let c = d.new_comment(doc, " hi ")
     assert_eq(serialize::serialize_node(d, c), "| <!--  hi  -->")
     let pi = d.new_pi(doc, "xml-stylesheet", "href=a")
-    assert_eq(serialize::serialize_node(d, pi), "| <?xml-stylesheet href=a>")
+    assert_eq(serialize::serialize_node(d, pi), "| <?xml-stylesheet href=a?>")
 }
 
 @test

@@ -1,0 +1,119 @@
+// Insertion into the tree being built (WHATWG HTML 13.2.6.1): the appropriate place for inserting a node, element
+// creation from a token, character, comment and processing instruction insertion. Foster parenting only scans the
+// stack when the current node is a table part, so ordinary insertion stays O(1).
+use crate::dom::html_ops
+use crate::dom::node::*
+use crate::html::state::State
+use crate::html::token::Attribute
+use crate::html::tree_stack
+use crate::html::tree_state::*
+use crate::html::tree_token::TbToken
+
+fn is_table_part_key(k: string) -> bool {
+    k == "table" || k == "tbody" || k == "tfoot" || k == "thead" || k == "tr"
+}
+
+fn last_key_index(tb: TreeBuilder, key: string) -> int {
+    let mut i = tb.keys.len() as int - 1
+    while i >= 0 {
+        tb.scan_steps += 1
+        if tb.keys[i] == key { return i }
+        i -= 1
+    }
+    -1
+}
+
+fn resolve_template(tb: TreeBuilder, loc: InsertLocation) -> InsertLocation {
+    if tb.dom.is_html_element(loc.parent, "template") {
+        InsertLocation { parent: tb.dom.template_contents(loc.parent), before: NodeId::none() }
+    } else {
+        loc
+    }
+}
+
+// "Appropriate place for inserting a node", with the current node as the target.
+pub fn place(tb: TreeBuilder) -> InsertLocation {
+    place_for(tb, tb.current())
+}
+
+pub fn place_for(tb: TreeBuilder, target: NodeId) -> InsertLocation {
+    let mut loc = InsertLocation { parent: target, before: NodeId::none() }
+    if tb.foster && is_table_part_key(tb.key_of(target)) {
+        let tmpl = last_key_index(tb, "template")
+        let table = last_key_index(tb, "table")
+        if tmpl >= 0 && (table < 0 || tmpl > table) {
+            loc = InsertLocation { parent: tb.open[tmpl], before: NodeId::none() }
+        } else if table < 0 {
+            loc = InsertLocation { parent: tb.open[0], before: NodeId::none() }
+        } else if tb.dom.parent(tb.open[table]).is_some() {
+            loc = InsertLocation { parent: tb.dom.parent(tb.open[table]), before: tb.open[table] }
+        } else {
+            loc = InsertLocation { parent: tb.open[table - 1], before: NodeId::none() }
+        }
+    }
+    resolve_template(tb, loc)
+}
+
+// Converts a token's attributes to DOM attributes (null namespace).
+pub fn dom_attrs(attrs: Vec<Attribute>) -> Vec<Attr> {
+    let mut out: Vec<Attr> = []
+    for a in attrs { out.push(Attr::new(a.name, a.value)) }
+    out
+}
+
+// "Insert an HTML element for the token": creates, inserts at the appropriate place and pushes on the stack.
+pub fn insert_html_element(tb: TreeBuilder, t: TbToken) -> NodeId {
+    insert_element_ns(tb, t.name, HTML_NS, dom_attrs(t.attrs))
+}
+
+pub fn insert_element_ns(tb: TreeBuilder, local: string, ns: string, attrs: Vec<Attr>) -> NodeId {
+    let loc = place(tb)
+    let el = html_ops::insert_element(tb.dom, loc, ns, local, attrs)
+    tree_stack::push_open(tb, el)
+    el
+}
+
+// "Insert a character" for a run of text.
+pub fn insert_text(tb: TreeBuilder, text: string) {
+    let loc = place(tb)
+    html_ops::insert_character(tb.dom, loc, text)
+}
+
+// Comment or PI token under an explicit parent (the Document, or the html element).
+pub fn insert_comment_or_pi_in(tb: TreeBuilder, parent: NodeId, t: TbToken) {
+    let loc = InsertLocation { parent: parent, before: NodeId::none() }
+    if t.kind == 5 {
+        let _ = html_ops::insert_pi(tb.dom, loc, t.name, t.data)
+    } else {
+        let _ = html_ops::insert_comment(tb.dom, loc, t.data)
+    }
+}
+
+pub fn insert_comment_or_pi(tb: TreeBuilder, t: TbToken) {
+    let loc = place(tb)
+    if t.kind == 5 {
+        let _ = html_ops::insert_pi(tb.dom, loc, t.name, t.data)
+    } else {
+        let _ = html_ops::insert_comment(tb.dom, loc, t.data)
+    }
+}
+
+// Adds each attribute of `attrs` that `el` does not already have (the html and body start tag rules).
+pub fn add_missing_attrs(tb: TreeBuilder, el: NodeId, attrs: Vec<Attribute>) {
+    let have = tb.dom.attributes(el)
+    for a in attrs {
+        let mut present = false
+        for h in have {
+            if h.ns == "" && h.local == a.name { present = true }
+        }
+        if !present { tb.dom.attrs[el.index].push(Attr::new(a.name, a.value)) }
+    }
+}
+
+// Starts a generic raw text or RCDATA element: inserts it, switches the tokenizer and moves to "text".
+pub fn start_text_element(tb: TreeBuilder, t: TbToken, state: State) {
+    insert_html_element(tb, t)
+    tb.tok.set_state(state)
+    tb.orig_mode = tb.mode
+    tb.mode = IM_TEXT
+}

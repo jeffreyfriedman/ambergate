@@ -1,0 +1,84 @@
+// Entry points of the HTML parser: whole documents and fragments (WHATWG HTML 13.2.6 and 13.4). Input is text;
+// encoding sniffing sits in front of these once it exists.
+use crate::dom::document::Document
+use crate::dom::html_ops
+use crate::dom::node::*
+use crate::html::core::Tokenizer
+use crate::html::state::State
+use crate::html::tree_driver
+use crate::html::tree_reset
+use crate::html::tree_select
+use crate::html::tree_stack
+use crate::html::tree_state::*
+
+pub struct ParseResult {
+    pub dom: Document,
+    // The Document node for a document parse; the root html element, whose children are the result, for a fragment.
+    pub root: NodeId,
+    pub errors: Vec<string>,
+    // Work counters (stack elements examined, tokens consumed) for the linear-time tests.
+    pub scan_steps: int,
+    pub tokens: int,
+}
+
+fn finish(tb: TreeBuilder, root: NodeId) -> ParseResult {
+    tree_select::update_selected_content(tb.dom, root)
+    let mut errors: Vec<string> = []
+    for e in tb.tok.parse_errors() { errors.push(e.code) }
+    for e in tb.errors { errors.push(e) }
+    ParseResult { dom: tb.dom, root: root, errors: errors, scan_steps: tb.scan_steps, tokens: tb.tokens }
+}
+
+// Parses a document with scripting disabled.
+pub fn parse_document(text: string) -> ParseResult {
+    parse_document_scripting(text, false)
+}
+
+pub fn parse_document_scripting(text: string, scripting: bool) -> ParseResult {
+    let mut dom = Document::new()
+    let doc = dom.new_document(true)
+    let mut tb = TreeBuilder::new(dom, doc, Tokenizer::new(text), scripting)
+    tree_driver::run(tb)
+    finish(tb, doc)
+}
+
+// The tokenizer state a fragment's context element asks for.
+fn context_state(local: string, scripting: bool) -> State {
+    match local {
+        "title" | "textarea" => State::Rcdata,
+        "style" | "xmp" | "iframe" | "noembed" | "noframes" => State::Rawtext,
+        "script" => State::ScriptData,
+        "noscript" => if scripting { State::Rawtext } else { State::Data },
+        "plaintext" => State::Plaintext,
+        _ => State::Data,
+    }
+}
+
+// Parses a fragment in the context of an element with this namespace and local name.
+pub fn parse_fragment(text: string, context_ns: string, context_local: string) -> ParseResult {
+    parse_fragment_scripting(text, context_ns, context_local, false)
+}
+
+pub fn parse_fragment_scripting(text: string, context_ns: string, context_local: string, scripting: bool) -> ParseResult {
+    let mut dom = Document::new()
+    let doc = dom.new_document(true)
+    let tok = Tokenizer::new(text)
+    let mut tb = TreeBuilder::new(dom, doc, tok, scripting)
+    let ctx = tb.dom.new_element(doc, context_ns, "", context_local)
+    tb.fragment = true
+    tb.context = ctx
+    if context_ns == HTML_NS {
+        let st = context_state(context_local, scripting)
+        tb.tok.set_state(st)
+    }
+    let loc = InsertLocation { parent: doc, before: NodeId::none() }
+    let root = html_ops::insert_element(tb.dom, loc, HTML_NS, "html", [])
+    tree_stack::push_open(tb, root)
+    if context_ns == HTML_NS && context_local == "template" { tb.template_modes.push(IM_IN_TEMPLATE) }
+    tree_reset::reset_insertion_mode(tb)
+    if context_ns == HTML_NS && context_local == "form" { tb.form = ctx }
+    let adj = tb.adjusted_current()
+    tb.tok.set_allow_cdata(tb.dom.namespace(adj) != HTML_NS)
+    tree_driver::run(tb)
+    finish(tb, root)
+}

@@ -1,0 +1,218 @@
+// The stack of open elements (WHATWG HTML 13.2.4.2): push and pop with the parallel key vector and the O(1)
+// membership set kept in step, the "has an element in scope" family, "generate implied end tags", "clear the stack
+// back to a context" and the pop-until helpers. All stack changes go through this module.
+use crate::dom::node::*
+use crate::html::tree_sets
+use crate::html::tree_state::TreeBuilder
+
+fn note_added(tb: TreeBuilder, key: string) {
+    if key == "p" { tb.p_count += 1 }
+    if key == "template" { tb.template_count += 1 }
+}
+
+fn note_removed(tb: TreeBuilder, key: string) {
+    if key == "p" { tb.p_count -= 1 }
+    if key == "template" { tb.template_count -= 1 }
+}
+
+pub fn push_open(tb: TreeBuilder, el: NodeId) {
+    let key = tb.key_of(el)
+    note_added(tb, key)
+    tb.open.push(el)
+    tb.keys.push(key)
+    tb.on_stack.insert(el.index)
+}
+
+pub fn pop_open(tb: TreeBuilder) -> NodeId {
+    let el = tb.open.pop().unwrap_or(NodeId::none())
+    let key = tb.keys.pop().unwrap_or("")
+    if el.is_some() {
+        note_removed(tb, key)
+        tb.on_stack.remove(el.index)
+    }
+    el
+}
+
+pub fn remove_open_at(tb: TreeBuilder, idx: int) {
+    let el = tb.open[idx]
+    note_removed(tb, tb.keys[idx])
+    tb.on_stack.remove(el.index)
+    tb.open.remove(idx)
+    tb.keys.remove(idx)
+}
+
+pub fn insert_open_at(tb: TreeBuilder, idx: int, el: NodeId) {
+    let key = tb.key_of(el)
+    note_added(tb, key)
+    tb.open.insert(idx, el)
+    tb.keys.insert(idx, key)
+    tb.on_stack.insert(el.index)
+}
+
+pub fn replace_open_at(tb: TreeBuilder, idx: int, el: NodeId) {
+    remove_open_at(tb, idx)
+    insert_open_at(tb, idx, el)
+}
+
+pub fn is_open(tb: TreeBuilder, el: NodeId) -> bool {
+    el.is_some() && tb.on_stack.contains(el.index)
+}
+
+// The stack index of `el`, scanning from the top; -1 when absent.
+pub fn index_of_open(tb: TreeBuilder, el: NodeId) -> int {
+    if !is_open(tb, el) { return -1 }
+    let mut i = tb.open.len() as int - 1
+    while i >= 0 {
+        tb.scan_steps += 1
+        if tb.open[i].same(el) { return i }
+        i -= 1
+    }
+    -1
+}
+
+pub fn remove_open_node(tb: TreeBuilder, el: NodeId) {
+    let mut i = index_of_open(tb, el)
+    if i >= 0 { remove_open_at(tb, i) }
+}
+
+// ---- scope ----
+
+// "Has an element in <kind> scope" for an HTML element with this key.
+pub fn in_scope(tb: TreeBuilder, key: string, kind: int) -> bool {
+    if key == "p" && tb.p_count == 0 { return false }
+    if key == "template" && tb.template_count == 0 { return false }
+    let mut i = tb.keys.len() as int - 1
+    while i >= 0 {
+        tb.scan_steps += 1
+        let k = tb.keys[i]
+        if k == key { return true }
+        if tree_sets::is_scope_boundary(kind, k) { return false }
+        i -= 1
+    }
+    false
+}
+
+// The same for a specific node.
+pub fn node_in_scope(tb: TreeBuilder, el: NodeId, kind: int) -> bool {
+    if !is_open(tb, el) { return false }
+    let mut i = tb.open.len() as int - 1
+    while i >= 0 {
+        tb.scan_steps += 1
+        if tb.open[i].same(el) { return true }
+        if tree_sets::is_scope_boundary(kind, tb.keys[i]) { return false }
+        i -= 1
+    }
+    false
+}
+
+// "Has an h1 ... h6 element in scope".
+pub fn heading_in_scope(tb: TreeBuilder) -> bool {
+    let mut i = tb.keys.len() as int - 1
+    while i >= 0 {
+        tb.scan_steps += 1
+        let k = tb.keys[i]
+        if tree_sets::is_heading(k) { return true }
+        if tree_sets::is_scope_boundary(tree_sets::SC_DEFAULT, k) { return false }
+        i -= 1
+    }
+    false
+}
+
+// True when an element with this key is anywhere on the stack.
+pub fn has_key_anywhere(tb: TreeBuilder, key: string) -> bool {
+    if key == "template" { return tb.template_count > 0 }
+    let mut i = tb.keys.len() as int - 1
+    while i >= 0 {
+        tb.scan_steps += 1
+        if tb.keys[i] == key { return true }
+        i -= 1
+    }
+    false
+}
+
+// ---- popping ----
+
+// "Generate implied end tags", optionally excepting one key ("" for none).
+pub fn generate_implied(tb: TreeBuilder, except: string) {
+    loop {
+        let k = tb.current_key()
+        if k == except || !tree_sets::is_implied_end(k) { break }
+        pop_open(tb)
+    }
+}
+
+// "Generate all implied end tags thoroughly".
+pub fn generate_implied_thorough(tb: TreeBuilder) {
+    loop {
+        if !tree_sets::is_implied_end_thorough(tb.current_key()) { break }
+        pop_open(tb)
+    }
+}
+
+// Pops until an element with this key has been popped (or the stack is empty).
+pub fn pop_until_key(tb: TreeBuilder, key: string) {
+    loop {
+        if tb.open.len() == 0 { break }
+        tb.scan_steps += 1
+        let k = tb.current_key()
+        pop_open(tb)
+        if k == key { break }
+    }
+}
+
+pub fn pop_until_heading(tb: TreeBuilder) {
+    loop {
+        if tb.open.len() == 0 { break }
+        tb.scan_steps += 1
+        let k = tb.current_key()
+        pop_open(tb)
+        if tree_sets::is_heading(k) { break }
+    }
+}
+
+// Pops until `el` has been popped.
+pub fn pop_until_node(tb: TreeBuilder, el: NodeId) {
+    loop {
+        if tb.open.len() == 0 { break }
+        tb.scan_steps += 1
+        let popped = pop_open(tb)
+        if popped.same(el) { break }
+    }
+}
+
+// "Clear the stack back to a table context / table body context / table row context".
+pub fn clear_back_to_table(tb: TreeBuilder) {
+    loop {
+        let k = tb.current_key()
+        if k == "table" || k == "template" || k == "html" { break }
+        pop_open(tb)
+    }
+}
+
+pub fn clear_back_to_table_body(tb: TreeBuilder) {
+    loop {
+        let k = tb.current_key()
+        if tree_sets::is_table_section(k) || k == "template" || k == "html" { break }
+        pop_open(tb)
+    }
+}
+
+pub fn clear_back_to_row(tb: TreeBuilder) {
+    loop {
+        let k = tb.current_key()
+        if k == "tr" || k == "template" || k == "html" { break }
+        pop_open(tb)
+    }
+}
+
+// "Close a p element".
+pub fn close_p(tb: TreeBuilder) {
+    generate_implied(tb, "p")
+    if tb.current_key() != "p" { tb.error("end-tag-too-early") }
+    pop_until_key(tb, "p")
+}
+
+// If the stack has a p element in button scope, close it.
+pub fn close_p_if_in_button_scope(tb: TreeBuilder) {
+    if in_scope(tb, "p", tree_sets::SC_BUTTON) { close_p(tb) }
+}

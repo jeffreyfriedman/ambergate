@@ -1,0 +1,45 @@
+// Robustness: pathological inputs finish in linear time (counted in stack steps, not seconds) and without
+// recursion on tree depth. The checks walk the tree iteratively.
+use crate::dom::node::*
+use crate::html::parse
+
+fn depth_of_last_chain(r: parse::ParseResult, start: NodeId) -> int {
+    let mut depth = 0
+    let mut cur = start
+    loop {
+        let kids = r.dom.children(cur)
+        if kids.len() == 0 { break }
+        cur = kids[kids.len() - 1]
+        depth += 1
+    }
+    depth
+}
+
+fn repeat(s: string, n: int) -> string {
+    let mut parts: Vec<string> = []
+    let mut i = 0
+    while i < n {
+        parts.push(s)
+        i += 1
+    }
+    parts.join("")
+}
+
+@test
+fn hundred_thousand_unclosed_divs_run_in_linear_time() {
+    let n = 100000
+    let r = parse::parse_document(repeat("<div>", n))
+    // html, body and the divs: one chain, built without recursion.
+    assert_eq(depth_of_last_chain(r, r.root), n + 2)
+    // Stack scans stay a small constant per token (a quadratic parser would reach billions here).
+    assert(r.scan_steps < 4 * n, "scan steps ${r.scan_steps}")
+    assert(r.tokens >= n)
+}
+
+@test
+fn hundred_thousand_misnested_formatting_tags_run_in_linear_time() {
+    let n = 100000
+    let r = parse::parse_document(repeat("<b><i></b>", n / 3))
+    assert(r.scan_steps < 40 * n, "scan steps ${r.scan_steps}")
+    assert(r.tokens >= n - 3)
+}

@@ -1,0 +1,156 @@
+// The tree builder's own token shape (WHATWG HTML 13.2.6). The tokenizer's `Token` enum is converted once, so the
+// insertion-mode handlers read plain fields instead of matching on payloads. Character runs are split by the driver
+// into runs of one class (whitespace, NUL, other), so a handler looks at the first code point only.
+use crate::html::token::{Attribute, Token}
+
+pub const TK_DOCTYPE: int = 1
+pub const TK_START: int = 2
+pub const TK_END: int = 3
+pub const TK_COMMENT: int = 4
+pub const TK_PI: int = 5
+pub const TK_CHAR: int = 6
+pub const TK_EOF: int = 7
+
+pub struct TbToken {
+    pub kind: int,
+    // Tag name, DOCTYPE name, or processing instruction target.
+    pub name: string,
+    pub attrs: Vec<Attribute>,
+    pub self_closing: bool,
+    // Comment text, character run, or processing instruction data.
+    pub data: string,
+    pub has_name: bool,
+    pub public_id: string,
+    pub has_public: bool,
+    pub system_id: string,
+    pub has_system: bool,
+    pub force_quirks: bool,
+}
+
+impl TbToken {
+    pub fn blank(kind: int) -> TbToken {
+        TbToken {
+            kind: kind, name: "", attrs: [], self_closing: false, data: "", has_name: false,
+            public_id: "", has_public: false, system_id: "", has_system: false, force_quirks: false,
+        }
+    }
+
+    // A start tag with no attributes, for the "act as if a start tag had been seen" rules.
+    pub fn start(name: string) -> TbToken {
+        let mut t = TbToken::blank(TK_START)
+        t.name = name
+        t
+    }
+
+    pub fn chars(text: string) -> TbToken {
+        let mut t = TbToken::blank(TK_CHAR)
+        t.data = text
+        t
+    }
+
+    pub fn is_start(self, name: string) -> bool { self.kind == TK_START && self.name == name }
+    pub fn is_end(self, name: string) -> bool { self.kind == TK_END && self.name == name }
+
+    // The value of an attribute, or None.
+    pub fn attr(self, name: string) -> Option<string> {
+        for a in self.attrs {
+            if a.name == name { return Some(a.value) }
+        }
+        None
+    }
+
+    pub fn has_attr(self, name: string) -> bool {
+        for a in self.attrs {
+            if a.name == name { return true }
+        }
+        false
+    }
+}
+
+fn opt_text(o: Option<string>) -> string {
+    match o {
+        Some(s) => s,
+        None => "",
+    }
+}
+
+fn opt_has(o: Option<string>) -> bool {
+    match o {
+        Some(s) => true,
+        None => false,
+    }
+}
+
+// Converts a tokenizer token. A Character token becomes one TK_CHAR token carrying its whole run.
+pub fn convert(tok: Token) -> TbToken {
+    match tok {
+        Token::EndOfFile => TbToken::blank(TK_EOF),
+        Token::Character(s) => TbToken::chars(s),
+        Token::Comment(s) => {
+            let mut t = TbToken::blank(TK_COMMENT)
+            t.data = s
+            t
+        },
+        Token::ProcessingInstruction { target, data } => {
+            let mut t = TbToken::blank(TK_PI)
+            t.name = target
+            t.data = data
+            t
+        },
+        Token::StartTag { name, attributes, self_closing } => {
+            let mut t = TbToken::blank(TK_START)
+            t.name = name
+            t.attrs = attributes
+            t.self_closing = self_closing
+            t
+        },
+        Token::EndTag { name, attributes, self_closing } => {
+            let mut t = TbToken::blank(TK_END)
+            t.name = name
+            t.attrs = attributes
+            t.self_closing = self_closing
+            t
+        },
+        Token::Doctype { name, public_id, system_id, force_quirks } => {
+            let mut t = TbToken::blank(TK_DOCTYPE)
+            t.has_name = opt_has(name)
+            t.name = opt_text(name)
+            t.has_public = opt_has(public_id)
+            t.public_id = opt_text(public_id)
+            t.has_system = opt_has(system_id)
+            t.system_id = opt_text(system_id)
+            t.force_quirks = force_quirks
+            t
+        },
+    }
+}
+
+// Splits a character run into maximal runs of one class: ASCII whitespace (tab, LF, FF, CR, space), NUL, other.
+pub fn split_chars(text: string) -> Vec<string> {
+    let mut out: Vec<string> = []
+    let mut cur = ""
+    let mut cls = -1
+    for ch in text.chars() {
+        let c = ch as int
+        let k = if c == 9 || c == 10 || c == 12 || c == 13 || c == 32 { 0 } else if c == 0 { 1 } else { 2 }
+        if k != cls && cur.len() > 0 {
+            out.push(cur)
+            cur = ""
+        }
+        cls = k
+        cur.push(ch)
+    }
+    if cur.len() > 0 { out.push(cur) }
+    out
+}
+
+// The class of a run produced by split_chars: 0 whitespace, 1 NUL, 2 other.
+pub fn char_class(text: string) -> int {
+    for ch in text.chars() {
+        let c = ch as int
+        if c == 9 || c == 10 || c == 12 || c == 13 || c == 32 { return 0 }
+        if c == 0 { return 1 }
+        return 2
+    }
+    2
+}

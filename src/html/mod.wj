@@ -1,6 +1,9 @@
 //! HTML parsing per the WHATWG HTML Standard: encoding sniffing, the tokenizer state machine and the tree builder
 //! (insertion modes, the stack of open elements, the active formatting elements, foster parenting). Its output is a
 //! DOM built through the `dom` module, never a pointer graph of its own.
+//!
+//! Entry points are in `parse`: `parse_document` and `parse_fragment` (the context-element case). The tree builder
+//! is the `tree_*` modules, one responsibility each; `tree_conformance` runs the WHATWG tree construction tests.
 
 pub mod conformance
 pub mod core
@@ -18,3 +21,23 @@ pub mod st_script
 pub mod st_text
 pub mod state
 pub mod token
+pub mod parse
+pub mod tree_adoption
+pub mod tree_conformance
+pub mod tree_driver
+pub mod tree_foreign
+pub mod tree_format
+pub mod tree_insert
+pub mod tree_m_body
+pub mod tree_m_body_end
+pub mod tree_m_early
+pub mod tree_m_misc
+pub mod tree_m_select
+pub mod tree_m_table
+pub mod tree_quirks
+pub mod tree_reset
+pub mod tree_sets
+pub mod tree_select
+pub mod tree_stack
+pub mod tree_state
+pub mod tree_token
