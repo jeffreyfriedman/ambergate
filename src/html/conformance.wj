@@ -1,8 +1,11 @@
 // html5lib-tests tokenizer conformance runner, shared by tests/html/ and scripts/html_report.wj. Data comes from
 // the gitignored cache filled by tools/fetch-conformance.sh, never from the repository.
+// t-39dcaa: this runner lives under src/ because bare sibling test modules do not resolve with [lib]; it moves back
+// to tests/html/ when that gap is fixed.
 use std::fs
 use std::json
 use crate::html::core::Tokenizer
+use crate::conformance::cache::suite_dir
 use crate::html::errors
 use crate::html::input
 use crate::html::state::State
@@ -18,23 +21,11 @@ pub struct FileResult {
     pub failures: Vec<string>,
 }
 
-/// The tokenizer data that tools/fetch-conformance.sh fetched at its pinned commit. The pin lives only in that
-/// script; the cache holds one directory per fetched pin, so the completed one (marked `.complete`) is used.
-pub fn cache_dir() -> string {
-    let root = ".cache/conformance/html5lib-tests"
-    let mut found = ""
-    match fs::read_dir(root) {
-        Ok(entries) => {
-            for entry in entries {
-                let dir = "${root}/${entry.name()}"
-                if entry.is_dir() && fs::exists("${dir}/.complete") {
-                    found = dir
-                }
-            }
-        },
-        Err(_) => {},
-    }
-    "${found}/tokenizer"
+/// The tokenizer data at the pin in tools/fetch-conformance.sh (see conformance::cache), or an error naming the
+/// fetch command.
+pub fn cache_dir() -> Result<string, string> {
+    let dir = suite_dir("html5lib")?
+    Ok("${dir}/tokenizer")
 }
 
 // Decodes \uXXXX escapes (the doubleEscaped test option) into code points.
@@ -267,10 +258,23 @@ fn run_case(test: json::Value, state_name: string) -> CaseOutcome {
 
 // Runs every case (and every initial state) of one .test file.
 pub fn run_file(file: string, limit: int) -> FileResult {
-    let text = fs::read_to_string("${cache_dir()}/${file}").unwrap_or("")
     let mut res = FileResult {
         file: file, cases: 0, tokens_ok: 0, codes_ok: 0, positions_ok: 0,
         unknown_codes: 0, failures: [],
+    }
+    let dir = match cache_dir() {
+        Ok(d) => d,
+        Err(e) => {
+            res.failures.push(e)
+            return res
+        },
+    }
+    let text = match fs::read_to_string("${dir}/${file}") {
+        Ok(t) => t,
+        Err(e) => {
+            res.failures.push("cannot read ${dir}/${file}: ${e}")
+            return res
+        },
     }
     let root = match json.parse(text) {
         Ok(v) => v,

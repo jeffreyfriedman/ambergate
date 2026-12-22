@@ -1,3 +1,16 @@
 //! URL parsing and serialization per the WHATWG URL Standard: the URL record, host parsing (domains, IPv4, IPv6,
 //! opaque hosts), percent-encoding, origins and the URL setters. Every fetch, every link and every capability grant is
 //! decided on a parsed URL from this module.
+
+pub mod codepoints
+pub mod encode
+pub mod punycode
+pub mod idna
+pub mod host
+pub mod record
+pub mod parser
+
+pub mod origin
+pub mod conformance
+pub mod form
+pub mod setters

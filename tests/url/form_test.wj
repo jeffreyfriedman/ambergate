@@ -1,0 +1,39 @@
+use crate::url::form::parse_urlencoded
+use crate::url::form::serialize_urlencoded
+use crate::url::form::search_params_new
+
+@test
+fn test_parse() {
+    let p = parse_urlencoded("a=1&b=two+words&c&&d=%C3%A9&e=x=y&%zz=%zz")
+    assert_eq(p.len(), 6)
+    assert_eq(p[0].name, "a")
+    assert_eq(p[1].value, "two words")
+    assert_eq(p[2].name, "c")
+    assert_eq(p[2].value, "")
+    assert_eq(p[3].value, "é")
+    assert_eq(p[4].value, "x=y")
+    assert_eq(p[5].name, "%zz")
+}
+
+@test
+fn test_serialize_roundtrip() {
+    let p = parse_urlencoded("a=1&b=two+words&c=%26%3D~*-._!")
+    assert_eq(serialize_urlencoded(p), "a=1&b=two+words&c=%26%3D%7E*-._%21")
+}
+
+@test
+fn test_search_params() {
+    let mut sp = search_params_new("?b=2&a=1&b=3")
+    assert_eq(sp.get("b") ?? "none", "2")
+    assert_eq(sp.get_all("b").len(), 2)
+    assert(sp.has("a"))
+    assert(!sp.has("z"))
+    sp.append("z", "é ")
+    sp.sort()
+    assert_eq(sp.to_query_string(), "a=1&b=2&b=3&z=%C3%A9+")
+    sp.set("b", "9")
+    assert_eq(sp.to_query_string(), "a=1&b=9&z=%C3%A9+")
+    sp.delete("a")
+    assert_eq(sp.to_query_string(), "b=9&z=%C3%A9+")
+    assert(sp.has_value("b", "9"))
+}

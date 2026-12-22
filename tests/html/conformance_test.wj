@@ -6,7 +6,7 @@ use crate::html::conformance
 
 fn check(file: string, cases: int, positions: int) {
     let r = conformance::run_file(file, 0)
-    assert(r.cases == cases)
+    assert(r.cases == cases, "${file}: ${r.failures.join("; ")}")
     assert(r.unknown_codes == 0)
     assert(r.tokens_ok == cases)
     assert(r.codes_ok == cases)

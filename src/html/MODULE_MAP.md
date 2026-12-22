@@ -19,7 +19,7 @@ No global state: one `Tokenizer` value owns everything.
 | `st_pi.wj` | Processing instruction states |
 | `st_doctype.wj` | DOCTYPE states |
 | `st_charref.wj` | Character reference states, numeric end, C1 replacements |
-| `conformance.wj` | html5lib-tests tokenizer runner (`run_file`, `actual_tokens`), imported by `tests/html/` and `scripts/html_report.wj` |
+| `conformance.wj` | html5lib-tests tokenizer runner (temporary under src/, t-39dcaa) (`run_file`, `actual_tokens`), imported by `tests/html/` and `scripts/html_report.wj` |
 | `entities.wj` | Longest-prefix named reference lookup |
 | `entities_table.wj` | GENERATED named reference table (do not edit) |
 

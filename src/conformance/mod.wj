@@ -1,0 +1,4 @@
+//! Shared support for the conformance suites (WPT, html5lib-tests): locating the data that
+//! tools/fetch-conformance.sh fetched, bound to the pin recorded in that script.
+
+pub mod cache

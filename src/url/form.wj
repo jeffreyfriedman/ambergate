@@ -1,0 +1,248 @@
+// application/x-www-form-urlencoded parse/serialize and URLSearchParams semantics
+// (WHATWG URL Standard section 5).
+use crate::url::codepoints::to_cps
+use crate::url::codepoints::from_cps
+use crate::url::codepoints::utf8_encode
+use crate::url::codepoints::utf8_decode
+use crate::url::codepoints::cp_str
+use crate::url::encode::EncodeSet
+use crate::url::encode::percent_encode_cp
+use crate::url::encode::percent_decode_bytes
+
+pub struct Pair {
+    pub name: string,
+    pub value: string,
+}
+
+fn utf8_bytes(cps: Vec<int>) -> Vec<int> {
+    let mut bytes: Vec<int> = []
+    for c in cps {
+        for b in utf8_encode(c) {
+            bytes.push(b)
+        }
+    }
+    bytes
+}
+
+fn decode_component(bytes: Vec<int>) -> string {
+    let mut plus_fixed: Vec<int> = []
+    for b in bytes {
+        if b == 43 {
+            plus_fixed.push(32)
+        } else {
+            plus_fixed.push(b)
+        }
+    }
+    from_cps(utf8_decode(percent_decode_bytes(plus_fixed)))
+}
+
+/// The application/x-www-form-urlencoded parser.
+pub fn parse_urlencoded(input: string) -> Vec<Pair> {
+    let mut out: Vec<Pair> = []
+    let bytes = utf8_bytes(to_cps(input))
+    let mut seqs: Vec<Vec<int>> = []
+    let mut cur: Vec<int> = []
+    for b in bytes {
+        if b == 38 {
+            seqs.push(cur)
+            cur = []
+        } else {
+            cur.push(b)
+        }
+    }
+    seqs.push(cur)
+    for seq in seqs {
+        if seq.len() == 0 {
+            continue
+        }
+        let mut name: Vec<int> = []
+        let mut value: Vec<int> = []
+        let mut seen_eq = false
+        for b in seq {
+            if b == 61 && !seen_eq {
+                seen_eq = true
+            } else if seen_eq {
+                value.push(b)
+            } else {
+                name.push(b)
+            }
+        }
+        out.push(Pair { name: decode_component(name), value: decode_component(value) })
+    }
+    out
+}
+
+/// The application/x-www-form-urlencoded byte serializer for one string.
+pub fn serialize_component(s: string) -> string {
+    let mut out = ""
+    for c in to_cps(s) {
+        if c == 32 {
+            // t-8a27b0: push_str, not +=, in a branch (checker WJ0003 false positive)
+            out.push_str("+")
+        } else {
+            out += percent_encode_cp(c, EncodeSet::FormUrlencoded)
+        }
+    }
+    out
+}
+
+pub fn serialize_urlencoded(pairs: Vec<Pair>) -> string {
+    let mut out = ""
+    let mut first = true
+    for p in pairs {
+        if !first {
+            out += "&"
+        }
+        first = false
+        out += "${serialize_component(p.name)}=${serialize_component(p.value)}"
+    }
+    out
+}
+
+/// A list of name/value pairs with the URLSearchParams operations.
+pub struct SearchParams {
+    pub list: Vec<Pair>,
+}
+
+pub fn search_params_new(init: string) -> SearchParams {
+    let mut s = init
+    if s.starts_with("?") {
+        s = s.substring(1, s.len())
+    }
+    SearchParams { list: parse_urlencoded(s) }
+}
+
+impl SearchParams {
+    pub fn append(self, name: string, value: string) {
+        self.list.push(Pair { name: name, value: value })
+    }
+
+    pub fn delete(self, name: string) {
+        let mut kept: Vec<Pair> = []
+        for p in self.list {
+            if p.name != name {
+                kept.push(p)
+            }
+        }
+        self.list = kept
+    }
+
+    pub fn delete_value(self, name: string, value: string) {
+        let mut kept: Vec<Pair> = []
+        for p in self.list {
+            if !(p.name == name && p.value == value) {
+                kept.push(p)
+            }
+        }
+        self.list = kept
+    }
+
+    pub fn get(self, name: string) -> Option<string> {
+        for p in self.list {
+            if p.name == name {
+                return Some(p.value)
+            }
+        }
+        None
+    }
+
+    pub fn get_all(self, name: string) -> Vec<string> {
+        let mut out: Vec<string> = []
+        for p in self.list {
+            if p.name == name {
+                out.push(p.value)
+            }
+        }
+        out
+    }
+
+    pub fn has(self, name: string) -> bool {
+        for p in self.list {
+            if p.name == name {
+                return true
+            }
+        }
+        false
+    }
+
+    pub fn has_value(self, name: string, value: string) -> bool {
+        for p in self.list {
+            if p.name == name && p.value == value {
+                return true
+            }
+        }
+        false
+    }
+
+    /// Set the first pair named `name` to `value` and drop the rest; append when absent.
+    pub fn set(self, name: string, value: string) {
+        let mut kept: Vec<Pair> = []
+        let mut found = false
+        for p in self.list {
+            if p.name == name {
+                if !found {
+                    found = true
+                    kept.push(Pair { name: name, value: value })
+                }
+            } else {
+                kept.push(p)
+            }
+        }
+        if !found {
+            kept.push(Pair { name: name, value: value })
+        }
+        self.list = kept
+    }
+
+    /// Stable sort by name, comparing UTF-16 code units as the standard requires.
+    pub fn sort(self) {
+        let mut keys: Vec<Vec<int>> = []
+        for p in self.list {
+            keys.push(utf16_units(p.name))
+        }
+        let mut order: Vec<int> = []
+        let mut i = 0
+        while i < self.list.len() {
+            let mut j = order.len()
+            while j > 0 && units_less(keys[i], keys[order[j - 1]]) {
+                j -= 1
+            }
+            order.insert(j, i)
+            i += 1
+        }
+        let mut sorted: Vec<Pair> = []
+        for idx in order {
+            sorted.push(Pair { name: self.list[idx].name, value: self.list[idx].value })
+        }
+        self.list = sorted
+    }
+
+    pub fn to_query_string(self) -> string {
+        serialize_urlencoded(self.list)
+    }
+}
+
+fn utf16_units(s: string) -> Vec<int> {
+    let mut out: Vec<int> = []
+    for c in to_cps(s) {
+        if c >= 65536 {
+            let v = c - 65536
+            out.push(55296 + v / 1024)
+            out.push(56320 + v % 1024)
+        } else {
+            out.push(c)
+        }
+    }
+    out
+}
+
+fn units_less(a: Vec<int>, b: Vec<int>) -> bool {
+    let mut i = 0
+    while i < a.len() && i < b.len() {
+        if a[i] != b[i] {
+            return a[i] < b[i]
+        }
+        i += 1
+    }
+    a.len() < b.len()
+}

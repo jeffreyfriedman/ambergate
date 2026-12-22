@@ -1,0 +1,80 @@
+// Must-fail tests for the shared conformance cache resolver. Fixtures: a stub fetch script pinning wpt at aaaa1111
+// and a cache that also holds a finished directory zzzz9999 (sorts after the pin, must be ignored).
+use crate::conformance::cache::pin_in
+use crate::conformance::cache::suite_dir_in
+use crate::conformance::cache::suite_dir
+
+const DECOY: string = "tests/conformance/fixtures/decoy"
+
+@test
+fn pin_is_read_from_the_script() {
+    let text = "X=1\nWPT_COMMIT=\"abc\"\nHTML5LIB_TESTS_COMMIT=\"def\"\n"
+    assert_eq(pin_in(text, "wpt"), Some("abc"))
+    assert_eq(pin_in(text, "html5lib"), Some("def"))
+    assert_eq(pin_in(text, "css"), None)
+}
+
+@test
+fn only_the_exact_variable_matches() {
+    // a longer variable name that merely starts with the suite's name must not be taken for it
+    let text = "WPT_COMMIT_OLD=\"dead\"\nWPTX_COMMIT=\"beef\"\nWPT_COMMIT=\"abc123\"\n"
+    assert_eq(pin_in(text, "wpt"), Some("abc123"))
+    assert_eq(pin_in("WPT_COMMIT_OLD=\"dead\"\n", "wpt"), None)
+}
+
+@test
+fn a_non_hex_pin_is_rejected() {
+    assert_eq(pin_in("WPT_COMMIT=\"../../etc\"\n", "wpt"), None)
+    assert_eq(pin_in("WPT_COMMIT=\"\"\n", "wpt"), None)
+    assert_eq(pin_in("WPT_COMMIT=\"main\"\n", "wpt"), None)
+    assert_eq(pin_in("WPT_COMMIT=\"ABC123\"\n", "wpt"), Some("ABC123"))
+}
+
+@test
+fn a_finished_directory_sorting_after_the_pin_is_ignored() {
+    match suite_dir_in("${DECOY}/tools/fetch-conformance.sh", "${DECOY}/cache", "wpt") {
+        Ok(dir) => assert_eq(dir, "${DECOY}/cache/wpt/aaaa1111"),
+        Err(e) => assert(false, "expected the pinned directory: ${e}"),
+    }
+}
+
+@test
+fn html5lib_resolves_to_its_pin_not_a_later_sorting_directory() {
+    match suite_dir_in("${DECOY}/tools/fetch-conformance.sh", "${DECOY}/cache", "html5lib") {
+        Ok(dir) => assert_eq(dir, "${DECOY}/cache/html5lib-tests/bbbb2222"),
+        Err(e) => assert(false, "expected the pinned directory: ${e}"),
+    }
+}
+
+@test
+fn html5lib_with_no_cache_names_the_fetch_script() {
+    match suite_dir_in("${DECOY}/tools/fetch-conformance.sh", "${DECOY}/no-such-cache", "html5lib") {
+        Ok(dir) => assert(false, "must not resolve, got ${dir}"),
+        Err(e) => assert(e.contains("tools/fetch-conformance.sh html5lib"), e),
+    }
+}
+
+@test
+fn no_cache_at_all_names_the_fetch_script() {
+    match suite_dir_in("${DECOY}/tools/fetch-conformance.sh", "${DECOY}/no-such-cache", "wpt") {
+        Ok(dir) => assert(false, "must not resolve, got ${dir}"),
+        Err(e) => assert(e.contains("tools/fetch-conformance.sh wpt"), e),
+    }
+}
+
+@test
+fn an_unpinned_suite_is_an_error() {
+    match suite_dir_in("${DECOY}/tools/fetch-conformance.sh", "${DECOY}/cache", "css") {
+        Ok(dir) => assert(false, "must not resolve, got ${dir}"),
+        Err(e) => assert(e.contains("no valid"), e),
+    }
+}
+
+@test
+fn the_real_script_pins_wpt() {
+    // suite_dir needs the cache, but the pin itself must always resolve from the real script.
+    match suite_dir("wpt") {
+        Ok(dir) => assert(dir.starts_with(".cache/conformance/wpt/"), dir),
+        Err(e) => assert(e.contains("tools/fetch-conformance.sh wpt"), e),
+    }
+}
