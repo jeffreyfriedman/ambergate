@@ -266,3 +266,49 @@ fn fieldset_takes_its_legend() {
     let o = outline::build(d, b)
     assert_eq(o.nodes[0].name, "")
 }
+
+@test
+fn submit_default_label_comes_before_title() {
+    let mut d = Document::new()
+    let b = page(d)
+    ea(d, b, "input", ["type", "submit", "title", "Send it"])
+    ea(d, b, "input", ["type", "button", "title", "Tip"])
+    let o = outline::build(d, b)
+    assert_eq(o.nodes[0].name, "Submit")
+    assert_eq(o.nodes[1].name, "Tip")
+}
+
+@test
+fn wrapping_label_names_only_its_first_labelable_descendant() {
+    let mut d = Document::new()
+    let b = page(d)
+    let l = e(d, b, "label")
+    t(d, l, "Pair")
+    ea(d, l, "input", ["type", "text", "id", "one"])
+    ea(d, l, "input", ["type", "text", "id", "two"])
+    let o = outline::build(d, b)
+    assert_eq(o.nodes[0].name, "Pair")
+    assert_eq(o.nodes[1].name, "")
+}
+
+@test
+fn label_for_names_only_the_first_element_with_the_id() {
+    let mut d = Document::new()
+    let b = page(d)
+    eat(d, b, "label", ["for", "dup"], "Twice")
+    ea(d, b, "input", ["type", "text", "id", "dup"])
+    ea(d, b, "input", ["type", "text", "id", "dup"])
+    let o = outline::build(d, b)
+    assert_eq(o.nodes[0].name, "Twice")
+    assert_eq(o.nodes[1].name, "")
+}
+
+@test
+fn area_with_href_has_no_role_because_it_is_not_rendered() {
+    let mut d = Document::new()
+    let b = page(d)
+    let m = e(d, b, "map")
+    ea(d, m, "area", ["href", "/x", "alt", "Zone"])
+    let o = outline::build(d, b)
+    assert_eq(o.len(), 0)
+}

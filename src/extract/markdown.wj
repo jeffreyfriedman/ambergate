@@ -6,13 +6,17 @@
 // and escaping of Markdown metacharacters in text (md_escape.wj).
 //
 // Choices an agent can rely on:
-//   - every unordered list uses `-`; ordered lists number from the `start` attribute; adjacent lists at one depth
+//   - every unordered list uses `-`; ordered lists number from the `start` attribute (a negative start becomes 0 and numbers stop at
+//     999999999, the CommonMark limits); adjacent lists at one depth
 //     are separated by an HTML comment line so they stay two lists;
 //   - lists are tight; a list item's later blocks are indented by the marker width;
 //   - table cells hold inline content only (blocks inside a cell become spaces, `br` becomes `<br>`); the first
 //     row is the header; column alignment comes from `align` attributes on the first row's cells;
 //   - nodes that are not rendered (html::is_hidden) and `svg` subtrees are left out; an `a` without an `href`
 //     and a link with no visible content write nothing of the link.
+// Known limit of HTML to Markdown: emphasis next to punctuation inside a word (`foo<em>"bar"</em>baz`) writes
+// `foo*"bar"*baz`, which CommonMark reads as literal asterisks because the flanking rules need white space or
+// punctuation outside the span.
 // What waits on the style stage: `display: none` and `visibility` set by CSS, and CSS-generated list markers.
 use crate::dom::document::Document
 use crate::dom::node::*
@@ -129,7 +133,7 @@ fn list_start(doc: Document, ol: NodeId) -> int {
         }
         first = false
     }
-    if neg { -n } else { n }
+    if neg { 0 } else { n }
 }
 
 // The Markdown for the subtree at `root`. `base` is the document's base URL ("" for none); hrefs and image sources
@@ -190,7 +194,7 @@ pub fn render(doc: Document, root: NodeId, base: string) -> string {
                         let depth = list_ordered.len() as int
                         let ordered = depth > 0 && list_ordered[depth - 1]
                         let mut marker = "- "
-                        if ordered { marker = "${list_next[depth - 1]}. " }
+                        if ordered { marker = "${if list_next[depth - 1] > 999999999 { 999999999 } else { list_next[depth - 1] }}. " }
                         w.begin_block(1)
                         w.push_container(strings::spaces(marker.len() as int), marker, md_writer::ITEM)
                         f = f | F_CONTAINER | F_ITEM

@@ -3,7 +3,7 @@
 //      may be hidden; references inside a reference are not followed);
 //   2. `aria-label`;
 //   3. the native source for the element: `alt` for images and image buttons, `value` (or the default "Submit" or
-//      "Reset") for button-like inputs, `label` elements (`for` and wrapping) for form controls, the `legend` of a
+//      "Reset", before `title`) for button-like inputs, `label` elements (`for` and wrapping) for form controls, the `legend` of a
 //      fieldset;
 //   4. the element's content, for roles that take their name from content (links, buttons, headings, tabs, menu
 //      items), where text nodes, `alt` of images and `aria-label` of descendants contribute, and block-level elements
@@ -13,49 +13,78 @@
 // `aria-labelledby` on descendants, and name computation for table, figure and group roles.
 use crate::dom::document::Document
 use crate::dom::node::*
-use crate::dom::traverse
 use crate::extract::strings
 use crate::extract::html
 use crate::extract::walk
 
-// Element ids and label elements of one document, collected in a single pass so a lookup does not scan the tree.
+// Element ids and label associations of one document, built in a single pass plus one pass over the labels, so a
+// lookup is a map access and naming N controls with N labels is linear.
 pub struct Index {
-    pub ids: Vec<string>,
-    pub nodes: Vec<NodeId>,
-    pub labels: Vec<NodeId>,
+    pub ids: HashMap<string, NodeId>,
+    pub labels_of: HashMap<string, Vec<NodeId>>,
+}
+
+fn key(n: NodeId) -> string { "${n.index}:${n.gen}" }
+
+// The first labelable element at or under `root` in tree order, or none.
+fn first_labelable(doc: Document, root: NodeId) -> NodeId {
+    let mut w = walk::start(root)
+    while !w.done {
+        let n = w.node
+        if w.entering {
+            if doc.is_element(n) && !n.same(root) && is_labelable(doc, n) { return n }
+            w.after_enter(doc)
+        } else {
+            w.after_exit(doc)
+        }
+    }
+    NodeId::none()
 }
 
 pub fn build_index(doc: Document, root: NodeId) -> Index {
-    let mut idx = Index { ids: [], nodes: [], labels: [] }
+    let mut ids: HashMap<string, NodeId> = HashMap::new()
+    let mut labels: Vec<NodeId> = []
     let mut w = walk::start(root)
     while !w.done {
         let n = w.node
         if w.entering {
             if doc.is_element(n) {
                 let id = html::attr(doc, n, "id")
-                if id.len() > 0 {
-                    idx.ids.push(id)
-                    idx.nodes.push(n)
-                }
-                if html::tag(doc, n) == "label" { idx.labels.push(n) }
+                if id.len() > 0 && !ids.contains_key(id) { ids.insert(id, n) }
+                if html::tag(doc, n) == "label" { labels.push(n) }
             }
             w.after_enter(doc)
         } else {
             w.after_exit(doc)
         }
     }
-    idx
+    // A label labels one control: the first element with the id in its `for`, or without `for` its first labelable
+    // descendant. Labels are visited in tree order, so each control's list is in tree order.
+    let mut labels_of: HashMap<string, Vec<NodeId>> = HashMap::new()
+    for l in labels {
+        if html::is_hidden(doc, l) { continue }
+        let mut target = NodeId::none()
+        if html::has_attr(doc, l, "for") {
+            let want = html::attr(doc, l, "for")
+            if want.len() > 0 && ids.contains_key(want) { target = ids[want] }
+            if target.is_some() && !is_labelable(doc, target) { target = NodeId::none() }
+        } else {
+            target = first_labelable(doc, l)
+        }
+        if target.is_some() {
+            let k = key(target)
+            let mut list: Vec<NodeId> = if labels_of.contains_key(k) { labels_of[k] } else { [] }
+            list.push(l)
+            labels_of.insert(k, list)
+        }
+    }
+    Index { ids, labels_of }
 }
 
 // The first element in tree order with this id, or none.
 pub fn by_id(idx: Index, id: string) -> NodeId {
-    if id.len() == 0 { return NodeId::none() }
-    let mut i = 0
-    while i < idx.ids.len() as int {
-        if idx.ids[i] == id { return idx.nodes[i] }
-        i += 1
-    }
-    NodeId::none()
+    if id.len() == 0 || !idx.ids.contains_key(id) { return NodeId::none() }
+    idx.ids[id]
 }
 
 pub fn is_aria_hidden(doc: Document, el: NodeId) -> bool {
@@ -137,21 +166,12 @@ fn labeled_by(doc: Document, idx: Index, el: NodeId) -> string {
 
 // The names of the `label` elements that label `el`, in tree order, joined with spaces.
 fn label_text(doc: Document, idx: Index, el: NodeId) -> string {
-    let my_id = html::attr(doc, el, "id")
+    let k = key(el)
+    if !idx.labels_of.contains_key(k) { return "" }
     let mut parts: Vec<string> = []
-    for l in idx.labels {
-        if html::is_hidden(doc, l) { continue }
-        let target = html::attr(doc, l, "for")
-        let mut labels_it = false
-        if html::has_attr(doc, l, "for") {
-            labels_it = my_id.len() > 0 && target == my_id
-        } else {
-            labels_it = traverse::contains(doc, l, el)
-        }
-        if labels_it {
-            let s = content_text(doc, l, el)
-            if s.len() > 0 { parts.push(s) }
-        }
+    for l in idx.labels_of[k] {
+        let s = content_text(doc, l, el)
+        if s.len() > 0 { parts.push(s) }
     }
     parts.join(" ")
 }
@@ -187,10 +207,10 @@ pub fn name_of(doc: Document, idx: Index, el: NodeId, role: string) -> string {
         } else if is_button_input(ty) {
             let v = strings::collapse_ws(html::attr(doc, el, "value"))
             if v.len() > 0 { return v }
-            let title = strings::collapse_ws(html::attr(doc, el, "title"))
-            if title.len() > 0 { return title }
             if ty == "submit" { return "Submit" }
             if ty == "reset" { return "Reset" }
+            let title = strings::collapse_ws(html::attr(doc, el, "title"))
+            if title.len() > 0 { return title }
             return ""
         }
     }

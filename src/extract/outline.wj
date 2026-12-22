@@ -119,7 +119,7 @@ fn implicit_role(doc: Document, el: NodeId, t: string, outside_sections: bool) -
     if t == "form" { return "form" }
     if t == "search" { return "search" }
     if html::heading_level(t) > 0 { return "heading" }
-    if (t == "a" || t == "area") && html::has_attr(doc, el, "href") { return "link" }
+    if t == "a" && html::has_attr(doc, el, "href") { return "link" }
     if t == "button" { return "button" }
     if t == "input" { return input_role(doc, el, html::keyword(doc, el, "type")) }
     if t == "textarea" { return "textbox" }

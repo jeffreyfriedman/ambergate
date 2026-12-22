@@ -405,3 +405,27 @@ fn link_destination_pipe_outside_a_cell_is_kept() {
     eat(d, p, "a", ["href", "/x?a|b"], "go")
     assert_eq(md(d, b), "[go](/x?a|b)\n")
 }
+
+@test
+fn ordered_list_start_is_clamped_to_commonmark_numbers() {
+    let mut d = Document::new()
+    let b = page(d)
+    let ol = ea(d, b, "ol", ["start", "-2"])
+    et(d, ol, "li", "x")
+    et(d, ol, "li", "y")
+    let ol2 = ea(d, b, "ol", ["start", "999999999"])
+    et(d, ol2, "li", "p")
+    et(d, ol2, "li", "q")
+    assert_eq(md(d, b), "0. x\n1. y\n\n<!-- -->\n\n999999999. p\n999999999. q\n")
+}
+
+@test
+fn line_start_pipe_outside_a_cell_is_escaped() {
+    let mut d = Document::new()
+    let b = page(d)
+    let p = e(d, b, "p")
+    t(d, p, "a | b")
+    e(d, p, "br")
+    t(d, p, "| --- | --- |")
+    assert_eq(md(d, b), "a | b\\\n\\| --- | --- |\n")
+}
