@@ -86,7 +86,7 @@ run_mutant src/net/fetch.wj "if !target.has_fragment {" "if false {" fetch-fragm
 run_mutant src/net/fetch.wj "if !is_http_scheme(target.scheme) {" "if false {" fetch-redirect-to-any-scheme tests/net/fetch_test.wj
 run_mutant src/net/fetch.wj "Err(FetchError::Denied(u)) => return Err(network_error(\"denied by capability grant: \${u}\"))," "Err(FetchError::Denied(u)) => return Ok(synthetic(u, \"text/plain\", []))," fetch-denied-becomes-empty-page tests/net/fetch_test.wj
 run_mutant src/net/mime.wj "let name_cps = lower_ascii(slice(cps, name_start, pos))" "let name_cps = slice(cps, name_start, pos)" mime-parameter-name-case tests/net/mime_test.wj
-run_mutant src/net/mime.wj "if ok && !mime.has_param(name) {" "if ok {" mime-duplicate-parameter-last-wins tests/net/mime_test.wj
+run_mutant src/net/mime.wj "if ok && !seen.contains(name) {" "if ok {" mime-duplicate-parameter-last-wins tests/net/mime_test.wj
 run_mutant src/net/mime.wj "if plain {
                 out += self.values[i]" "if true {
                 out += self.values[i]" mime-serialize-never-quotes tests/net/mime_test.wj
@@ -96,11 +96,13 @@ run_mutant src/net/sniff.wj "t == 32 || t == 62" "t == 32" sniff-html-tag-termin
 run_mutant src/net/sniff.wj "if matches_at(bytes, at, \"<?xml\") { return \"text/xml\" }" "if matches_at(bytes, at, \"<?xmx\") { return \"text/xml\" }" sniff-xml-signature tests/net/sniff_test.wj
 run_mutant src/net/sniff.wj "let at = skip_ws(bytes)" "let at = 0" sniff-leading-whitespace tests/net/sniff_test.wj
 run_mutant src/net/sniff.wj "(b >= 14 && b <= 26)" "(b >= 14 && b <= 25)" sniff-binary-byte-range tests/net/sniff_test.wj
-run_mutant src/net/sniff.wj "if is_apache_bug_value(raw_content_type) { return text_or_binary(bytes) }" "" sniff-apache-bug tests/net/sniff_test.wj
+run_mutant src/net/sniff.wj "if is_apache_bug_value(raw_content_type) { return text_or_binary(resource_header(bytes)) }" "" sniff-apache-bug tests/net/sniff_test.wj
 run_mutant src/net/data_url.wj "if data.len() % 4 == 1 { return None }" "" data-url-base64-bad-length tests/net/data_url_test.wj
 run_mutant src/net/data_url.wj "let mut pos = 5" "let mut pos = 4" data-url-scheme-prefix tests/net/data_url_test.wj
 run_mutant src/net/request.wj "Some(m) => m.charset()," "Some(m) => \"\"," transport-encoding-dropped tests/net/fetch_test.wj
-run_mutant src/shell/extract_cmd.wj "for o in allow { origins.push(o) }" "origins.push(\"https://other.example\")" extract-allow-ignored tests/shell/extract_test.wj
+run_mutant src/shell/extract_cmd.wj "        origins.push(g)
+    }" "        origins.push(\"https://other.example\")
+    }" extract-allow-ignored tests/shell/extract_test.wj
 run_mutant src/shell/extract_cmd.wj "if o == \"null\" { [] } else { [o] }" "if o == \"null\" { [] } else { [o, \"https://other.example\"] }" extract-grant-too-wide tests/shell/extract_test.wj
 run_mutant src/shell/extract_cmd.wj "if kind.is_html() || kind.is_xml() {" "if false {" extract-html-not-parsed tests/shell/extract_test.wj
 run_mutant src/shell/file_fetcher.wj "if request.method != \"GET\" {" "if false {" file-fetcher-any-method tests/shell/extract_test.wj

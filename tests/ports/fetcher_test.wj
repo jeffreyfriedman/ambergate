@@ -79,6 +79,9 @@ fn test_a_directory_grant_covers_only_what_stays_inside_after_normalization() {
     assert(g.covers("file:///proj/docs/sub/b.html"), "a nested file")
     assert(!g.covers("file:///proj/docs/../secret.txt"), "a path that escapes after normalization")
     assert(!g.covers("file:///proj/docs/%2e%2e/secret.txt"), "an encoded escape")
+    assert(!g.covers("file:///proj/docs/..%2Fsecret.txt"), "an encoded separator inside a directory grant")
+    assert(!g.covers("file:///proj/docs/a%5C..%5Csecret.txt"), "an encoded backslash inside a directory grant")
+    assert(!g.covers("file:///proj/docs/a%00.html"), "an encoded NUL inside a directory grant")
     assert(!g.covers("file:///proj/docs"), "the directory itself is not a file")
     assert(!g.covers("file:///proj/docs2/a.html"), "a sibling with the same prefix")
 }
