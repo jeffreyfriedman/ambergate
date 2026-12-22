@@ -4,14 +4,14 @@ use crate::shell::run_cli
 fn test_version_prints_the_engine_version() {
     let out = run_cli(["version"])
     assert_eq(out.status, 0)
-    assert_eq(out.stdout, "amberlit 0.1.0")
+    assert_eq(out.stdout, "ambergate 0.1.0")
 }
 
 @test
 fn test_no_arguments_prints_usage_with_status_2() {
     let out = run_cli(Vec::new())
     assert_eq(out.status, 2)
-    assert(out.stderr.starts_with("usage: amberlit"), "usage on stderr")
+    assert(out.stderr.starts_with("usage: ambergate"), "usage on stderr")
 }
 
 @test
