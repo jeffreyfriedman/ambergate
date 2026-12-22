@@ -1,0 +1,333 @@
+// DOM to Markdown: one test per rule.
+use crate::dom::document::Document
+use crate::dom::node::*
+use crate::extract::testkit::*
+use crate::extract::markdown
+
+fn md(d: Document, body: NodeId) -> string { markdown::render(d, body, "") }
+
+@test
+fn headings_levels_one_to_six() {
+    let mut d = Document::new()
+    let b = page(d)
+    et(d, b, "h1", "One")
+    et(d, b, "h3", "Three")
+    et(d, b, "h6", "Six")
+    assert_eq(md(d, b), "# One\n\n### Three\n\n###### Six\n")
+}
+
+@test
+fn paragraphs_collapse_white_space_and_separate_with_blank_lines() {
+    let mut d = Document::new()
+    let b = page(d)
+    et(d, b, "p", "  hello \n  world ")
+    et(d, b, "p", "second")
+    assert_eq(md(d, b), "hello world\n\nsecond\n")
+}
+
+@test
+fn emphasis_and_strong_hug_their_text() {
+    let mut d = Document::new()
+    let b = page(d)
+    let p = e(d, b, "p")
+    t(d, p, "a ")
+    et(d, p, "em", " b ")
+    t(d, p, "c")
+    et(d, p, "strong", "d")
+    t(d, p, " ")
+    let s = e(d, p, "b")
+    et(d, s, "i", "e")
+    assert_eq(md(d, b), "a *b* c**d** ***e***\n")
+}
+
+@test
+fn empty_emphasis_writes_nothing() {
+    let mut d = Document::new()
+    let b = page(d)
+    let p = e(d, b, "p")
+    t(d, p, "a")
+    et(d, p, "em", "   ")
+    t(d, p, "b")
+    assert_eq(md(d, b), "a b\n")
+}
+
+@test
+fn inline_code_picks_a_fence_longer_than_its_content() {
+    let mut d = Document::new()
+    let b = page(d)
+    let p = e(d, b, "p")
+    et(d, p, "code", "x = 1")
+    t(d, p, " and ")
+    et(d, p, "code", "a`b")
+    t(d, p, " and ")
+    et(d, p, "code", "``x")
+    assert_eq(md(d, b), "`x = 1` and ``a`b`` and ``` ``x ```\n")
+}
+
+@test
+fn pre_becomes_a_fenced_block_with_language() {
+    let mut d = Document::new()
+    let b = page(d)
+    let pre = e(d, b, "pre")
+    eat(d, pre, "code", ["class", "language-rust"], "fn main() {\n    1\n}\n")
+    assert_eq(md(d, b), "```rust\nfn main() {\n    1\n}\n```\n")
+}
+
+@test
+fn pre_with_backtick_fence_inside_gets_a_longer_fence() {
+    let mut d = Document::new()
+    let b = page(d)
+    et(d, b, "pre", "```\nx\n```")
+    assert_eq(md(d, b), "````\n```\nx\n```\n````\n")
+}
+
+@test
+fn unordered_list() {
+    let mut d = Document::new()
+    let b = page(d)
+    let ul = e(d, b, "ul")
+    et(d, ul, "li", "a")
+    et(d, ul, "li", "b")
+    assert_eq(md(d, b), "- a\n- b\n")
+}
+
+@test
+fn ordered_list_starts_where_told() {
+    let mut d = Document::new()
+    let b = page(d)
+    let ol = ea(d, b, "ol", ["start", "9"])
+    et(d, ol, "li", "a")
+    et(d, ol, "li", "b")
+    et(d, ol, "li", "c")
+    assert_eq(md(d, b), "9. a\n10. b\n11. c\n")
+}
+
+@test
+fn nested_lists_indent_by_the_marker_width() {
+    let mut d = Document::new()
+    let b = page(d)
+    let ol = e(d, b, "ol")
+    let l1 = e(d, ol, "li")
+    t(d, l1, "one")
+    let ul = e(d, l1, "ul")
+    et(d, ul, "li", "x")
+    let l2 = et(d, ul, "li", "y")
+    let inner = e(d, l2, "ol")
+    et(d, inner, "li", "deep")
+    et(d, ol, "li", "two")
+    assert_eq(md(d, b), "1. one\n   - x\n   - y\n     1. deep\n2. two\n")
+}
+
+@test
+fn list_item_with_paragraphs_keeps_them_indented() {
+    let mut d = Document::new()
+    let b = page(d)
+    let ul = e(d, b, "ul")
+    let li = e(d, ul, "li")
+    et(d, li, "p", "first")
+    et(d, li, "p", "second")
+    assert_eq(md(d, b), "- first\n\n  second\n")
+}
+
+@test
+fn adjacent_lists_are_kept_apart() {
+    let mut d = Document::new()
+    let b = page(d)
+    let u1 = e(d, b, "ul")
+    et(d, u1, "li", "a")
+    let u2 = e(d, b, "ul")
+    et(d, u2, "li", "b")
+    assert_eq(md(d, b), "- a\n\n<!-- -->\n\n- b\n")
+}
+
+@test
+fn links_resolve_against_the_base() {
+    let mut d = Document::new()
+    let b = page(d)
+    let p = e(d, b, "p")
+    eat(d, p, "a", ["href", "../up/x?q=1#f"], "go")
+    t(d, p, " ")
+    eat(d, p, "a", ["href", "https://other.example/a b"], "abs")
+    assert_eq(markdown::render(d, b, "https://ex.example/a/b/c"), "[go](https://ex.example/a/up/x?q=1#f) [abs](https://other.example/a%20b)\n")
+}
+
+@test
+fn link_without_base_keeps_the_reference() {
+    let mut d = Document::new()
+    let b = page(d)
+    let p = e(d, b, "p")
+    eat(d, p, "a", ["href", "rel/x"], "go")
+    assert_eq(md(d, b), "[go](rel/x)\n")
+}
+
+@test
+fn anchor_without_href_is_plain_text() {
+    let mut d = Document::new()
+    let b = page(d)
+    let p = e(d, b, "p")
+    et(d, p, "a", "name only")
+    assert_eq(md(d, b), "name only\n")
+}
+
+@test
+fn images_use_alt_text_and_resolve_src() {
+    let mut d = Document::new()
+    let b = page(d)
+    let p = e(d, b, "p")
+    ea(d, p, "img", ["src", "/i/cat.png", "alt", "a [cat]"])
+    assert_eq(markdown::render(d, b, "https://ex.example/p/q"), "![a \\[cat\\]](https://ex.example/i/cat.png)\n")
+}
+
+@test
+fn linked_image() {
+    let mut d = Document::new()
+    let b = page(d)
+    let p = e(d, b, "p")
+    let a = ea(d, p, "a", ["href", "/x"])
+    ea(d, a, "img", ["src", "/i.png", "alt", "pic"])
+    assert_eq(markdown::render(d, b, "https://ex.example/"), "[![pic](https://ex.example/i.png)](https://ex.example/x)\n")
+}
+
+@test
+fn blockquote_prefixes_every_line() {
+    let mut d = Document::new()
+    let b = page(d)
+    let q = e(d, b, "blockquote")
+    et(d, q, "p", "one")
+    et(d, q, "p", "two")
+    assert_eq(md(d, b), "> one\n>\n> two\n")
+}
+
+@test
+fn nested_blockquote_and_list_in_quote() {
+    let mut d = Document::new()
+    let b = page(d)
+    let q = e(d, b, "blockquote")
+    let q2 = e(d, q, "blockquote")
+    et(d, q2, "p", "deep")
+    let ul = e(d, q, "ul")
+    et(d, ul, "li", "item")
+    assert_eq(md(d, b), "> > deep\n>\n> - item\n")
+}
+
+@test
+fn horizontal_rule() {
+    let mut d = Document::new()
+    let b = page(d)
+    et(d, b, "p", "a")
+    e(d, b, "hr")
+    et(d, b, "p", "b")
+    assert_eq(md(d, b), "a\n\n---\n\nb\n")
+}
+
+@test
+fn br_is_a_hard_break() {
+    let mut d = Document::new()
+    let b = page(d)
+    let p = e(d, b, "p")
+    t(d, p, "a")
+    e(d, p, "br")
+    t(d, p, " b")
+    e(d, p, "br")
+    assert_eq(md(d, b), "a\\\nb\n")
+}
+
+@test
+fn table_with_header_alignment_and_escaped_pipes() {
+    let mut d = Document::new()
+    let b = page(d)
+    let table = e(d, b, "table")
+    let head = e(d, table, "thead")
+    let hr = e(d, head, "tr")
+    eat(d, hr, "th", ["align", "left"], "Name")
+    eat(d, hr, "th", ["align", "right"], "Qty")
+    let body = e(d, table, "tbody")
+    let r1 = e(d, body, "tr")
+    et(d, r1, "td", "a|b")
+    et(d, r1, "td", "2")
+    let r2 = e(d, body, "tr")
+    et(d, r2, "td", "only")
+    assert_eq(md(d, b), "| Name | Qty |\n| :-- | --: |\n| a\\|b | 2 |\n| only |  |\n")
+}
+
+@test
+fn table_cell_blocks_become_spaces_and_br_becomes_tag() {
+    let mut d = Document::new()
+    let b = page(d)
+    let table = e(d, b, "table")
+    let r = e(d, table, "tr")
+    let c = e(d, r, "td")
+    et(d, c, "p", "one")
+    et(d, c, "p", "two")
+    e(d, c, "br")
+    t(d, c, "three")
+    assert_eq(md(d, b), "| one two<br>three |\n| --- |\n")
+}
+
+@test
+fn text_metacharacters_are_escaped() {
+    let mut d = Document::new()
+    let b = page(d)
+    et(d, b, "p", "*a* _b_ [c] <d> `e` \\f ~g~ & &amp x")
+    assert_eq(md(d, b), "\\*a\\* \\_b\\_ \\[c\\] \\<d> \\`e\\` \\\\f \\~g\\~ & \\&amp x\n")
+}
+
+@test
+fn block_syntax_is_escaped_at_line_start() {
+    let mut d = Document::new()
+    let b = page(d)
+    et(d, b, "p", "# not a heading")
+    et(d, b, "p", "- not a list")
+    et(d, b, "p", "1. not a list")
+    et(d, b, "p", "> not a quote")
+    et(d, b, "p", "ok 1. fine")
+    assert_eq(md(d, b), "\\# not a heading\n\n\\- not a list\n\n1\\. not a list\n\n\\> not a quote\n\nok 1. fine\n")
+}
+
+@test
+fn skips_script_style_head_and_hidden() {
+    let mut d = Document::new()
+    let b = page(d)
+    et(d, b, "p", "keep")
+    et(d, b, "script", "bad()")
+    et(d, b, "style", "p{}")
+    eat(d, b, "p", ["hidden", ""], "gone")
+    assert_eq(md(d, b), "keep\n")
+}
+
+@test
+fn heading_contents_stay_on_one_line() {
+    let mut d = Document::new()
+    let b = page(d)
+    let h = e(d, b, "h2")
+    t(d, h, "a")
+    e(d, h, "br")
+    t(d, h, "b")
+    assert_eq(md(d, b), "## a b\n")
+}
+
+@test
+fn empty_document_is_empty() {
+    let mut d = Document::new()
+    let b = page(d)
+    assert_eq(md(d, b), "")
+}
+
+@test
+fn output_is_stable_across_runs() {
+    let mut d = Document::new()
+    let b = page(d)
+    let ul = e(d, b, "ul")
+    et(d, ul, "li", "a")
+    eat(d, b, "a", ["href", "x"], "y")
+    assert_eq(md(d, b), md(d, b))
+}
+
+@test
+fn destinations_with_spaces_or_parentheses_use_angle_brackets() {
+    let mut d = Document::new()
+    let b = page(d)
+    let p = e(d, b, "p")
+    eat(d, p, "a", ["href", "a b(c)"], "x")
+    assert_eq(md(d, b), "[x](<a b(c)>)\n")
+}

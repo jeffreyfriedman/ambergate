@@ -1,12 +1,12 @@
 #!/bin/sh
-# Mutation gate: each mutant plants a bug in the DOM core and the suite must turn red.
+# Mutation gate: each mutant plants a bug in the DOM core or the extraction stage and the suite must turn red.
 # The file is restored after every mutant. Usage: scripts/must-fail.sh [wj-binary]
 set -u
 WJ="${1:-wj}"
 cd "$(dirname "$0")/.." || exit 2
 FAIL=0
 run_mutant() {
-    file="$1"; from="$2"; to="$3"; name="$4"
+    file="$1"; from="$2"; to="$3"; name="$4"; suite="${5:-tests/dom}"
     cp "$file" "$file.orig"
     python3 - "$file" "$from" "$to" <<'PY'
 import sys
@@ -20,7 +20,7 @@ PY
     if [ "$rc" -ne 0 ]; then
         mv "$file.orig" "$file"; echo "MUTANT $name: pattern not found"; FAIL=1; return
     fi
-    if "$WJ" test --interpret -j 2 --timeout 20 tests/dom >/dev/null 2>&1; then
+    if "$WJ" test --interpret -j 2 --timeout 20 "$suite" >/dev/null 2>&1; then
         echo "MUTANT $name: SURVIVED (suite stayed green)"; FAIL=1
     else
         echo "MUTANT $name: killed"
@@ -43,5 +43,20 @@ run_mutant src/dom/iter.wj " || parent.same(self.current) { return NodeId::none(
 run_mutant src/dom/insert.wj "tree::queue_child_list(doc, parent, added, removed, prev, reference)" "tree::queue_child_list(doc, parent, added, removed, prev, NodeId::none())" replace-child-record-next-sibling
 run_mutant src/dom/serialize.wj "if pub_id.len() > 0 || sys_id.len() > 0 {" "if pub_id.len() > 0 {" doctype-system-id-only
 run_mutant src/dom/names.wj "if element { is_valid_element_local_name(local) } else" "if false { is_valid_element_local_name(local) } else" extract-element-uses-attribute-rule
+run_mutant src/extract/text.wj "self.pending_space = true" "self.pending_space = false" text-drops-whitespace-collapse tests/extract/text_test.wj
+run_mutant src/extract/text.wj "if t == \"p\" { out.require(2) } else if html::is_block(t) { out.require(1) }
+" "if html::is_block(t) { out.require(1) }
+" text-paragraph-line-count tests/extract/text_test.wj
+run_mutant src/extract/md_writer.wj "self.cur += md_escape::escape_word(w, ls, self.cell > 0)" "self.cur += w" markdown-skips-escape tests/extract/markdown_test.wj
+run_mutant src/extract/markdown.wj "strings::spaces(marker.len() as int)" "strings::spaces(0)" markdown-list-nesting-indent tests/extract/markdown_test.wj
+run_mutant src/extract/md_escape.wj "if c == 124 && cell { esc = true }" "" markdown-table-pipe-escape tests/extract/markdown_test.wj
+run_mutant src/extract/accname.wj "let by_ref = labelled_by(doc, idx, el)
+    if by_ref.len() > 0 { return by_ref }
+    let al = strings::collapse_ws(html::attr(doc, el, \"aria-label\"))
+    if al.len() > 0 { return al }" "let al = strings::collapse_ws(html::attr(doc, el, \"aria-label\"))
+    if al.len() > 0 { return al }
+    let by_ref = labelled_by(doc, idx, el)
+    if by_ref.len() > 0 { return by_ref }" outline-name-precedence tests/extract/outline_test.wj
+run_mutant src/extract/outline.wj "html::is_hidden(doc, n) || accname::is_aria_hidden(doc, n)" "html::is_hidden(doc, n)" outline-shows-aria-hidden tests/extract/outline_test.wj
 if [ "$FAIL" -ne 0 ]; then echo "must-fail gate: FAILED"; exit 1; fi
 echo "must-fail gate: ok"

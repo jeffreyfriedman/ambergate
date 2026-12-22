@@ -1,0 +1,218 @@
+// Plain-text rendering: an `innerText`-style string for a subtree, from the HTML Standard's "rendered text
+// collection steps" (section 3.2.6.1) and the `innerText` getter's post-processing.
+//
+// What this stage does without CSS, by tag name and attribute:
+//   - skips nodes that are not rendered: script, style, template, head, title and the other `display: none` tags of
+//     the user agent style sheet, the `hidden` attribute, `input type=hidden`, a closed `dialog` (html::is_hidden);
+//   - block-level elements (html::is_block) add a required line break count of 1 at their start and end, and `p`
+//     adds 2; a run of counts becomes as many LF as its largest count, runs at the start and end are dropped;
+//   - `br` adds one LF; a table cell that is not last in its row adds a TAB; a table row that is not the last row
+//     of its table adds an LF;
+//   - white space collapses as CSS `white-space: normal` does: runs of ASCII white space become one space, and a
+//     space at the start or end of a line disappears; `pre`, `listing`, `xmp`, `plaintext` and `textarea` keep
+//     their text as written (CRLF and CR become LF). U+00A0 is content and is kept.
+//
+// What waits on the style stage (src/style/), each replaced by a computed-value lookup when it lands:
+//   - `display` set by author or inline styles, including `display: none`, `contents`, `inline-block`, `flex`,
+//     `grid`, and which boxes are table cells or rows;
+//   - `visibility` other than visible (step 2 of the collection steps);
+//   - `white-space` set by styles (`pre-line`, `nowrap`), `text-transform`, and `::first-line` effects;
+//   - table display order of thead and tfoot, and generated content.
+// An `img`, `input` or `select` contributes no text, as in the collection steps (replaced elements have no text
+// box); their names belong to the outline and Markdown outputs.
+use crate::dom::document::Document
+use crate::dom::node::*
+use crate::dom::traverse
+use crate::extract::strings
+use crate::extract::html
+use crate::extract::walk
+
+struct Out {
+    parts: Vec<string>,
+    has_output: bool,
+    req: int,
+    pending_space: bool,
+    at_line_start: bool,
+}
+
+impl Out {
+    fn new() -> Out {
+        Out { parts: [], has_output: false, req: 0, pending_space: false, at_line_start: true }
+    }
+
+    // A required line break count item: the run keeps its largest value.
+    fn require(self, n: int) {
+        if n > self.req { self.req = n }
+        self.pending_space = false
+        self.at_line_start = true
+    }
+
+    // Appends a non-empty string item; a pending run of counts becomes LFs first, unless nothing precedes it.
+    fn write(self, s: string) {
+        if s.len() == 0 { return }
+        if self.req > 0 {
+            if self.has_output { self.parts.push(strings::newlines(self.req)) }
+            self.req = 0
+        }
+        self.parts.push(s)
+        self.has_output = true
+    }
+
+    // A string item that ends the line's collapsible white space (br, tab, row break).
+    fn item(self, s: string) {
+        self.write(s)
+        self.pending_space = false
+        self.at_line_start = true
+    }
+
+    fn text(self, data: string, pre: bool) {
+        if pre {
+            let mut chunk = ""
+            let mut prev_cr = false
+            let mut last_lf = false
+            for ch in data.chars() {
+                let c = ch as int
+                if c == 13 {
+                    chunk += "\n"
+                    prev_cr = true
+                    last_lf = true
+                } else if c == 10 {
+                    if !prev_cr { chunk += "\n" }
+                    prev_cr = false
+                    last_lf = true
+                } else {
+                    chunk += "${ch}"
+                    prev_cr = false
+                    last_lf = false
+                }
+            }
+            if chunk.len() > 0 {
+                self.write(chunk)
+                self.pending_space = false
+                self.at_line_start = last_lf
+            }
+            return
+        }
+        let mut chunk = ""
+        for ch in data.chars() {
+            if strings::is_ws(ch as int) {
+                self.pending_space = true
+            } else {
+                if self.pending_space && !self.at_line_start { chunk += " " }
+                self.pending_space = false
+                chunk += "${ch}"
+                self.at_line_start = false
+            }
+        }
+        self.write(chunk)
+    }
+}
+
+fn has_following_cell(doc: Document, cell: NodeId) -> bool {
+    let mut s = doc.next_sibling(cell)
+    while s.is_some() {
+        if html::is_cell(html::tag(doc, s)) && !html::is_hidden(doc, s) { return true }
+        s = doc.next_sibling(s)
+    }
+    false
+}
+
+fn row_is_visible(doc: Document, n: NodeId) -> bool {
+    html::tag(doc, n) == "tr" && !html::is_hidden(doc, n)
+}
+
+fn section_has_row(doc: Document, section: NodeId) -> bool {
+    let mut c = doc.first_child(section)
+    while c.is_some() {
+        if row_is_visible(doc, c) { return true }
+        c = doc.next_sibling(c)
+    }
+    false
+}
+
+// True when a visible table row follows `row` in its table: a later sibling row, or a row of a later section.
+fn has_following_row(doc: Document, row: NodeId) -> bool {
+    let mut s = doc.next_sibling(row)
+    while s.is_some() {
+        if row_is_visible(doc, s) { return true }
+        s = doc.next_sibling(s)
+    }
+    let parent = doc.parent(row)
+    if html::is_section(html::tag(doc, parent)) {
+        let mut t = doc.next_sibling(parent)
+        while t.is_some() {
+            if html::is_section(html::tag(doc, t)) && !html::is_hidden(doc, t) && section_has_row(doc, t) { return true }
+            t = doc.next_sibling(t)
+        }
+    }
+    false
+}
+
+// True when `node`, or an ancestor, is not rendered.
+pub fn in_hidden_subtree(doc: Document, node: NodeId) -> bool {
+    let mut n = node
+    while n.is_some() {
+        if html::is_hidden(doc, n) { return true }
+        n = doc.parent(n)
+    }
+    false
+}
+
+fn inherited_pre(doc: Document, root: NodeId) -> int {
+    let mut depth = 0
+    let mut n = doc.parent(root)
+    while n.is_some() {
+        if html::is_preformatted(html::tag(doc, n)) { depth += 1 }
+        n = doc.parent(n)
+    }
+    depth
+}
+
+// The rendered text collection steps over the subtree at `root` (a document, fragment or element). A root that is
+// itself not rendered gives "".
+pub fn render(doc: Document, root: NodeId) -> string {
+    let mut out = Out::new()
+    if !doc.is_live(root) { return "" }
+    let mut pre_depth = inherited_pre(doc, root)
+    let mut w = walk::start(root)
+    while !w.done {
+        let n = w.node
+        let k = doc.kind(n)
+        if w.entering {
+            if k == TEXT_NODE {
+                out.text(doc.data(n), pre_depth > 0)
+                w.after_enter(doc)
+            } else if k == ELEMENT_NODE {
+                if html::is_hidden(doc, n) {
+                    w.skip_subtree(doc)
+                } else {
+                    let t = html::tag(doc, n)
+                    if t == "p" { out.require(2) } else if html::is_block(t) { out.require(1) }
+                    if html::is_preformatted(t) { pre_depth += 1 }
+                    if t == "br" { out.item("\n") }
+                    w.after_enter(doc)
+                }
+            } else {
+                w.after_enter(doc)
+            }
+        } else {
+            if k == ELEMENT_NODE {
+                let t = html::tag(doc, n)
+                if html::is_cell(t) && has_following_cell(doc, n) { out.item("\t") }
+                if t == "tr" && has_following_row(doc, n) { out.item("\n") }
+                if t == "p" { out.require(2) } else if html::is_block(t) { out.require(1) }
+                if html::is_preformatted(t) { pre_depth -= 1 }
+            }
+            w.after_exit(doc)
+        }
+    }
+    out.parts.join("")
+}
+
+// The `innerText` getter: the rendered text of an element's subtree. An element that is not being rendered (outside
+// a document tree, or inside a hidden subtree) returns its descendant text content instead, as the standard says.
+pub fn inner_text(doc: Document, el: NodeId) -> string {
+    if !doc.is_live(el) { return "" }
+    if !traverse::is_connected(doc, el) || in_hidden_subtree(doc, el) { return traverse::descendant_text(doc, el) }
+    render(doc, el)
+}

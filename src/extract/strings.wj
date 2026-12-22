@@ -1,0 +1,155 @@
+// String helpers for the extraction stage: ASCII whitespace, trimming, collapsing and repetition. Whitespace here
+// is the HTML set (space, tab, LF, FF, CR); other Unicode spaces, including U+00A0, are content and are kept.
+
+pub fn is_ws(c: int) -> bool { c == 32 || c == 9 || c == 10 || c == 12 || c == 13 }
+
+pub fn is_digit(c: int) -> bool { c >= 48 && c <= 57 }
+
+pub fn is_alnum(c: int) -> bool { is_digit(c) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) }
+
+pub fn cp_char(cp: int) -> char {
+    if cp < 0 || cp > 1114111 || (cp >= 55296 && cp <= 57343) { return (65533 as u32) as char }
+    (cp as u32) as char
+}
+
+pub fn cps(s: string) -> Vec<int> {
+    let mut out: Vec<int> = []
+    for ch in s.chars() { out.push(ch as int) }
+    out
+}
+
+pub fn repeat(s: string, n: int) -> string {
+    let mut parts: Vec<string> = []
+    let mut i = 0
+    while i < n {
+        parts.push(s)
+        i += 1
+    }
+    parts.join("")
+}
+
+pub fn spaces(n: int) -> string { repeat(" ", n) }
+
+pub fn newlines(n: int) -> string { repeat("\n", n) }
+
+// Removes leading and trailing ASCII whitespace.
+pub fn trim_ws(s: string) -> string {
+    let cs = cps(s)
+    let mut a = 0
+    let mut b = cs.len() as int
+    while a < b && is_ws(cs[a]) { a += 1 }
+    while b > a && is_ws(cs[b - 1]) { b -= 1 }
+    if a == 0 && b == cs.len() as int { return s }
+    let mut out = ""
+    let mut i = a
+    while i < b {
+        out += "${cp_char(cs[i])}"
+        i += 1
+    }
+    out
+}
+
+// Strips ASCII whitespace from the ends and turns every inner run into one space.
+pub fn collapse_ws(s: string) -> string {
+    let mut parts: Vec<string> = []
+    let mut word = ""
+    let mut have = false
+    for ch in s.chars() {
+        if is_ws(ch as int) {
+            if have { parts.push(word) }
+            word = ""
+            have = false
+        } else {
+            word += "${ch}"
+            have = true
+        }
+    }
+    if have { parts.push(word) }
+    parts.join(" ")
+}
+
+// The ASCII-whitespace-separated words of `s`.
+pub fn words(s: string) -> Vec<string> {
+    let mut parts: Vec<string> = []
+    let mut word = ""
+    let mut have = false
+    for ch in s.chars() {
+        if is_ws(ch as int) {
+            if have { parts.push(word) }
+            word = ""
+            have = false
+        } else {
+            word += "${ch}"
+            have = true
+        }
+    }
+    if have { parts.push(word) }
+    parts
+}
+
+// ASCII lowercase only (A-Z); every other code point is kept as it is.
+pub fn ascii_lower(s: string) -> string {
+    let mut out = ""
+    for ch in s.chars() {
+        let c = ch as int
+        if c >= 65 && c <= 90 { out += "${cp_char(c + 32)}" } else { out += "${ch}" }
+    }
+    out
+}
+
+// The largest run of `needle` (one ASCII char) in `s`.
+pub fn longest_run(s: string, needle: int) -> int {
+    let mut best = 0
+    let mut cur = 0
+    for ch in s.chars() {
+        if (ch as int) == needle {
+            cur += 1
+            if cur > best { best = cur }
+        } else {
+            cur = 0
+        }
+    }
+    best
+}
+
+// Splits on LF after turning CRLF and lone CR into LF.
+pub fn split_lines(s: string) -> Vec<string> {
+    let mut out: Vec<string> = []
+    let mut cur = ""
+    let mut prev_cr = false
+    for ch in s.chars() {
+        let c = ch as int
+        if c == 13 {
+            out.push(cur)
+            cur = ""
+            prev_cr = true
+        } else if c == 10 {
+            if !prev_cr {
+                out.push(cur)
+                cur = ""
+            }
+            prev_cr = false
+        } else {
+            cur += "${ch}"
+            prev_cr = false
+        }
+    }
+    out.push(cur)
+    out
+}
+
+// True when `s` ends with the one-character string `tail`.
+pub fn ends_with_char(s: string, c: int) -> bool {
+    let mut last = -1
+    for ch in s.chars() { last = ch as int }
+    last == c
+}
+
+pub fn all_digits(s: string) -> bool {
+    let mut n = 0
+    for ch in s.chars() {
+        if !is_digit(ch as int) { return false }
+        n += 1
+    }
+    n > 0
+}

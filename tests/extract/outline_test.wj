@@ -1,0 +1,268 @@
+// The accessibility outline: roles, names, ids, structure.
+use crate::dom::document::Document
+use crate::dom::node::*
+use crate::extract::testkit::*
+use crate::extract::outline
+
+fn text_of(d: Document, root: NodeId) -> string { outline::to_text(outline::build(d, root)) }
+
+@test
+fn landmarks_and_headings_nest() {
+    let mut d = Document::new()
+    let b = page(d)
+    let header = e(d, b, "header")
+    et(d, header, "h1", "Site")
+    let nav = ea(d, b, "nav", ["aria-label", "Main menu"])
+    eat(d, nav, "a", ["href", "/a"], "A")
+    let main = e(d, b, "main")
+    et(d, main, "h2", "Topic")
+    e(d, b, "aside")
+    e(d, b, "footer")
+    let o = outline::build(d, b)
+    assert_eq(o.len(), 8)
+    assert_eq(outline::to_text(o), "banner #n4\n  heading \"Site\" level=1 #n5\nnavigation \"Main menu\" #n7\n  link \"A\" href=\"/a\" #n8\nmain #n10\n  heading \"Topic\" level=2 #n11\ncomplementary #n13\ncontentinfo #n14\n")
+}
+
+@test
+fn header_and_footer_inside_sectioning_content_are_not_landmarks() {
+    let mut d = Document::new()
+    let b = page(d)
+    let art = e(d, b, "article")
+    let h = e(d, art, "header")
+    et(d, h, "h2", "Post")
+    e(d, art, "footer")
+    assert_eq(text_of(d, b), "heading \"Post\" level=2 #n6\n")
+}
+
+@test
+fn section_and_form_are_landmarks_only_when_named() {
+    let mut d = Document::new()
+    let b = page(d)
+    let s1 = e(d, b, "section")
+    et(d, s1, "h2", "x")
+    ea(d, b, "section", ["aria-label", "Pricing"])
+    e(d, b, "form")
+    ea(d, b, "form", ["aria-label", "Search"])
+    let o = outline::build(d, b)
+    assert_eq(o.nodes[1].role, "region")
+    assert_eq(o.nodes[1].name, "Pricing")
+    assert_eq(o.nodes[2].role, "form")
+    assert_eq(o.nodes[2].name, "Search")
+    assert_eq(o.len(), 3)
+}
+
+@test
+fn role_attribute_makes_landmarks_and_controls() {
+    let mut d = Document::new()
+    let b = page(d)
+    eat(d, b, "div", ["role", "navigation", "aria-label", "Crumbs"], "x")
+    eat(d, b, "span", ["role", "button"], "Go")
+    eat(d, b, "div", ["role", "presentation"], "plain")
+    eat(d, b, "div", ["role", "banner presentation"], "b")
+    assert_eq(text_of(d, b), "navigation \"Crumbs\" #n4\nbutton \"Go\" #n6\nbanner #n10\n")
+}
+
+@test
+fn heading_level_from_aria_level() {
+    let mut d = Document::new()
+    let b = page(d)
+    eat(d, b, "div", ["role", "heading", "aria-level", "3"], "Hi")
+    let o = outline::build(d, b)
+    assert_eq(o.nodes[0].level, 3)
+}
+
+@test
+fn name_from_aria_labelledby_in_reference_order() {
+    let mut d = Document::new()
+    let b = page(d)
+    eat(d, b, "span", ["id", "a"], "Second")
+    eat(d, b, "span", ["id", "b", "hidden", ""], "hidden part")
+    eat(d, b, "button", ["aria-labelledby", "b a", "aria-label", "ignored"], "content")
+    let o = outline::build(d, b)
+    assert_eq(o.nodes[0].name, "hidden part Second")
+}
+
+@test
+fn aria_label_beats_content_and_title() {
+    let mut d = Document::new()
+    let b = page(d)
+    eat(d, b, "button", ["aria-label", "Close", "title", "t"], "x")
+    eat(d, b, "button", ["title", "Tip"], "")
+    eat(d, b, "button", [], "  Save   now ")
+    let o = outline::build(d, b)
+    assert_eq(o.nodes[0].name, "Close")
+    assert_eq(o.nodes[1].name, "Tip")
+    assert_eq(o.nodes[2].name, "Save now")
+}
+
+@test
+fn link_name_uses_image_alt_and_skips_hidden_content() {
+    let mut d = Document::new()
+    let b = page(d)
+    let a = ea(d, b, "a", ["href", "/h"])
+    ea(d, a, "img", ["alt", "Home", "src", "i.png"])
+    eat(d, a, "span", ["aria-hidden", "true"], "icon")
+    t(d, a, "page")
+    let o = outline::build(d, b)
+    assert_eq(o.nodes[0].name, "Home page")
+}
+
+@test
+fn labels_name_controls_by_for_and_by_wrapping() {
+    let mut d = Document::new()
+    let b = page(d)
+    eat(d, b, "label", ["for", "u"], "User name")
+    ea(d, b, "input", ["id", "u", "type", "text", "value", "bob"])
+    let l = e(d, b, "label")
+    t(d, l, "Agree ")
+    ea(d, l, "input", ["type", "checkbox", "checked", ""])
+    let o = outline::build(d, b)
+    assert_eq(o.len(), 2)
+    assert_eq(o.nodes[0].role, "textbox")
+    assert_eq(o.nodes[0].name, "User name")
+    assert_eq(o.nodes[0].value, "bob")
+    assert_eq(o.nodes[1].role, "checkbox")
+    assert_eq(o.nodes[1].name, "Agree")
+    assert(o.nodes[1].checked, "checked")
+}
+
+@test
+fn placeholder_is_the_last_resort() {
+    let mut d = Document::new()
+    let b = page(d)
+    ea(d, b, "input", ["type", "email", "placeholder", "you@x"])
+    ea(d, b, "textarea", ["title", "Notes", "placeholder", "p"])
+    let o = outline::build(d, b)
+    assert_eq(o.nodes[0].name, "you@x")
+    assert_eq(o.nodes[1].name, "Notes")
+}
+
+@test
+fn input_types_map_to_roles() {
+    let mut d = Document::new()
+    let b = page(d)
+    ea(d, b, "input", ["type", "submit"])
+    ea(d, b, "input", ["type", "reset", "value", "Clear"])
+    ea(d, b, "input", ["type", "range"])
+    ea(d, b, "input", ["type", "number"])
+    ea(d, b, "input", ["type", "search"])
+    ea(d, b, "input", ["type", "radio"])
+    ea(d, b, "input", ["type", "hidden"])
+    ea(d, b, "input", ["type", "password", "value", "secret"])
+    e(d, b, "select")
+    ea(d, b, "select", ["multiple", ""])
+    let o = outline::build(d, b)
+    let mut roles: Vec<string> = []
+    for n in o.nodes { roles.push(n.role) }
+    assert_eq(roles.join(","), "button,button,slider,spinbutton,searchbox,radio,textbox,combobox,listbox")
+    assert_eq(o.nodes[0].name, "Submit")
+    assert_eq(o.nodes[1].name, "Clear")
+    assert_eq(o.nodes[6].value, "")
+}
+
+@test
+fn disabled_required_and_readonly_flags() {
+    let mut d = Document::new()
+    let b = page(d)
+    ea(d, b, "input", ["disabled", "", "required", "", "readonly", ""])
+    ea(d, b, "button", ["aria-disabled", "true"])
+    let o = outline::build(d, b)
+    assert(o.nodes[0].disabled && o.nodes[0].required && o.nodes[0].readonly, "flags")
+    assert(o.nodes[1].disabled, "aria-disabled")
+    assert(!o.nodes[1].required, "not required")
+}
+
+@test
+fn hidden_subtrees_are_left_out() {
+    let mut d = Document::new()
+    let b = page(d)
+    let n1 = ea(d, b, "nav", ["hidden", ""])
+    eat(d, n1, "a", ["href", "/x"], "x")
+    let n2 = ea(d, b, "div", ["aria-hidden", "true"])
+    eat(d, n2, "button", [], "y")
+    et(d, b, "script", "z")
+    ea(d, b, "a", ["href", "/shown"])
+    assert_eq(outline::build(d, b).len(), 1)
+}
+
+@test
+fn anchors_without_href_are_not_links() {
+    let mut d = Document::new()
+    let b = page(d)
+    et(d, b, "a", "plain")
+    assert_eq(outline::build(d, b).len(), 0)
+}
+
+@test
+fn plain_wrappers_lend_their_children_to_the_landmark() {
+    let mut d = Document::new()
+    let b = page(d)
+    let main = e(d, b, "main")
+    let w1 = e(d, main, "div")
+    let w2 = e(d, w1, "div")
+    et(d, w2, "h1", "Deep")
+    let o = outline::build(d, b)
+    assert_eq(o.len(), 2)
+    assert_eq(o.nodes[1].parent, 0)
+    assert_eq(o.nodes[1].depth, 1)
+    assert_eq(o.children(0).len(), 1)
+}
+
+@test
+fn ids_come_from_the_dom_node_id_and_find_works() {
+    let mut d = Document::new()
+    let b = page(d)
+    let a = eat(d, b, "a", ["href", "/x"], "x")
+    let o = outline::build(d, b)
+    assert_eq(o.nodes[0].id, outline::node_id(a))
+    assert_eq(o.find(outline::node_id(a)), 0)
+    assert_eq(o.find("nope"), -1)
+}
+
+@test
+fn ids_are_stable_across_rebuilds_and_ignore_other_edits() {
+    let mut d = Document::new()
+    let b = page(d)
+    let a = eat(d, b, "a", ["href", "/x"], "x")
+    let before = outline::build(d, b).nodes[0].id
+    et(d, b, "p", "added elsewhere")
+    assert_eq(outline::build(d, b).nodes[0].id, before)
+    assert_eq(before, outline::node_id(a))
+}
+
+@test
+fn text_format_quotes_names() {
+    let mut d = Document::new()
+    let b = page(d)
+    eat(d, b, "button", ["aria-label", "say \"hi\"\\"], "")
+    assert_eq(text_of(d, b), "button \"say \\\"hi\\\"\\\\\" #n4\n")
+}
+
+@test
+fn json_nests_children() {
+    let mut d = Document::new()
+    let b = page(d)
+    let main = e(d, b, "main")
+    et(d, main, "h1", "T")
+    eat(d, main, "a", ["href", "/x"], "L")
+    e(d, b, "footer")
+    assert_eq(outline::to_json(outline::build(d, b)), "[{\"id\":\"n4\",\"role\":\"main\",\"name\":\"\",\"children\":[{\"id\":\"n5\",\"role\":\"heading\",\"name\":\"T\",\"level\":1},{\"id\":\"n7\",\"role\":\"link\",\"name\":\"L\",\"href\":\"/x\"}]},{\"id\":\"n9\",\"role\":\"contentinfo\",\"name\":\"\"}]")
+}
+
+@test
+fn json_of_nothing_is_an_empty_array() {
+    let mut d = Document::new()
+    let b = page(d)
+    assert_eq(outline::to_json(outline::build(d, b)), "[]")
+}
+
+@test
+fn fieldset_takes_its_legend() {
+    let mut d = Document::new()
+    let b = page(d)
+    let fs = e(d, b, "fieldset")
+    et(d, fs, "legend", "Shipping")
+    ea(d, fs, "input", ["type", "text"])
+    let o = outline::build(d, b)
+    assert_eq(o.nodes[0].name, "")
+}

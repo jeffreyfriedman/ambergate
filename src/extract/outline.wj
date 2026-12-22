@@ -1,0 +1,335 @@
+// The accessibility-style outline: landmarks, headings, links, buttons and form controls, each with a role, an
+// accessible name (accname.wj) and a stable id derived from the DOM node id. The outline is a flat list in tree order
+// with depths and parent links, which is the tree: an entry's children are the entries after it with depth one more,
+// up to the next entry of its own depth or less. An element that is not in the outline lends its outline descendants
+// to the nearest ancestor that is.
+//
+// Roles come from the `role` attribute (when it names a landmark, heading, link, button or form control role) or
+// from the tag: header and footer are banner and contentinfo only outside article, aside, main, nav and section;
+// section and form are region and form only when named. Nodes that are not rendered (html::is_hidden) or have
+// `aria-hidden="true"` are left out with their subtrees. Waits on the style stage: `display` and `visibility` from
+// CSS, and the accessibility effects of `inert`.
+//
+// Ids: `n<index>` for the DOM node's arena slot, with `g<generation>` appended when the slot has been reused, so an
+// id changes only when the node it names is replaced. Stable across runs for the same DOM.
+use crate::dom::document::Document
+use crate::dom::node::*
+use crate::extract::strings
+use crate::extract::html
+use crate::extract::walk
+use crate::extract::accname
+
+pub struct OutlineNode {
+    pub id: string,
+    pub role: string,
+    pub name: string,
+    pub tag: string,
+    pub level: int,
+    pub depth: int,
+    pub parent: int,
+    pub href: string,
+    pub input_type: string,
+    pub value: string,
+    pub checked: bool,
+    pub disabled: bool,
+    pub required: bool,
+    pub readonly: bool,
+}
+
+pub struct Outline {
+    pub nodes: Vec<OutlineNode>,
+}
+
+impl Outline {
+    pub fn len(self) -> int { self.nodes.len() as int }
+
+    // The indexes of the children of entry `i`, in order.
+    pub fn children(self, i: int) -> Vec<int> {
+        let mut out: Vec<int> = []
+        let d = self.nodes[i].depth
+        let mut k = i + 1
+        while k < self.nodes.len() as int && self.nodes[k].depth > d {
+            if self.nodes[k].depth == d + 1 { out.push(k) }
+            k += 1
+        }
+        out
+    }
+
+    // The index of the entry with this id, or -1.
+    pub fn find(self, id: string) -> int {
+        let mut i = 0
+        while i < self.nodes.len() as int {
+            if self.nodes[i].id == id { return i }
+            i += 1
+        }
+        -1
+    }
+}
+
+pub fn node_id(n: NodeId) -> string {
+    if n.gen == 0 { "n${n.index}" } else { "n${n.index}g${n.gen}" }
+}
+
+fn is_sectioning(t: string) -> bool {
+    t == "article" || t == "aside" || t == "main" || t == "nav" || t == "section"
+}
+
+fn is_known_role(r: string) -> bool {
+    r == "banner" || r == "navigation" || r == "main" || r == "complementary" || r == "contentinfo" || r == "region"
+        || r == "search" || r == "form" || r == "heading" || r == "link" || r == "button" || r == "checkbox"
+        || r == "radio" || r == "textbox" || r == "searchbox" || r == "combobox" || r == "listbox" || r == "slider"
+        || r == "spinbutton" || r == "switch" || r == "tab" || r == "menuitem" || r == "menuitemcheckbox"
+        || r == "menuitemradio" || r == "option"
+}
+
+// The first token of `role` that names a role this outline knows, or "".
+fn explicit_role(doc: Document, el: NodeId) -> string {
+    for tok in strings::words(strings::ascii_lower(html::attr(doc, el, "role"))) {
+        if is_known_role(tok) { return tok }
+    }
+    ""
+}
+
+fn is_presentational(doc: Document, el: NodeId) -> bool {
+    let toks = strings::words(strings::ascii_lower(html::attr(doc, el, "role")))
+    toks.len() > 0 && (toks[0] == "presentation" || toks[0] == "none")
+}
+
+fn input_role(doc: Document, el: NodeId, ty: string) -> string {
+    if ty == "hidden" { return "" }
+    if ty == "button" || ty == "submit" || ty == "reset" || ty == "image" { return "button" }
+    if ty == "checkbox" { return "checkbox" }
+    if ty == "radio" { return "radio" }
+    if ty == "range" { return "slider" }
+    if ty == "number" { return "spinbutton" }
+    if ty == "search" { return if html::has_attr(doc, el, "list") { "combobox" } else { "searchbox" } }
+    if ty == "color" || ty == "file" || ty == "date" || ty == "datetime-local" || ty == "month" || ty == "time" || ty == "week" { return "" }
+    if html::has_attr(doc, el, "list") { "combobox" } else { "textbox" }
+}
+
+// The implicit role of an element from its tag; "" for none. `outside_sections` is true when no article, aside, main,
+// nav or section is an ancestor.
+fn implicit_role(doc: Document, el: NodeId, t: string, outside_sections: bool) -> string {
+    if t == "nav" { return "navigation" }
+    if t == "main" { return "main" }
+    if t == "aside" { return "complementary" }
+    if t == "header" { return if outside_sections { "banner" } else { "" } }
+    if t == "footer" { return if outside_sections { "contentinfo" } else { "" } }
+    if t == "section" { return "region" }
+    if t == "form" { return "form" }
+    if t == "search" { return "search" }
+    if html::heading_level(t) > 0 { return "heading" }
+    if (t == "a" || t == "area") && html::has_attr(doc, el, "href") { return "link" }
+    if t == "button" { return "button" }
+    if t == "input" { return input_role(doc, el, html::keyword(doc, el, "type")) }
+    if t == "textarea" { return "textbox" }
+    if t == "select" {
+        let multi = html::has_attr(doc, el, "multiple")
+        let size = strings::trim_ws(html::attr(doc, el, "size"))
+        return if multi || (size.len() > 0 && size != "0" && size != "1") { "listbox" } else { "combobox" }
+    }
+    ""
+}
+
+fn parse_level(s: string) -> int {
+    let v = strings::trim_ws(s)
+    if v.len() == 0 || v.len() > 2 || !strings::all_digits(v) { return 0 }
+    let mut n = 0
+    for ch in v.chars() { n = n * 10 + ((ch as int) - 48) }
+    n
+}
+
+fn flag(doc: Document, el: NodeId, attr: string, aria: string) -> bool {
+    html::has_attr(doc, el, attr) || html::keyword(doc, el, aria) == "true"
+}
+
+fn make_node(doc: Document, idx: accname::Index, el: NodeId, role: string, depth: int, parent: int) -> OutlineNode {
+    let t = html::tag(doc, el)
+    let mut level = 0
+    if role == "heading" {
+        level = html::heading_level(t)
+        let al = parse_level(html::attr(doc, el, "aria-level"))
+        if al > 0 { level = al }
+        if level == 0 { level = 2 }
+    }
+    let mut href = ""
+    if role == "link" { href = strings::trim_ws(html::attr(doc, el, "href")) }
+    let mut input_type = ""
+    let mut value = ""
+    if t == "input" {
+        input_type = html::keyword(doc, el, "type")
+        if input_type == "" { input_type = "text" }
+        if input_type != "password" && input_type != "file" { value = html::attr(doc, el, "value") }
+    }
+    let checked = (t == "input" && html::has_attr(doc, el, "checked")) || html::keyword(doc, el, "aria-checked") == "true"
+    OutlineNode {
+        id: node_id(el), role: role, name: accname::name_of(doc, idx, el, role), tag: t, level: level, depth: depth,
+        parent: parent, href: href, input_type: input_type, value: value, checked: checked,
+        disabled: flag(doc, el, "disabled", "aria-disabled"), required: flag(doc, el, "required", "aria-required"),
+        readonly: flag(doc, el, "readonly", "aria-readonly"),
+    }
+}
+
+// The outline of the subtree at `root`.
+pub fn build(doc: Document, root: NodeId) -> Outline {
+    let mut out = Outline { nodes: [] }
+    if !doc.is_live(root) { return out }
+    let idx = accname::build_index(doc, root)
+    let mut made: Vec<int> = []
+    let mut sect: Vec<bool> = []
+    let mut sections_open = 0
+    let mut cur_parent = -1
+    let mut cur_depth = 0
+    let mut w = walk::start(root)
+    while !w.done {
+        let n = w.node
+        if w.entering {
+            if !doc.is_element(n) {
+                w.after_enter(doc)
+            } else if html::is_hidden(doc, n) || accname::is_aria_hidden(doc, n) {
+                w.skip_subtree(doc)
+            } else {
+                let t = html::tag(doc, n)
+                let mut role = ""
+                if !is_presentational(doc, n) {
+                    role = explicit_role(doc, n)
+                    if role == "" { role = implicit_role(doc, n, t, sections_open == 0) }
+                }
+                let mut entry = -1
+                if role != "" {
+                    let node = make_node(doc, idx, n, role, cur_depth, cur_parent)
+                    // A section or form is a landmark only when it has a name.
+                    let unnamed_landmark = (role == "region" || role == "form" || role == "search") && node.name.len() == 0 && explicit_role(doc, n) == "" && t != "search"
+                    if !unnamed_landmark {
+                        out.nodes.push(node)
+                        entry = out.nodes.len() as int - 1
+                        cur_parent = entry
+                        cur_depth += 1
+                    }
+                }
+                made.push(entry)
+                let opens = is_sectioning(t)
+                sect.push(opens)
+                if opens { sections_open += 1 }
+                w.after_enter(doc)
+            }
+        } else {
+            if doc.is_element(n) {
+                let entry = made.pop().unwrap_or(-1)
+                let opens = sect.pop().unwrap_or(false)
+                if opens { sections_open -= 1 }
+                if entry >= 0 {
+                    cur_parent = out.nodes[entry].parent
+                    cur_depth -= 1
+                }
+            }
+            w.after_exit(doc)
+        }
+    }
+    out
+}
+
+// ---- rendering ----
+
+fn quote(s: string) -> string {
+    let mut out = "\""
+    for ch in s.chars() {
+        let c = ch as int
+        if c == 34 { out += "\\\"" }
+        else if c == 92 { out += "\\\\" }
+        else if c == 10 { out += "\\n" }
+        else if c == 13 { out += "\\r" }
+        else if c == 9 { out += "\\t" }
+        else if c < 32 || c == 127 { out += "\\u00${hex2(c)}" }
+        else { out += "${ch}" }
+    }
+    "${out}\""
+}
+
+// One entry per line: indentation by depth, then `role "name" level=N type=T value="v" href="u" checked disabled
+// required readonly #id`. Parts that do not apply are left out. Ends with a newline when there are entries.
+pub fn to_text(o: Outline) -> string {
+    let mut lines: Vec<string> = []
+    for n in o.nodes {
+        let mut s = "${strings::spaces(n.depth * 2)}${n.role}"
+        if n.name.len() > 0 { s += " ${quote(n.name)}" }
+        if n.level > 0 { s += " level=${n.level}" }
+        if n.input_type.len() > 0 { s += " type=${n.input_type}" }
+        if n.value.len() > 0 { s += " value=${quote(n.value)}" }
+        if n.href.len() > 0 { s += " href=${quote(n.href)}" }
+        if n.checked { s += " checked" }
+        if n.disabled { s += " disabled" }
+        if n.required { s += " required" }
+        if n.readonly { s += " readonly" }
+        s += " #${n.id}"
+        lines.push(s)
+    }
+    if lines.len() == 0 { return "" }
+    "${lines.join("\n")}\n"
+}
+
+fn json_str(s: string) -> string {
+    let mut out = "\""
+    for ch in s.chars() {
+        let c = ch as int
+        if c == 34 { out += "\\\"" }
+        else if c == 92 { out += "\\\\" }
+        else if c == 10 { out += "\\n" }
+        else if c == 13 { out += "\\r" }
+        else if c == 9 { out += "\\t" }
+        else if c < 32 { out += "\\u00${hex2(c)}" }
+        else { out += "${ch}" }
+    }
+    "${out}\""
+}
+
+fn hex2(c: int) -> string {
+    let digits = "0123456789abcdef"
+    let cs = strings::cps(digits)
+    "${strings::cp_char(cs[c / 16])}${strings::cp_char(cs[c % 16])}"
+}
+
+fn json_node(n: OutlineNode) -> string {
+    let mut s = "{\"id\":${json_str(n.id)},\"role\":${json_str(n.role)},\"name\":${json_str(n.name)}"
+    if n.level > 0 { s += ",\"level\":${n.level}" }
+    if n.input_type.len() > 0 { s += ",\"type\":${json_str(n.input_type)}" }
+    if n.value.len() > 0 { s += ",\"value\":${json_str(n.value)}" }
+    if n.href.len() > 0 { s += ",\"href\":${json_str(n.href)}" }
+    if n.checked { s += ",\"checked\":true" }
+    if n.disabled { s += ",\"disabled\":true" }
+    if n.required { s += ",\"required\":true" }
+    if n.readonly { s += ",\"readonly\":true" }
+    s
+}
+
+// The outline as a JSON array of nested nodes, each with `children` when it has any. Built without recursion.
+pub fn to_json(o: Outline) -> string {
+    let mut parts: Vec<string> = ["["]
+    let mut prev = -1
+    for n in o.nodes {
+        if prev >= 0 {
+            if n.depth > prev {
+                parts.push(",\"children\":[")
+            } else {
+                parts.push("}")
+                let mut up = prev - n.depth
+                while up > 0 {
+                    parts.push("]}")
+                    up -= 1
+                }
+                parts.push(",")
+            }
+        }
+        parts.push(json_node(n))
+        prev = n.depth
+    }
+    if prev >= 0 {
+        parts.push("}")
+        while prev > 0 {
+            parts.push("]}")
+            prev -= 1
+        }
+    }
+    parts.push("]")
+    parts.join("")
+}

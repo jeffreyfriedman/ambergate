@@ -1,0 +1,228 @@
+// innerText-style rendering.
+use crate::dom::testkit
+use crate::dom::document::Document
+use crate::dom::node::*
+use crate::dom::attrs
+use crate::extract::text
+
+fn setup() -> Document { Document::new() }
+
+fn body_of(d: Document) -> NodeId {
+    let doc = testkit::html_doc(d)
+    let html = testkit::add(d, doc, testkit::el(d, doc, "html"))
+    testkit::add(d, html, testkit::el(d, doc, "body"))
+}
+
+fn doc_of(d: Document, n: NodeId) -> NodeId { d.owner_document(n) }
+
+@test
+fn collapses_runs_of_white_space() {
+    let mut d = setup()
+    let body = body_of(d)
+    testkit::add(d, body, testkit::txt(d, doc_of(d, body), "  a \n\t b   c  "))
+    assert_eq(text::render(d, body), "a b c")
+}
+
+@test
+fn space_between_inline_elements_survives_once() {
+    let mut d = setup()
+    let body = body_of(d)
+    let doc = doc_of(d, body)
+    testkit::add(d, body, testkit::txt(d, doc, "x "))
+    let b = testkit::add(d, body, testkit::el(d, doc, "b"))
+    testkit::add(d, b, testkit::txt(d, doc, " y "))
+    testkit::add(d, body, testkit::txt(d, doc, " z"))
+    assert_eq(text::render(d, body), "x y z")
+}
+
+@test
+fn no_break_space_is_content() {
+    let mut d = setup()
+    let body = body_of(d)
+    testkit::add(d, body, testkit::txt(d, doc_of(d, body), "a\u{a0}\u{a0}b"))
+    assert_eq(text::render(d, body), "a\u{a0}\u{a0}b")
+}
+
+@test
+fn paragraphs_are_separated_by_a_blank_line() {
+    let mut d = setup()
+    let body = body_of(d)
+    let doc = doc_of(d, body)
+    let p1 = testkit::add(d, body, testkit::el(d, doc, "p"))
+    testkit::add(d, p1, testkit::txt(d, doc, "one"))
+    let p2 = testkit::add(d, body, testkit::el(d, doc, "p"))
+    testkit::add(d, p2, testkit::txt(d, doc, "two"))
+    assert_eq(text::render(d, body), "one\n\ntwo")
+}
+
+@test
+fn divs_are_separated_by_one_line_break() {
+    let mut d = setup()
+    let body = body_of(d)
+    let doc = doc_of(d, body)
+    let a = testkit::add(d, body, testkit::el(d, doc, "div"))
+    testkit::add(d, a, testkit::txt(d, doc, "one"))
+    let b = testkit::add(d, body, testkit::el(d, doc, "div"))
+    testkit::add(d, b, testkit::txt(d, doc, "two"))
+    assert_eq(text::render(d, body), "one\ntwo")
+}
+
+@test
+fn p_inside_div_takes_the_larger_count() {
+    let mut d = setup()
+    let body = body_of(d)
+    let doc = doc_of(d, body)
+    let div = testkit::add(d, body, testkit::el(d, doc, "div"))
+    testkit::add(d, div, testkit::txt(d, doc, "a"))
+    let p = testkit::add(d, div, testkit::el(d, doc, "p"))
+    testkit::add(d, p, testkit::txt(d, doc, "b"))
+    testkit::add(d, div, testkit::txt(d, doc, "c"))
+    assert_eq(text::render(d, body), "a\n\nb\n\nc")
+}
+
+@test
+fn leading_and_trailing_counts_are_dropped() {
+    let mut d = setup()
+    let body = body_of(d)
+    let doc = doc_of(d, body)
+    let p = testkit::add(d, body, testkit::el(d, doc, "p"))
+    testkit::add(d, p, testkit::txt(d, doc, "only"))
+    assert_eq(text::render(d, body), "only")
+}
+
+@test
+fn br_is_one_line_feed_and_keeps_trailing_ones() {
+    let mut d = setup()
+    let body = body_of(d)
+    let doc = doc_of(d, body)
+    testkit::add(d, body, testkit::txt(d, doc, "a "))
+    testkit::add(d, body, testkit::el(d, doc, "br"))
+    testkit::add(d, body, testkit::txt(d, doc, " b"))
+    testkit::add(d, body, testkit::el(d, doc, "br"))
+    assert_eq(text::render(d, body), "a\nb\n")
+}
+
+@test
+fn br_before_a_paragraph_adds_to_the_run() {
+    let mut d = setup()
+    let body = body_of(d)
+    let doc = doc_of(d, body)
+    testkit::add(d, body, testkit::txt(d, doc, "a"))
+    testkit::add(d, body, testkit::el(d, doc, "br"))
+    let p = testkit::add(d, body, testkit::el(d, doc, "p"))
+    testkit::add(d, p, testkit::txt(d, doc, "b"))
+    assert_eq(text::render(d, body), "a\n\n\nb")
+}
+
+@test
+fn skips_script_style_template_head_and_title() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let html = testkit::add(d, doc, testkit::el(d, doc, "html"))
+    let head = testkit::add(d, html, testkit::el(d, doc, "head"))
+    let title = testkit::add(d, head, testkit::el(d, doc, "title"))
+    testkit::add(d, title, testkit::txt(d, doc, "T"))
+    let body = testkit::add(d, html, testkit::el(d, doc, "body"))
+    testkit::add(d, body, testkit::txt(d, doc, "keep"))
+    let s = testkit::add(d, body, testkit::el(d, doc, "script"))
+    testkit::add(d, s, testkit::txt(d, doc, "evil()"))
+    let st = testkit::add(d, body, testkit::el(d, doc, "style"))
+    testkit::add(d, st, testkit::txt(d, doc, "p{}"))
+    let tp = testkit::add(d, body, testkit::el(d, doc, "template"))
+    testkit::add(d, tp, testkit::txt(d, doc, "tpl"))
+    assert_eq(text::render(d, doc), "keep")
+}
+
+@test
+fn skips_hidden_attribute_hidden_input_and_closed_dialog() {
+    let mut d = setup()
+    let body = body_of(d)
+    let doc = doc_of(d, body)
+    testkit::add(d, body, testkit::txt(d, doc, "a"))
+    let h = testkit::add(d, body, testkit::el(d, doc, "span"))
+    attrs::set_plain_attribute(d, h, "hidden", "")
+    testkit::add(d, h, testkit::txt(d, doc, "gone"))
+    let dlg = testkit::add(d, body, testkit::el(d, doc, "dialog"))
+    testkit::add(d, dlg, testkit::txt(d, doc, "closed"))
+    let open = testkit::add(d, body, testkit::el(d, doc, "dialog"))
+    attrs::set_plain_attribute(d, open, "open", "")
+    testkit::add(d, open, testkit::txt(d, doc, "shown"))
+    assert_eq(text::render(d, body), "a\nshown")
+}
+
+@test
+fn preformatted_text_keeps_white_space() {
+    let mut d = setup()
+    let body = body_of(d)
+    let doc = doc_of(d, body)
+    let pre = testkit::add(d, body, testkit::el(d, doc, "pre"))
+    testkit::add(d, pre, testkit::txt(d, doc, "a  b\r\n  c\n"))
+    let code = testkit::add(d, pre, testkit::el(d, doc, "code"))
+    testkit::add(d, code, testkit::txt(d, doc, "  d"))
+    assert_eq(text::render(d, body), "a  b\n  c\n  d")
+}
+
+@test
+fn table_cells_get_tabs_and_rows_get_line_feeds() {
+    let mut d = setup()
+    let body = body_of(d)
+    let doc = doc_of(d, body)
+    let table = testkit::add(d, body, testkit::el(d, doc, "table"))
+    let tb = testkit::add(d, table, testkit::el(d, doc, "tbody"))
+    let r1 = testkit::add(d, tb, testkit::el(d, doc, "tr"))
+    let a = testkit::add(d, r1, testkit::el(d, doc, "td"))
+    testkit::add(d, a, testkit::txt(d, doc, "a"))
+    let b = testkit::add(d, r1, testkit::el(d, doc, "td"))
+    testkit::add(d, b, testkit::txt(d, doc, "b"))
+    let r2 = testkit::add(d, tb, testkit::el(d, doc, "tr"))
+    let c = testkit::add(d, r2, testkit::el(d, doc, "td"))
+    testkit::add(d, c, testkit::txt(d, doc, "c"))
+    let e = testkit::add(d, r2, testkit::el(d, doc, "td"))
+    testkit::add(d, e, testkit::txt(d, doc, "d"))
+    assert_eq(text::render(d, body), "a\tb\nc\td")
+}
+
+@test
+fn list_items_are_lines() {
+    let mut d = setup()
+    let body = body_of(d)
+    let doc = doc_of(d, body)
+    let ul = testkit::add(d, body, testkit::el(d, doc, "ul"))
+    let i1 = testkit::add(d, ul, testkit::el(d, doc, "li"))
+    testkit::add(d, i1, testkit::txt(d, doc, "x"))
+    let i2 = testkit::add(d, ul, testkit::el(d, doc, "li"))
+    testkit::add(d, i2, testkit::txt(d, doc, "y"))
+    assert_eq(text::render(d, body), "x\ny")
+}
+
+@test
+fn inner_text_of_a_detached_element_is_its_text_content() {
+    let mut d = setup()
+    let doc = testkit::html_doc(d)
+    let div = testkit::el(d, doc, "div")
+    testkit::add(d, div, testkit::txt(d, doc, "  a   b  "))
+    let s = testkit::add(d, div, testkit::el(d, doc, "script"))
+    testkit::add(d, s, testkit::txt(d, doc, "x"))
+    assert_eq(text::inner_text(d, div), "  a   b  x")
+}
+
+@test
+fn inner_text_of_a_connected_element_renders() {
+    let mut d = setup()
+    let body = body_of(d)
+    let doc = doc_of(d, body)
+    let div = testkit::add(d, body, testkit::el(d, doc, "div"))
+    testkit::add(d, div, testkit::txt(d, doc, "  a   b  "))
+    assert_eq(text::inner_text(d, div), "a b")
+}
+
+@test
+fn text_inside_pre_ancestor_of_the_root_stays_preformatted() {
+    let mut d = setup()
+    let body = body_of(d)
+    let doc = doc_of(d, body)
+    let pre = testkit::add(d, body, testkit::el(d, doc, "pre"))
+    let sp = testkit::add(d, pre, testkit::el(d, doc, "span"))
+    testkit::add(d, sp, testkit::txt(d, doc, "a  b"))
+    assert_eq(text::render(d, sp), "a  b")
+}

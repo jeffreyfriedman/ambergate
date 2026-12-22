@@ -1,0 +1,79 @@
+// Markdown escaping for text, link destinations, code spans and fences. Output is CommonMark with GFM tables; every
+// rule here is a pure function of its inputs.
+use crate::extract::strings
+
+// Escapes the Markdown metacharacters of one word of text. `line_start` says the word begins a line of the output,
+// where block syntax (headings, lists, quotes, setext underlines) would otherwise take hold; `cell` adds the table
+// cell delimiter. Characters that never need it (letters, digits, most punctuation) pass through.
+pub fn escape_word(word: string, line_start: bool, cell: bool) -> string {
+    let cs = strings::cps(word)
+    let n = cs.len() as int
+    let mut out = ""
+    let mut digits_end = -1
+    if line_start {
+        let mut j = 0
+        while j < n && strings::is_digit(cs[j]) { j += 1 }
+        if j > 0 && j < n && (cs[j] == 46 || cs[j] == 41) { digits_end = j }
+    }
+    let mut i = 0
+    while i < n {
+        let c = cs[i]
+        let mut esc = false
+        // \ ` * _ [ ] < ~
+        if c == 92 || c == 96 || c == 42 || c == 95 || c == 91 || c == 93 || c == 60 || c == 126 { esc = true }
+        if c == 124 && cell { esc = true }
+        if c == 38 && i + 1 < n && (strings::is_alnum(cs[i + 1]) || cs[i + 1] == 35) { esc = true }
+        if i == 0 && line_start && (c == 35 || c == 45 || c == 43 || c == 61 || c == 62) { esc = true }
+        if i == digits_end { esc = true }
+        if esc { out += "\\" }
+        out += "${strings::cp_char(c)}"
+        i += 1
+    }
+    out
+}
+
+// Escapes link text or image alt text: the word rules, with line breaks turned into spaces.
+pub fn escape_alt(s: string) -> string {
+    escape_word(strings::collapse_ws(s), false, false)
+}
+
+// A link destination: bare when it has no space, parenthesis, angle bracket or control character, else in angle
+// brackets with `<`, `>` and line breaks percent-encoded.
+pub fn destination(url: string) -> string {
+    let mut bare = url.len() > 0
+    let mut out = ""
+    for ch in url.chars() {
+        let c = ch as int
+        if c <= 32 || c == 40 || c == 41 || c == 60 || c == 62 || c == 127 { bare = false }
+        if c == 60 { out += "%3C" }
+        else if c == 62 { out += "%3E" }
+        else if c == 10 { out += "%0A" }
+        else if c == 13 { out += "%0D" }
+        else { out += "${ch}" }
+    }
+    if bare { out } else { "<${out}>" }
+}
+
+// An inline code span for `content`: a backtick fence longer than any run inside, padded with one space on each side
+// when the content starts or ends with a backtick or is wrapped in spaces. Line endings are already spaces.
+pub fn code_span(content: string) -> string {
+    let fence = strings::repeat("`", strings::longest_run(content, 96) + 1)
+    let cs = strings::cps(content)
+    let n = cs.len() as int
+    let edge_tick = n > 0 && (cs[0] == 96 || cs[n - 1] == 96)
+    let spaced = n > 0 && cs[0] == 32 && cs[n - 1] == 32 && strings::collapse_ws(content).len() > 0
+    if edge_tick || spaced { "${fence} ${content} ${fence}" } else { "${fence}${content}${fence}" }
+}
+
+// The longest run of backticks that begins a line of `body`, so a fenced block can use a longer fence.
+pub fn longest_line_start_ticks(body: string) -> int {
+    let mut best = 0
+    for line in strings::split_lines(body) {
+        let mut n = 0
+        for ch in line.chars() {
+            if (ch as int) == 96 { n += 1 } else { break }
+        }
+        if n > best { best = n }
+    }
+    best
+}

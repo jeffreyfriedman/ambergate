@@ -1,0 +1,47 @@
+// Robustness: very deep and very wide trees extract without recursion.
+use crate::dom::testkit
+use crate::dom::document::Document
+use crate::dom::node::*
+use crate::extract::text
+use crate::extract::markdown
+use crate::extract::outline
+
+// A chain of `depth` nested elements built bottom-up, with one text leaf; returns the outermost element.
+fn chain(d: Document, doc: NodeId, tagname: string, depth: int) -> NodeId {
+    let mut cur = testkit::txt(d, doc, "leaf")
+    let mut i = 0
+    while i < depth {
+        let e = testkit::el(d, doc, tagname)
+        testkit::add(d, e, cur)
+        cur = e
+        i += 1
+    }
+    cur
+}
+
+@test
+fn text_of_a_100000_deep_tree() {
+    let mut d = Document::new()
+    let doc = testkit::html_doc(d)
+    let top = chain(d, doc, "div", 100000)
+    testkit::add(d, doc, top)
+    assert_eq(text::render(d, doc), "leaf")
+}
+
+@test
+fn markdown_of_a_100000_deep_tree() {
+    let mut d = Document::new()
+    let doc = testkit::html_doc(d)
+    let top = chain(d, doc, "span", 100000)
+    testkit::add(d, doc, top)
+    assert_eq(markdown::render(d, doc, "https://example.com/"), "leaf\n")
+}
+
+@test
+fn outline_of_a_100000_deep_tree() {
+    let mut d = Document::new()
+    let doc = testkit::html_doc(d)
+    let top = chain(d, doc, "div", 100000)
+    testkit::add(d, doc, top)
+    assert_eq(outline::build(d, doc).len(), 0)
+}

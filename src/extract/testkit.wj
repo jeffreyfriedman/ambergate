@@ -1,0 +1,50 @@
+// Fixture builders for the extraction tests (tests/extract). They build DOMs through the DOM API only. Not used by the
+// engine.
+use crate::dom::document::Document
+use crate::dom::node::*
+use crate::dom::testkit
+use crate::dom::attrs
+
+// A fresh HTML document with html > head, body; returns the body.
+pub fn page(d: Document) -> NodeId {
+    let doc = testkit::html_doc(d)
+    let html = testkit::add(d, doc, testkit::el(d, doc, "html"))
+    testkit::add(d, html, testkit::el(d, doc, "head"))
+    testkit::add(d, html, testkit::el(d, doc, "body"))
+}
+
+pub fn doc_of(d: Document, n: NodeId) -> NodeId { d.owner_document(n) }
+
+// Appends an element with `name` under `parent`.
+pub fn e(d: Document, parent: NodeId, name: string) -> NodeId {
+    testkit::add(d, parent, testkit::el(d, doc_of(d, parent), name))
+}
+
+// Appends an element with attributes given as a flat list [name, value, name, value, ...].
+pub fn ea(d: Document, parent: NodeId, name: string, kv: Vec<string>) -> NodeId {
+    let el = e(d, parent, name)
+    let mut i = 0
+    while i + 1 < kv.len() as int {
+        attrs::set_plain_attribute(d, el, kv[i], kv[i + 1])
+        i += 2
+    }
+    el
+}
+
+// Appends a text node.
+pub fn t(d: Document, parent: NodeId, s: string) -> NodeId {
+    testkit::add(d, parent, testkit::txt(d, doc_of(d, parent), s))
+}
+
+// An element with one text child.
+pub fn et(d: Document, parent: NodeId, name: string, s: string) -> NodeId {
+    let el = e(d, parent, name)
+    t(d, el, s)
+    el
+}
+
+pub fn eat(d: Document, parent: NodeId, name: string, kv: Vec<string>, s: string) -> NodeId {
+    let el = ea(d, parent, name, kv)
+    t(d, el, s)
+    el
+}

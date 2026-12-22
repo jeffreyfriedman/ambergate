@@ -1,0 +1,50 @@
+// A depth-first walk over a subtree that never recurses: the cursor steps with first-child, next-sibling and
+// parent links, so a 100,000-deep tree costs a constant amount of stack. Each node is visited twice, once on the way
+// down (`entering`) and once on the way up. A caller that does not want a node's children calls `skip_subtree` instead
+// of `after_enter`; the skipped node gets no exit visit.
+use crate::dom::document::Document
+use crate::dom::node::*
+
+pub struct Walk {
+    pub root: NodeId,
+    pub node: NodeId,
+    pub entering: bool,
+    pub done: bool,
+}
+
+pub fn start(root: NodeId) -> Walk {
+    Walk { root: root, node: root, entering: true, done: root.is_none() }
+}
+
+impl Walk {
+    // Moves on after an enter visit: into the first child, or to this node's exit visit when it has none.
+    pub fn after_enter(self, doc: Document) {
+        let c = doc.first_child(self.node)
+        if c.is_some() {
+            self.node = c
+            self.entering = true
+        } else {
+            self.entering = false
+        }
+    }
+
+    // Moves on after an exit visit (or in place of one): the next sibling's enter, else the parent's exit.
+    pub fn after_exit(self, doc: Document) {
+        if self.node.same(self.root) {
+            self.done = true
+            return
+        }
+        let s = doc.next_sibling(self.node)
+        if s.is_some() {
+            self.node = s
+            self.entering = true
+        } else {
+            self.node = doc.parent(self.node)
+            self.entering = false
+            if self.node.is_none() { self.done = true }
+        }
+    }
+
+    // Leaves the node just entered without visiting its children or its exit.
+    pub fn skip_subtree(self, doc: Document) { self.after_exit(doc) }
+}
