@@ -14,6 +14,8 @@ set -eu
 
 HTML5LIB_TESTS_COMMIT="c5495c539ca8a79c3c5107f5f14010bcff9a35d5"
 WPT_COMMIT="db49fbe837e09ba20962e232f6cd5c5085e5cde3"
+CSS_PARSING_TESTS_COMMIT="203ce36bffd617db7f118c551e32794561fb273d"
+CSS_PARSING_FILES="An+B blocks_contents component_value_list declaration_list one_component_value one_declaration one_rule rule_list stylesheet stylesheet_bytes"
 WPT_DIRS="html/syntax/parsing/resources url/resources encoding/resources"
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -58,12 +60,29 @@ wpt() {
   echo "wpt $dir"
 }
 
+# css: the community css-parsing-tests JSON files, in .cache/conformance/css/<pin> (src/conformance/cache.wj resolves it).
+css() {
+  dir="$CACHE/css/$CSS_PARSING_TESTS_COMMIT"
+  if [ ! -f "$dir/.complete" ]; then
+    rm -rf "$dir"
+    mkdir -p "$dir"
+    base="https://raw.githubusercontent.com/SimonSapin/css-parsing-tests/$CSS_PARSING_TESTS_COMMIT"
+    for f in $CSS_PARSING_FILES; do
+      enc=$(printf '%s' "$f" | sed 's/+/%2B/')
+      curl -fsSL --retry 3 -o "$dir/$f.json" "$base/$enc.json"
+    done
+    touch "$dir/.complete"
+  fi
+  echo "css $dir"
+}
+
 [ $# -eq 0 ] && set -- all
 for suite in "$@"; do
   case "$suite" in
-    all) html5lib; wpt ;;
+    all) html5lib; wpt; css ;;
     html5lib) html5lib ;;
     wpt) wpt ;;
-    *) echo "fetch-conformance: unknown suite: $suite (all, html5lib, wpt)" >&2; exit 2 ;;
+    css) css ;;
+    *) echo "fetch-conformance: unknown suite: $suite (all, html5lib, wpt, css)" >&2; exit 2 ;;
   esac
 done

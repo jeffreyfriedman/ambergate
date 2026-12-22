@@ -1,0 +1,349 @@
+// Unit tests per token family and parser entry point. Results use the canonical
+// compact JSON form of tests/css/runner.wj.
+use crate::css::conformance as runner
+use crate::css::anb
+use crate::css::encoding
+use crate::css::input
+use crate::css::lexer
+use crate::css::cv::Item
+use crate::css::parse
+use crate::css::serialize
+
+fn v(text: string) -> string { runner::cvs_repr(parse::parse_component_value_list(text)) }
+
+fn ser(text: string) -> string { serialize::serialize_values(parse::parse_component_value_list(text)) }
+
+// ---- input preprocessing ----
+@test
+fn crlf_cr_and_ff_become_lf() {
+    assert_eq(v("a\r\nb\rc\u{C}d"), "[[\"ident\",\"a\"],\" \",[\"ident\",\"b\"],\" \",[\"ident\",\"c\"],\" \",[\"ident\",\"d\"]]")
+    assert_eq(input::preprocess("a\r\nb").len() as int, 3)
+}
+
+@test
+fn nul_becomes_replacement_character() {
+    let cps = input::preprocess("a\0b")
+    assert_eq(cps[1], 65533)
+}
+
+// ---- comments and whitespace ----
+@test
+fn comments_are_dropped_and_unterminated_ones_end_at_eof() {
+    assert_eq(v("a/* x */b"), "[[\"ident\",\"a\"],[\"ident\",\"b\"]]")
+    assert_eq(v("a/* never closed"), "[[\"ident\",\"a\"]]")
+}
+
+@test
+fn whitespace_runs_collapse_to_one_token() {
+    assert_eq(v(" \t\n "), "[\" \"]")
+}
+
+// ---- identifiers, escapes ----
+@test
+fn ident_with_escapes() {
+    assert_eq(v("\\66 oo"), "[[\"ident\",\"foo\"]]")
+    assert_eq(v("a\\.b"), "[[\"ident\",\"a.b\"]]")
+    assert_eq(v("\\0 "), "[[\"ident\",\"\u{FFFD}\"]]")
+    assert_eq(v("\\110000 x"), "[[\"ident\",\"\u{FFFD}x\"]]")
+}
+
+@test
+fn ident_dash_forms() {
+    assert_eq(v("--x"), "[[\"ident\",\"--x\"]]")
+    assert_eq(v("-x"), "[[\"ident\",\"-x\"]]")
+    assert_eq(v("-1"), "[[\"number\",\"-1\",-1,\"integer\"]]")
+}
+
+@test
+fn function_and_at_keyword_and_hash() {
+    assert_eq(v("f(a)"), "[[\"function\",\"f\",[\"ident\",\"a\"]]]")
+    assert_eq(v("@media"), "[[\"at-keyword\",\"media\"]]")
+    assert_eq(v("#1a"), "[[\"hash\",\"1a\",\"unrestricted\"]]")
+    assert_eq(v("#a1"), "[[\"hash\",\"a1\",\"id\"]]")
+    assert_eq(v("#"), "[\"#\"]")
+    assert_eq(v("@ "), "[\"@\",\" \"]")
+}
+
+// ---- numbers ----
+@test
+fn number_value_and_type() {
+    assert_eq(v("12"), "[[\"number\",\"12\",12,\"integer\"]]")
+    assert_eq(v("+.5"), "[[\"number\",\"+.5\",0.5,\"number\"]]")
+    assert_eq(v("1e3"), "[[\"number\",\"1e3\",1000,\"number\"]]")
+    assert_eq(v("-1.25E-1"), "[[\"number\",\"-1.25E-1\",-0.125,\"number\"]]")
+    assert_eq(v("1e"), "[[\"dimension\",\"1\",1,\"integer\",\"e\"]]")
+    assert_eq(v("1e+"), "[[\"dimension\",\"1\",1,\"integer\",\"e\"],\"+\"]")
+}
+
+@test
+fn exact_decimal_values() {
+    assert_eq(v("0.1"), "[[\"number\",\"0.1\",0.1,\"number\"]]")
+    assert_eq(v("123456789012"), "[[\"number\",\"123456789012\",123456789012,\"integer\"]]")
+}
+
+@test
+fn dimension_and_percentage() {
+    assert_eq(v("4px"), "[[\"dimension\",\"4\",4,\"integer\",\"px\"]]")
+    assert_eq(v("50%"), "[[\"percentage\",\"50\",50,\"integer\"]]")
+    assert_eq(v("1.5e2em"), "[[\"dimension\",\"1.5e2\",150,\"number\",\"em\"]]")
+}
+
+// ---- strings and urls ----
+@test
+fn strings_with_escapes_and_line_continuation() {
+    assert_eq(v("'a\\'b'"), "[[\"string\",\"a'b\"]]")
+    assert_eq(v("\"a\\\nb\""), "[[\"string\",\"ab\"]]")
+    assert_eq(v("\"\\41 \""), "[[\"string\",\"A\"]]")
+}
+
+@test
+fn unterminated_strings() {
+    assert_eq(v("'abc"), "[[\"string\",\"abc\"],[\"error\",\"eof-in-string\"]]")
+    assert_eq(v("'abc\nd"), "[[\"error\",\"bad-string\"],\" \",[\"ident\",\"d\"]]")
+}
+
+@test
+fn urls() {
+    assert_eq(v("url(a b)"), "[[\"error\",\"bad-url\"]]")
+    assert_eq(v("url( x )"), "[[\"url\",\"x\"]]")
+    assert_eq(v("URL(x)"), "[[\"url\",\"x\"]]")
+    assert_eq(v("url('x')"), "[[\"function\",\"url\",[\"string\",\"x\"]]]")
+    assert_eq(v("url(x"), "[[\"url\",\"x\"],[\"error\",\"eof-in-url\"]]")
+    assert_eq(v("url(a'b)"), "[[\"error\",\"bad-url\"]]")
+    assert_eq(v("url(\\41 b)"), "[[\"url\",\"Ab\"]]")
+    assert_eq(v("url(a\\\nb) c"), "[[\"error\",\"bad-url\"],\" \",[\"ident\",\"c\"]]")
+}
+
+// ---- unicode-range ----
+@test
+fn unicode_range_forms() {
+    assert_eq(v("U+41"), "[[\"unicode-range\",65,65]]")
+    assert_eq(v("u+4??"), "[[\"unicode-range\",1024,1279]]")
+    assert_eq(v("U+0-10FFFF"), "[[\"unicode-range\",0,1114111]]")
+    assert_eq(v("U+g"), "[[\"ident\",\"U\"],\"+\",[\"ident\",\"g\"]]")
+}
+
+// ---- punctuation, matches, CDO/CDC ----
+@test
+fn match_tokens_and_delims() {
+    assert_eq(v("~= |= ^= $= *= ||"), "[\"~=\",\" \",\"|=\",\" \",\"^=\",\" \",\"$=\",\" \",\"*=\",\" \",\"||\"]")
+    assert_eq(v("~ | ^ $ *"), "[\"~\",\" \",\"|\",\" \",\"^\",\" \",\"$\",\" \",\"*\"]")
+    assert_eq(v("<!-- -->"), "[\"<!--\",\" \",\"-->\"]")
+    assert_eq(v("< !"), "[\"<\",\" \",\"!\"]")
+}
+
+@test
+fn backslash_newline_is_a_delim() {
+    assert_eq(v("\\\n"), "[\"\\\",\" \"]")
+}
+
+// ---- blocks and functions ----
+@test
+fn blocks_nest_and_close_at_eof() {
+    assert_eq(v("[a (b {c"), "[[\"[]\",[\"ident\",\"a\"],\" \",[\"()\",[\"ident\",\"b\"],\" \",[\"{}\",[\"ident\",\"c\"]]]]]")
+    assert_eq(v("f(g(1)"), "[[\"function\",\"f\",[\"function\",\"g\",[\"number\",\"1\",1,\"integer\"]]]]")
+}
+
+@test
+fn unmatched_closers_are_preserved_tokens() {
+    assert_eq(v(") ] }"), "[[\"error\",\")\"],\" \",[\"error\",\"]\"],\" \",[\"error\",\"}\"]]")
+}
+
+// ---- entry points ----
+@test
+fn parse_a_rule_variants() {
+    assert_eq(runner::item_repr(parse::parse_rule("")), "[\"error\",\"empty\"]")
+    assert_eq(runner::item_repr(parse::parse_rule("a{} b{}")), "[\"error\",\"extra-input\"]")
+    assert_eq(runner::item_repr(parse::parse_rule("@x y;")), "[\"at-rule\",\"x\",[\" \",[\"ident\",\"y\"]],null]")
+}
+
+@test
+fn parse_a_declaration_important_flag() {
+    let d = runner::item_repr(parse::parse_declaration("a: b ! IMPORTANT"))
+    assert_eq(d, "[\"declaration\",\"a\",[\" \",[\"ident\",\"b\"],\" \"],true]")
+}
+
+@test
+fn block_contents_nesting() {
+    let items = parse::parse_block_contents("color: red; &:hover { color: blue } @media x { a:b }")
+    assert_eq(items.len() as int, 3)
+    assert_eq(runner::item_repr(items[1]).starts_with("[\"qualified rule\""), true)
+    assert_eq(runner::item_repr(items[2]).starts_with("[\"at-rule\",\"media\""), true)
+}
+
+@test
+fn block_contents_of_component_values() {
+    let rules = parse::parse_stylesheet("a { x: 1; b { y: 2 } }")
+    match rules[0] {
+        Item::QualifiedRule { prelude, block } => {
+            let inner = parse::parse_block_contents_of(block)
+            assert_eq(inner.len() as int, 2)
+        },
+        _ => { assert(false) },
+    }
+}
+
+@test
+fn custom_property_may_hold_a_block() {
+    let d = runner::item_repr(parse::parse_declaration("--x: { a: b }"))
+    assert_eq(d.starts_with("[\"declaration\",\"--x\""), true)
+}
+
+// ---- An+B ----
+fn ab(text: string) -> string {
+    match anb::parse_anb(text) {
+        Some(r) => "${r.a},${r.b}",
+        None => "none",
+    }
+}
+
+@test
+fn anb_forms() {
+    assert_eq(ab("odd"), "2,1")
+    assert_eq(ab("EVEN"), "2,0")
+    assert_eq(ab("5"), "0,5")
+    assert_eq(ab("n"), "1,0")
+    assert_eq(ab("-n+3"), "-1,3")
+    assert_eq(ab("2n + 1"), "2,1")
+    assert_eq(ab("2n - 1"), "2,-1")
+    assert_eq(ab("2n- 1"), "2,-1")
+    assert_eq(ab("+n-2"), "1,-2")
+    assert_eq(ab("n- 2"), "1,-2")
+    assert_eq(ab("-n-2"), "-1,-2")
+    assert_eq(ab("2n+ 1"), "2,1")
+}
+
+@test
+fn anb_rejects_bad_input() {
+    assert_eq(ab(""), "none")
+    assert_eq(ab("2n 1"), "none")
+    assert_eq(ab("2n + -1"), "none")
+    assert_eq(ab("+ n"), "none")
+    assert_eq(ab("1.5n"), "none")
+    assert_eq(ab("n+1 2"), "none")
+    assert_eq(ab("n - -1"), "none")
+}
+
+// ---- encodings ----
+@test
+fn utf8_decoding_replaces_bad_sequences() {
+    assert_eq(encoding::decode_utf8([195, 169]).len() as int, 1)
+    let bad = encoding::decode_utf8([255, 65, 224, 128])
+    assert_eq(bad[0], 65533)
+    assert_eq(bad[1], 65)
+    assert_eq(bad.len() as int, 4)
+}
+
+@test
+fn utf16_decoding_pairs_surrogates() {
+    let r = encoding::decode_utf16([61, 216, 0, 222], false)
+    assert_eq(r.len() as int, 1)
+    assert_eq(r[0], 128512)
+}
+
+@test
+fn encoding_label_lookup() {
+    assert_eq(encoding::lookup_label(" Iso-8859-2 "), "iso-8859-2")
+    assert_eq(encoding::lookup_label("latin1"), "windows-1252")
+    assert_eq(encoding::lookup_label("kamoulox"), "")
+}
+
+// ---- serialization ----
+@test
+fn serialization_escapes_and_separators() {
+    assert_eq(ser("a\\.b"), "a\\.b")
+    assert_eq(ser("\\31 a"), "\\31 a")
+    assert_eq(ser("'x'"), "\"x\"")
+    assert_eq(ser("4px"), "4px")
+    assert_eq(ser("1\\65 3"), "1\\65 3")
+}
+
+@test
+fn serialization_inserts_empty_comment_between_mergeable_tokens() {
+    let toks = lexer::tokenize("a")
+    let mut all = toks
+    for t in lexer::tokenize("b") { all.push(t) }
+    assert_eq(serialize::serialize_tokens(all), "a/**/b")
+}
+
+// ---- tokenizer corners ----
+@test
+fn sign_dot_without_a_digit_does_not_start_a_number() {
+    assert_eq(v("+.a"), "[\"+\",\".\",[\"ident\",\"a\"]]")
+    assert_eq(v("-.a"), "[\"-\",\".\",[\"ident\",\"a\"]]")
+    assert_eq(v("+.5"), "[[\"number\",\"+.5\",0.5,\"number\"]]")
+    assert_eq(v("-.5"), "[[\"number\",\"-.5\",-0.5,\"number\"]]")
+}
+
+@test
+fn adjacent_comments_are_all_skipped_before_a_token() {
+    assert_eq(v("a/**//**//**/b"), "[[\"ident\",\"a\"],[\"ident\",\"b\"]]")
+    assert_eq(v("/**//**/a"), "[[\"ident\",\"a\"]]")
+}
+
+// ---- parser corners ----
+@test
+fn custom_property_may_hold_a_block_next_to_other_values_in_block_contents() {
+    let custom = parse::parse_block_contents("--x: a {} b")
+    assert_eq(custom.len() as int, 1)
+    match custom[0] {
+        Item::Declaration { name, value, important } => assert_eq(name, "--x"),
+        _ => assert(false, "expected a declaration"),
+    }
+    // An ordinary name with the same value is a qualified rule, not a declaration.
+    let plain = parse::parse_block_contents("x: a {} b")
+    match plain[0] {
+        Item::QualifiedRule { prelude, block } => {},
+        _ => assert(false, "expected a qualified rule"),
+    }
+}
+
+@test
+fn declaration_with_a_block_and_other_values_is_invalid_outside_nesting_too() {
+    match parse::parse_declaration("color: red {x}") {
+        Item::Error(e) => assert_eq(e, "invalid"),
+        _ => assert(false, "expected an error"),
+    }
+    match parse::parse_declaration("--x: red {x}") {
+        Item::Declaration { name, value, important } => assert_eq(name, "--x"),
+        _ => assert(false, "expected a declaration"),
+    }
+    match parse::parse_declaration("color: {x}") {
+        Item::Declaration { name, value, important } => assert_eq(name, "color"),
+        _ => assert(false, "expected a declaration"),
+    }
+}
+
+// ---- An+B corners ----
+fn anb_is_none(text: string) -> bool {
+    match anb::parse_anb(text) { Some(r) => false, None => true }
+}
+
+@test
+fn anb_rejects_a_sign_after_n_minus_and_a_sign_before_a_plus_n() {
+    assert(anb_is_none("n- + 1"))
+    assert(anb_is_none("n- +1"))
+    assert(anb_is_none("+-n"))
+    assert(anb_is_none("+ n"))
+    assert(!anb_is_none("n + 1"))
+    assert(!anb_is_none("+n"))
+    assert(!anb_is_none("n- 1"))
+}
+
+// ---- encoding corners ----
+@test
+fn iso_8859_1_is_a_windows_1252_label() {
+    assert_eq(encoding::lookup_label("iso-8859-1"), "windows-1252")
+    assert_eq(encoding::lookup_label("iso8859-1"), "windows-1252")
+}
+
+@test
+fn utf16_lone_lead_surrogate_at_the_end_is_replaced() {
+    let r = encoding::decode_utf16([65, 0, 61, 216], false)
+    assert_eq(r.len() as int, 2)
+    assert_eq(r[0], 65)
+    assert_eq(r[1], 65533)
+    let be = encoding::decode_utf16([216, 61], true)
+    assert_eq(be.len() as int, 1)
+    assert_eq(be[0], 65533)
+}

@@ -8,7 +8,7 @@ pub const CACHE_ROOT: string = ".cache/conformance"
 
 /// The shell variable that holds a suite's pin in tools/fetch-conformance.sh.
 pub fn pin_variable(suite: string) -> string {
-    if suite == "wpt" { "WPT_COMMIT" } else if suite == "html5lib" { "HTML5LIB_TESTS_COMMIT" } else { "" }
+    if suite == "wpt" { "WPT_COMMIT" } else if suite == "html5lib" { "HTML5LIB_TESTS_COMMIT" } else if suite == "css" { "CSS_PARSING_TESTS_COMMIT" } else { "" }
 }
 
 /// True for a non-empty string of lowercase or uppercase hex digits.

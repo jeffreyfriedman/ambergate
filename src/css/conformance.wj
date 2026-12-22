@@ -1,0 +1,224 @@
+// css-parsing-tests conformance runner. Data comes from the gitignored cache
+// filled by tools/fetch-conformance.sh css. Actual and expected results are
+// both rendered to one canonical compact JSON text and compared as strings.
+use std::fs
+use std::json
+use crate::conformance::cache::suite_dir
+use crate::css::anb
+use crate::css::chars
+use crate::css::cv::{CV, Item}
+use crate::css::parse
+use crate::css::token::Token
+
+pub struct FileResult {
+    pub file: string,
+    pub cases: int,
+    pub passed: int,
+    pub failures: Vec<string>,
+}
+
+// The directory holding the pinned css-parsing-tests data, or an error naming the fetch command.
+pub fn cache_dir() -> Result<string, string> { suite_dir("css") }
+
+fn q(s: string) -> string { "\"${s}\"" }
+
+fn join(parts: Vec<string>) -> string { parts.join(",") }
+
+fn list(parts: Vec<string>) -> string { "[${parts.join(",")}]" }
+
+fn num(f: float) -> string { "${f}" }
+
+fn type_name(is_int: bool) -> string { if is_int { "integer" } else { "number" } }
+
+pub fn token_repr(t: Token) -> string {
+    match t {
+        Token::Ident(s) => list([q("ident"), q(s)]),
+        Token::Function(s) => list([q("function"), q(s)]),
+        Token::AtKeyword(s) => list([q("at-keyword"), q(s)]),
+        Token::Hash { value, is_id } => list([q("hash"), q(value), q(if is_id { "id" } else { "unrestricted" })]),
+        Token::Str(s) => list([q("string"), q(s)]),
+        Token::BadString => list([q("error"), q("bad-string")]),
+        Token::Url(s) => list([q("url"), q(s)]),
+        Token::BadUrl => list([q("error"), q("bad-url")]),
+        Token::Delim(c) => q(chars::push_cp("", c)),
+        Token::Number { repr, value, is_int } => list([q("number"), q(repr), num(value), q(type_name(is_int))]),
+        Token::Percentage { repr, value, is_int } => list([q("percentage"), q(repr), num(value), q(type_name(is_int))]),
+        Token::Dimension { repr, value, is_int, unit } => {
+            list([q("dimension"), q(repr), num(value), q(type_name(is_int)), q(unit)])
+        },
+        Token::UnicodeRange { start, end } => list([q("unicode-range"), "${start}", "${end}"]),
+        Token::IncludeMatch => q("~="),
+        Token::DashMatch => q("|="),
+        Token::PrefixMatch => q("^="),
+        Token::SuffixMatch => q("$="),
+        Token::SubstringMatch => q("*="),
+        Token::Column => q("||"),
+        Token::Whitespace => q(" "),
+        Token::Cdo => q("<!--"),
+        Token::Cdc => q("-->"),
+        Token::Colon => q(":"),
+        Token::Semicolon => q(";"),
+        Token::Comma => q(","),
+        Token::LBracket => q("["),
+        Token::RBracket => list([q("error"), q("]")]),
+        Token::LParen => q("("),
+        Token::RParen => list([q("error"), q(")")]),
+        Token::LBrace => q("{"),
+        Token::RBrace => list([q("error"), q("}")]),
+        Token::ParseError(code) => list([q("error"), q(code)]),
+        Token::Eof => q("eof"),
+    }
+}
+
+pub fn cv_repr(v: CV) -> string {
+    match v {
+        CV::Tok(t) => token_repr(t),
+        CV::Func { name, args } => {
+            let mut parts: Vec<string> = [q("function"), q(name)]
+            for a in args { parts.push(cv_repr(a)) }
+            list(parts)
+        },
+        CV::Block { open, items } => {
+            let tag = if open == 123 { "{}" } else if open == 91 { "[]" } else { "()" }
+            let mut parts: Vec<string> = [q(tag)]
+            for a in items { parts.push(cv_repr(a)) }
+            list(parts)
+        },
+    }
+}
+
+pub fn cvs_repr(vs: Vec<CV>) -> string {
+    let mut parts: Vec<string> = []
+    for v in vs { parts.push(cv_repr(v)) }
+    list(parts)
+}
+
+pub fn item_repr(it: Item) -> string {
+    match it {
+        Item::Declaration { name, value, important } => {
+            list([q("declaration"), q(name), cvs_repr(value), "${important}"])
+        },
+        Item::AtRule { name, prelude, block } => {
+            let b = match block { Some(items) => cvs_repr(items), None => "null" }
+            list([q("at-rule"), q(name), cvs_repr(prelude), b])
+        },
+        Item::QualifiedRule { prelude, block } => list([q("qualified rule"), cvs_repr(prelude), cvs_repr(block)]),
+        Item::Error(code) => list([q("error"), q(code)]),
+    }
+}
+
+pub fn items_repr(items: Vec<Item>) -> string {
+    let mut parts: Vec<string> = []
+    for it in items { parts.push(item_repr(it)) }
+    list(parts)
+}
+
+// Expected value rendered in the same canonical form.
+pub fn canon(v: json::Value) -> string {
+    if json.is_null(v) { return "null" }
+    if json.is_array(v) {
+        let mut parts: Vec<string> = []
+        let n = json.len(v) as int
+        let mut i = 0
+        while i < n {
+            parts.push(canon(json.get_index(v, i).unwrap_or(json.null())))
+            i += 1
+        }
+        return list(parts)
+    }
+    if json.is_string(v) { return q(json.as_str(v).unwrap_or("")) }
+    if json.is_bool(v) { return "${json.as_bool(v).unwrap_or(false)}" }
+    num(json.as_f64(v).unwrap_or(0.0))
+}
+
+fn component_value_repr(text: string) -> string {
+    match parse::parse_component_value(text) {
+        Ok(v) => cv_repr(v),
+        Err(code) => list([q("error"), q(code)]),
+    }
+}
+
+fn anb_repr(text: string) -> string {
+    match anb::parse_anb(text) {
+        Some(r) => list(["${r.a}", "${r.b}"]),
+        None => "null",
+    }
+}
+
+fn bytes_of(s: string) -> Vec<int> {
+    let mut out: Vec<int> = []
+    for ch in s.chars() { out.push(ch as int) }
+    out
+}
+
+fn opt_str(v: json::Value, key: string) -> string {
+    match json.get(v, key) {
+        Some(x) => json.as_str(x).unwrap_or(""),
+        None => "",
+    }
+}
+
+fn bytes_case(input: json::Value) -> string {
+    let bytes = bytes_of(json.as_str(json.get(input, "css_bytes").unwrap_or(json.null())).unwrap_or(""))
+    let r = parse::parse_stylesheet_bytes(bytes, opt_str(input, "protocol_encoding"), opt_str(input, "environment_encoding"))
+    list([items_repr(r.rules), q(r.encoding)])
+}
+
+fn actual_for(file: string, input: json::Value) -> string {
+    let text = json.as_str(input).unwrap_or("")
+    if file == "component_value_list.json" { cvs_repr(parse::parse_component_value_list(text)) }
+    else if file == "one_component_value.json" { component_value_repr(text) }
+    else if file == "declaration_list.json" { items_repr(parse::parse_declaration_list(text)) }
+    else if file == "blocks_contents.json" { items_repr(parse::parse_block_contents(text)) }
+    else if file == "one_declaration.json" { item_repr(parse::parse_declaration(text)) }
+    else if file == "one_rule.json" { item_repr(parse::parse_rule(text)) }
+    else if file == "rule_list.json" { items_repr(parse::parse_rule_list(text)) }
+    else if file == "stylesheet.json" { items_repr(parse::parse_stylesheet(text)) }
+    else if file == "An+B.json" { anb_repr(text) }
+    else if file == "stylesheet_bytes.json" { bytes_case(input) }
+    else { "unknown test file ${file}" }
+}
+
+// Runs every case of one data file. A missing or unparsable file yields zero
+// cases and a failure line, so callers asserting the case count go red.
+pub fn run_file(file: string) -> FileResult {
+    let mut res = FileResult { file: file, cases: 0, passed: 0, failures: [] }
+    let dir = match cache_dir() {
+        Ok(d) => d,
+        Err(e) => {
+            res.failures.push(e)
+            return res
+        },
+    }
+    let text = fs::read_to_string("${dir}/${file}").unwrap_or("")
+    let root = match json.parse(text) {
+        Ok(v) => v,
+        Err(e) => {
+            res.failures.push("unreadable ${file}: ${e}")
+            return res
+        },
+    }
+    let n = json.len(root) as int
+    let mut i = 0
+    while i + 1 < n {
+        let input = json.get_index(root, i).unwrap_or(json.null())
+        let want = canon(json.get_index(root, i + 1).unwrap_or(json.null()))
+        let got = actual_for(file, input)
+        res.cases += 1
+        if got == want {
+            res.passed += 1
+        } else {
+            res.failures.push("input ${canon(input)}\n    want ${want}\n    got  ${got}")
+        }
+        i += 2
+    }
+    res
+}
+
+pub fn report_line(r: FileResult) -> string { "${r.file}: ${r.passed}/${r.cases}" }
+
+pub fn files() -> Vec<string> {
+    ["An+B.json", "blocks_contents.json", "component_value_list.json", "declaration_list.json",
+     "one_component_value.json", "one_declaration.json", "one_rule.json", "rule_list.json",
+     "stylesheet.json", "stylesheet_bytes.json"]
+}

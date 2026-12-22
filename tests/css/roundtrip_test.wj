@@ -1,0 +1,38 @@
+// Serialization gate: every component_value_list input, parsed, serialized and
+// parsed again, must give the same component values (parse-error markers aside).
+use std::fs
+use std::json
+use crate::css::conformance as runner
+use crate::css::cv::CV
+use crate::css::parse
+use crate::css::serialize
+
+fn without_errors(vs: Vec<CV>) -> string { runner::cvs_repr(vs) }
+
+@test
+fn serialize_then_parse_is_identity_on_conformance_inputs() {
+    let dir = match runner::cache_dir() {
+        Ok(d) => d,
+        Err(e) => {
+            assert(false, e)
+            return
+        },
+    }
+    let text = fs::read_to_string("${dir}/component_value_list.json").unwrap_or("")
+    let root = json.parse(text).unwrap_or(json.null())
+    let n = json.len(root) as int
+    assert(n >= 100)
+    let mut i = 0
+    let mut bad: Vec<string> = []
+    while i < n {
+        let input = json.as_str(json.get_index(root, i).unwrap_or(json.null())).unwrap_or("")
+        let first = parse::parse_component_value_list(input)
+        let again = parse::parse_component_value_list(serialize::serialize_values(first))
+        // The marker tokens of an unterminated string or url are not serialized.
+        let a = runner::cvs_repr(first).replace(",[\"error\",\"eof-in-string\"]", "").replace(",[\"error\",\"eof-in-url\"]", "")
+        let b = runner::cvs_repr(again).replace(",[\"error\",\"eof-in-string\"]", "").replace(",[\"error\",\"eof-in-url\"]", "")
+        if a != b { bad.push("${input:?}\n  ${a}\n  ${b}") }
+        i += 2
+    }
+    assert_eq(bad.len() as int, 0)
+}

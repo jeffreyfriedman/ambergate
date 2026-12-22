@@ -1,0 +1,53 @@
+// css-parsing-tests conformance, one @test per data file. Run
+// tools/fetch-conformance.sh css first. Floors are ratchets: raise, never
+// lower. A missing or empty data file reports zero cases and fails the case-count check.
+use crate::css::conformance as runner
+
+fn check(file: string, cases: int, floor: int) {
+    let r = runner::run_file(file)
+    assert_eq(r.cases, cases)
+    assert(r.passed >= floor)
+}
+
+@test
+fn conformance_anb() { check("An+B.json", 128, 128) }
+
+@test
+fn conformance_blocks_contents() { check("blocks_contents.json", 13, 13) }
+
+@test
+fn conformance_component_value_list() { check("component_value_list.json", 50, 50) }
+
+@test
+fn conformance_declaration_list() { check("declaration_list.json", 10, 10) }
+
+@test
+fn conformance_one_component_value() { check("one_component_value.json", 10, 10) }
+
+@test
+fn conformance_one_declaration() { check("one_declaration.json", 21, 21) }
+
+@test
+fn conformance_one_rule() { check("one_rule.json", 14, 14) }
+
+@test
+fn conformance_rule_list() { check("rule_list.json", 15, 15) }
+
+@test
+fn conformance_stylesheet() { check("stylesheet.json", 16, 16) }
+
+@test
+fn conformance_stylesheet_bytes() { check("stylesheet_bytes.json", 28, 28) }
+
+@test
+fn conformance_overall_floor() {
+    let mut cases = 0
+    let mut passed = 0
+    for f in runner::files() {
+        let r = runner::run_file(f)
+        cases += r.cases
+        passed += r.passed
+    }
+    assert_eq(cases, 305)
+    assert(passed >= 305)
+}

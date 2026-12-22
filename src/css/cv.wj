@@ -1,0 +1,84 @@
+// Component values and parse results (Syntax Level 3, sections 5.3-5.4).
+use crate::css::token::Token
+
+// A preserved token, a function with its arguments, or a simple block.
+// Block.open is the code point of the opening bracket: { [ or (.
+pub enum CV {
+    Tok(Token),
+    Func { name: string, args: Vec<CV> },
+    Block { open: int, items: Vec<CV> },
+}
+
+// What the rule and declaration parsers yield. The block of an at-rule is
+// None when the rule ended with a semicolon or EOF. Error carries a spec
+// error class: "invalid", "empty" or "extra-input".
+pub enum Item {
+    Declaration { name: string, value: Vec<CV>, important: bool },
+    AtRule { name: string, prelude: Vec<CV>, block: Option<Vec<CV>> },
+    QualifiedRule { prelude: Vec<CV>, block: Vec<CV> },
+    Error(string),
+}
+
+impl CV {
+    pub fn is_whitespace(self) -> bool {
+        match self {
+            CV::Tok(t) => t.is_whitespace(),
+            _ => false,
+        }
+    }
+}
+
+pub fn closer_of(open: int) -> Token {
+    if open == 123 { Token::RBrace } else if open == 91 { Token::RBracket } else { Token::RParen }
+}
+
+// Flattens component values back to the token sequence they came from. Iterative: a work stack holds what is
+// still to be emitted, so deeply nested values do not recurse.
+enum Work {
+    Value(CV),
+    Emit(Token),
+}
+
+fn opener_of(open: int) -> Token {
+    if open == 123 { Token::LBrace } else if open == 91 { Token::LBracket } else { Token::LParen }
+}
+
+pub fn flatten(values: Vec<CV>) -> Vec<Token> {
+    let mut out: Vec<Token> = []
+    let mut stack: Vec<Work> = []
+    let mut i = values.len() as int - 1
+    while i >= 0 {
+        stack.push(Work::Value(values[i]))
+        i -= 1
+    }
+    loop {
+        match stack.pop() {
+            None => { break },
+            Some(w) => match w {
+                Work::Emit(t) => out.push(t),
+                Work::Value(v) => match v {
+                    CV::Tok(t) => out.push(t),
+                    CV::Func { name, args } => {
+                        out.push(Token::Function(name))
+                        stack.push(Work::Emit(Token::RParen))
+                        let mut j = args.len() as int - 1
+                        while j >= 0 {
+                            stack.push(Work::Value(args[j]))
+                            j -= 1
+                        }
+                    },
+                    CV::Block { open, items } => {
+                        out.push(opener_of(open))
+                        stack.push(Work::Emit(closer_of(open)))
+                        let mut j = items.len() as int - 1
+                        while j >= 0 {
+                            stack.push(Work::Value(items[j]))
+                            j -= 1
+                        }
+                    },
+                },
+            },
+        }
+    }
+    out
+}

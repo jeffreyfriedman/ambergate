@@ -1,0 +1,99 @@
+// Numbers, numeric tokens and unicode-range (Syntax Level 3, 4.3.3, 4.3.12-13).
+use crate::css::chars::{hex_value, is_digit, is_hex, push_cp}
+use crate::css::lex_name
+use crate::css::lexer::Lexer
+use crate::css::token::Token
+
+// Three code points would start a number.
+pub fn starts_number(a: int, b: int, c: int) -> bool {
+    if a == 43 || a == 45 {
+        is_digit(b) || (b == 46 && is_digit(c))
+    } else if a == 46 {
+        is_digit(b)
+    } else {
+        is_digit(a)
+    }
+}
+
+pub struct Num {
+    pub repr: string,
+    pub value: float,
+    pub is_int: bool,
+}
+
+fn digits(l: Lexer, s: string) -> string {
+    let mut out = s
+    while is_digit(l.peek(0)) { out = push_cp(out, l.next()) }
+    out
+}
+
+// Consumes a number (4.3.12). The representation is kept; the value is the
+// exact conversion of that decimal text to the nearest float.
+pub fn consume_number(l: Lexer) -> Num {
+    let mut repr = ""
+    let mut is_int = true
+    let c0 = l.peek(0)
+    if c0 == 43 || c0 == 45 { repr = push_cp(repr, l.next()) }
+    repr = digits(l, repr)
+    if l.peek(0) == 46 && is_digit(l.peek(1)) {
+        repr = push_cp(repr, l.next())
+        repr = digits(l, repr)
+        is_int = false
+    }
+    let e = l.peek(0)
+    if e == 69 || e == 101 {
+        let s = l.peek(1)
+        if is_digit(s) || ((s == 43 || s == 45) && is_digit(l.peek(2))) {
+            repr = push_cp(repr, l.next())
+            if s == 43 || s == 45 { repr = push_cp(repr, l.next()) }
+            repr = digits(l, repr)
+            is_int = false
+        }
+    }
+    let mut v: float = repr.parse::<float>().unwrap_or(0.0)
+    if v == 0.0 { v = 0.0 }
+    Num { repr: repr, value: v, is_int: is_int }
+}
+
+pub fn consume_numeric(l: Lexer) {
+    let n = consume_number(l)
+    if lex_name::would_start_ident(l.peek(0), l.peek(1), l.peek(2)) {
+        let unit = lex_name::consume_ident_sequence(l)
+        l.emit(Token::Dimension { repr: n.repr, value: n.value, is_int: n.is_int, unit: unit })
+    } else if l.peek(0) == 37 {
+        l.skip(1)
+        l.emit(Token::Percentage { repr: n.repr, value: n.value, is_int: n.is_int })
+    } else {
+        l.emit(Token::Number { repr: n.repr, value: n.value, is_int: n.is_int })
+    }
+}
+
+// Consumes a unicode-range token; "u+" is already consumed.
+pub fn consume_unicode_range(l: Lexer) {
+    let mut lo = 0
+    let mut hi = 0
+    let mut n = 0
+    while n < 6 && is_hex(l.peek(0)) {
+        let h = hex_value(l.next())
+        lo = lo * 16 + h
+        hi = hi * 16 + h
+        n += 1
+    }
+    let mut q = 0
+    while n + q < 6 && l.peek(0) == 63 {
+        l.skip(1)
+        lo = lo * 16
+        hi = hi * 16 + 15
+        q += 1
+    }
+    if q == 0 && l.peek(0) == 45 && is_hex(l.peek(1)) {
+        l.skip(1)
+        hi = 0
+        let mut k = 0
+        while k < 6 && is_hex(l.peek(0)) {
+            hi = hi * 16 + hex_value(l.next())
+            k += 1
+        }
+    }
+    l.emit(Token::UnicodeRange { start: lo, end: hi })
+}
