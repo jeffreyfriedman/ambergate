@@ -53,3 +53,16 @@ fn ws_and_wss_use_utf8_for_the_query() {
     assert_eq(query_of("wss://h/?\u{E9}", "windows-1252"), "%C3%A9")
     assert_eq(query_of("https://h/?\u{E9}", "windows-1252"), "%E9")
 }
+
+@test
+fn long_single_byte_queries_encode_correctly() {
+    let mut input = "http://h/?"
+    let mut want = ""
+    let mut i = 0
+    while i < 300 {
+        input += "\u{E9}\u{6C34}"
+        want += "%E9%26%2327700%3B"
+        i += 1
+    }
+    assert_eq(query_of(input, "windows-1252"), want)
+}

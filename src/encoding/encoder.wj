@@ -32,6 +32,17 @@ fn encode_byte(name: string, index: Vec<int>, cp: int) -> int {
     -1
 }
 
+/// For a single-byte encoder: one entry per code point, its byte or -1 when it cannot be represented. The index is
+/// built once per call. Empty for UTF-8 and the names with no encoder (callers handle those as UTF-8).
+pub fn single_byte_units(name0: string, cps: Vec<int>) -> Vec<int> {
+    let name = output_encoding(name0)
+    let mut out: Vec<int> = []
+    if name == "UTF-8" || !can_encode(name) { return out }
+    let index = single_byte::index_for(name)
+    for cp in cps { out.push(encode_byte(name, index, cp)) }
+    out
+}
+
 /// UTF-8 encoding of code points; a surrogate becomes U+FFFD.
 pub fn encode_utf8(cps: Vec<int>) -> Vec<int> {
     let mut out: Vec<int> = []

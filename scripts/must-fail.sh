@@ -95,8 +95,6 @@ run_mutant src/encoding/sniff.wj "    let b = bom_sniff(bytes)
 run_mutant src/encoding/sniff.wj "if target == current { return Change { encoding: current, reparse: false, certain: true } }" "" encoding-change-same-reparses tests/encoding
 run_mutant src/encoding/encoder.wj 'push_text(out, "&#${cp};")' 'push_text(out, "?")' encoding-unmappable-not-escaped tests/encoding
 run_mutant src/html/parse_bytes.wj "if !s.is_certain() {" "if false {" encoding-html-never-reparses tests/html/parse_bytes_test.wj
-if [ "$FAIL" -ne 0 ]; then echo "must-fail gate: FAILED"; exit 1; fi
-echo "must-fail gate: ok"
 run_mutant src/encoding/prescan.wj "if a.ran_out { return get_xml_encoding(bytes) }
                 if a.next < 0 {" "if a.next < 0 {" encoding-prescan-accepts-cut-off-attribute tests/encoding
 run_mutant src/encoding/prescan.wj "if charset_state == 0 {" "if charset_state != 2 {" encoding-prescan-content-after-failed-charset tests/encoding
@@ -107,3 +105,9 @@ run_mutant src/encoding/prescan.wj "    get_xml_encoding(bytes)
 }" '    ""
 }' encoding-prescan-no-xml-fallback tests/encoding
 run_mutant src/encoding/decoder.wj "self.bom_seen = seen" "" encoding-bom-seen-lost-after-fatal tests/encoding
+run_mutant src/encoding/prescan.wj '    let end = find_byte(bytes, 0, 62)
+    if end < 0 { return "" }' '    let end = bytes.len() as int' encoding-xml-search-ignores-first-gt tests/encoding
+run_mutant src/encoding/prescan.wj "        if bytes[j] <= 32 { return \"\" }
+" "" encoding-xml-label-with-space tests/encoding
+if [ "$FAIL" -ne 0 ]; then echo "must-fail gate: FAILED"; exit 1; fi
+echo "must-fail gate: ok"
