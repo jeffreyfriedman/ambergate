@@ -1,0 +1,92 @@
+// The list of active formatting elements (WHATWG HTML 13.2.4.3): push with the Noah's Ark clause, clear back to
+// the last marker, and "reconstruct the active formatting elements". A none id in the list is a marker.
+use crate::dom::node::*
+use crate::html::tree_insert
+use crate::html::tree_stack
+use crate::html::tree_state::TreeBuilder
+
+pub fn push_marker(tb: TreeBuilder) {
+    tb.fmt.push(NodeId::none())
+}
+
+fn same_attrs(a: Vec<Attr>, b: Vec<Attr>) -> bool {
+    if a.len() != b.len() { return false }
+    for x in a {
+        let mut found = false
+        for y in b {
+            if x.local == y.local && x.value == y.value && x.ns == y.ns && x.prefix == y.prefix { found = true }
+        }
+        if !found { return false }
+    }
+    true
+}
+
+// Pushes a formatting element; if three earlier entries after the last marker match it (same name, namespace and
+// attributes), the earliest of them is removed first.
+pub fn push_formatting(tb: TreeBuilder, el: NodeId) {
+    let name = tb.dom.local_name(el)
+    let ns = tb.dom.namespace(el)
+    let attrs = tb.dom.attributes(el)
+    let mut count = 0
+    let mut earliest = -1
+    let mut i = tb.fmt.len() as int - 1
+    while i >= 0 {
+        let e = tb.fmt[i]
+        if e.is_none() { break }
+        tb.scan_steps += 1
+        if tb.dom.local_name(e) == name && tb.dom.namespace(e) == ns && same_attrs(tb.dom.attributes(e), attrs) {
+            count += 1
+            earliest = i
+        }
+        i -= 1
+    }
+    if count >= 3 { tb.fmt.remove(earliest) }
+    tb.fmt.push(el)
+}
+
+pub fn clear_to_last_marker(tb: TreeBuilder) {
+    loop {
+        let n = tb.fmt.len() as int
+        if n == 0 { break }
+        let e = tb.fmt.pop().unwrap_or(NodeId::none())
+        if e.is_none() { break }
+    }
+}
+
+pub fn index_in_fmt(tb: TreeBuilder, el: NodeId) -> int {
+    let mut i = tb.fmt.len() as int - 1
+    while i >= 0 {
+        tb.scan_steps += 1
+        if tb.fmt[i].same(el) { return i }
+        i -= 1
+    }
+    -1
+}
+
+pub fn remove_from_fmt(tb: TreeBuilder, el: NodeId) {
+    let i = index_in_fmt(tb, el)
+    if i >= 0 { tb.fmt.remove(i) }
+}
+
+// "Reconstruct the active formatting elements".
+pub fn reconstruct(tb: TreeBuilder) {
+    let n = tb.fmt.len() as int
+    if n == 0 { return }
+    let last = tb.fmt[n - 1]
+    if last.is_none() || tree_stack::is_open(tb, last) { return }
+    let mut i = n - 1
+    // Rewind to the entry after the nearest marker or stack member.
+    while i > 0 {
+        let prev = tb.fmt[i - 1]
+        tb.scan_steps += 1
+        if prev.is_none() || tree_stack::is_open(tb, prev) { break }
+        i -= 1
+    }
+    // Advance: create an element for each entry from i to the end.
+    while i < tb.fmt.len() as int {
+        let old = tb.fmt[i]
+        let el = tree_insert::insert_element_ns(tb, tb.dom.local_name(old), HTML_NS, tb.dom.attributes(old))
+        tb.fmt[i] = el
+        i += 1
+    }
+}

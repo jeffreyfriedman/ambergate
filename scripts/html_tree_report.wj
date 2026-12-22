@@ -1,0 +1,33 @@
+// Prints the tree construction conformance report (WPT .dat files) with per-file pass counts.
+//   wj run --interpret scripts/html_tree_report.wj [-v] [file.dat ...]
+// -v prints the first failures of each file with expected and actual trees.
+use std::env
+use crate::html::tree_conformance::all_files
+use crate::html::tree_conformance::run_file
+use crate::html::tree_conformance::report_line
+
+fn main() {
+    let mut files: Vec<string> = []
+    let mut verbose = false
+    let mut first = true
+    for a in env::args() {
+        if first { first = false } else if a == "-v" { verbose = true } else { files.push(a) }
+    }
+    if files.len() == 0 { files = all_files() }
+    let mut cases = 0
+    let mut passed = 0
+    for f in files {
+        let r = run_file(f, 0)
+        println(report_line(r))
+        if verbose {
+            let mut shown = 0
+            for line in r.failures {
+                if shown < 6 { println("    FAIL ${line}") }
+                shown += 1
+            }
+        }
+        cases += r.cases
+        passed += r.passed
+    }
+    println("TOTAL ${passed}/${cases}")
+}

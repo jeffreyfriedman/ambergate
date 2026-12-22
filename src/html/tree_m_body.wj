@@ -1,0 +1,326 @@
+// The "in body" insertion mode (WHATWG HTML 13.2.6.4.7): character, comment and start tag rules. End tag rules
+// live in tree_m_body_end.
+use crate::dom::html_ops
+use crate::dom::node::*
+use crate::html::state::State
+use crate::html::tree_adoption
+use crate::html::tree_driver
+use crate::html::tree_foreign
+use crate::html::tree_format
+use crate::html::tree_insert
+use crate::html::tree_m_body_end
+use crate::html::tree_m_early
+use crate::html::tree_m_misc
+use crate::html::tree_reset
+use crate::html::tree_sets
+use crate::html::tree_stack
+use crate::html::tree_state::*
+use crate::html::tree_token::*
+
+fn is_block_start(name: string) -> bool {
+    match name {
+        "address" | "article" | "aside" | "blockquote" | "center" | "details" | "dialog" | "dir" | "div" | "dl" => true,
+        "fieldset" | "figcaption" | "figure" | "footer" | "header" | "hgroup" | "main" | "menu" | "nav" | "ol" => true,
+        "p" | "search" | "section" | "summary" | "ul" => true,
+        _ => false,
+    }
+}
+
+fn is_head_start(name: string) -> bool {
+    match name {
+        "base" | "basefont" | "bgsound" | "link" | "meta" | "noframes" | "script" | "style" | "template" | "title" => true,
+        _ => false,
+    }
+}
+
+fn is_ignored_start(name: string) -> bool {
+    match name {
+        "caption" | "col" | "colgroup" | "frame" | "head" | "tbody" | "td" | "tfoot" | "th" | "thead" | "tr" => true,
+        _ => false,
+    }
+}
+
+fn is_formatting_start(name: string) -> bool {
+    match name {
+        "b" | "big" | "code" | "em" | "font" | "i" | "s" | "small" | "strike" | "strong" | "tt" | "u" => true,
+        _ => false,
+    }
+}
+
+fn is_void_start(name: string) -> bool {
+    match name {
+        "area" | "br" | "embed" | "img" | "keygen" | "wbr" => true,
+        _ => false,
+    }
+}
+
+pub fn in_body(tb: TreeBuilder, t: TbToken) {
+    if t.kind == TK_CHAR {
+        let cls = char_class(t.data)
+        if cls == 1 { tb.error("unexpected-null-character"); return }
+        tree_format::reconstruct(tb)
+        tree_insert::insert_text(tb, t.data)
+        if cls == 2 { tb.frameset_ok = false }
+        return
+    }
+    if t.kind == TK_COMMENT || t.kind == TK_PI { tree_insert::insert_comment_or_pi(tb, t); return }
+    if t.kind == TK_DOCTYPE { tb.error("unexpected-doctype"); return }
+    if t.kind == TK_EOF {
+        if tb.template_count > 0 { tree_m_misc::in_template(tb, t) } else { tb.stopped = true }
+        return
+    }
+    if t.kind == TK_END { tree_m_body_end::in_body_end(tb, t); return }
+    start_tag(tb, t)
+}
+
+// Closes a p element in button scope, if any.
+fn close_p(tb: TreeBuilder) { tree_stack::close_p_if_in_button_scope(tb) }
+
+fn block_insert(tb: TreeBuilder, t: TbToken) {
+    close_p(tb)
+    tree_insert::insert_html_element(tb, t)
+}
+
+fn void_insert(tb: TreeBuilder, t: TbToken) {
+    tree_insert::insert_html_element(tb, t)
+    tree_stack::pop_open(tb)
+    tb.ack = true
+}
+
+fn start_list_item(tb: TreeBuilder, t: TbToken) {
+    tb.frameset_ok = false
+    let is_li = t.name == "li"
+    let mut i = tb.keys.len() as int - 1
+    while i >= 0 {
+        tb.scan_steps += 1
+        let k = tb.keys[i]
+        let closes = if is_li { k == "li" } else { k == "dd" || k == "dt" }
+        if closes {
+            tree_stack::generate_implied(tb, k)
+            if tb.current_key() != k { tb.error("end-tag-too-early") }
+            tree_stack::pop_until_key(tb, k)
+            break
+        }
+        if tree_sets::is_special(k) && k != "address" && k != "div" && k != "p" { break }
+        i -= 1
+    }
+    close_p(tb)
+    tree_insert::insert_html_element(tb, t)
+}
+
+fn start_a(tb: TreeBuilder, t: TbToken) {
+    let mut i = tb.fmt.len() as int - 1
+    let mut existing = NodeId::none()
+    while i >= 0 {
+        tb.scan_steps += 1
+        let e = tb.fmt[i]
+        if e.is_none() { break }
+        if tb.dom.local_name(e) == "a" {
+            existing = e
+            break
+        }
+        i -= 1
+    }
+    if existing.is_some() {
+        tb.error("unexpected-a-start")
+        if tree_adoption::run(tb, "a") { tree_m_body_end::any_other_end_tag(tb, "a") }
+        tree_format::remove_from_fmt(tb, existing)
+        tree_stack::remove_open_node(tb, existing)
+    }
+    tree_format::reconstruct(tb)
+    let el = tree_insert::insert_html_element(tb, t)
+    tree_format::push_formatting(tb, el)
+}
+
+fn start_foreign_root(tb: TreeBuilder, t: TbToken, ns: string) {
+    tree_format::reconstruct(tb)
+    let mut local = t.name
+    if ns == SVG_NS { local = tree_foreign::svg_tag_name(local) }
+    tree_insert::insert_element_ns(tb, local, ns, tree_foreign::foreign_attrs(t.attrs, ns))
+    if t.self_closing {
+        tree_stack::pop_open(tb)
+        tb.ack = true
+    }
+}
+
+fn start_tag(tb: TreeBuilder, t: TbToken) {
+    let name = t.name
+    if is_block_start(name) { block_insert(tb, t); return }
+    if is_formatting_start(name) {
+        tree_format::reconstruct(tb)
+        let el = tree_insert::insert_html_element(tb, t)
+        tree_format::push_formatting(tb, el)
+        return
+    }
+    if is_head_start(name) { tree_m_early::in_head(tb, t); return }
+    if tree_sets::is_heading(name) {
+        close_p(tb)
+        if tree_sets::is_heading(tb.current_key()) {
+            tb.error("nested-heading")
+            tree_stack::pop_open(tb)
+        }
+        tree_insert::insert_html_element(tb, t)
+        return
+    }
+    if is_void_start(name) {
+        tree_format::reconstruct(tb)
+        void_insert(tb, t)
+        tb.frameset_ok = false
+        return
+    }
+    if is_ignored_start(name) { tb.error("unexpected-start-tag"); return }
+    match name {
+        "html" => {
+            tb.error("unexpected-html-start")
+            if tb.template_count == 0 { tree_insert::add_missing_attrs(tb, tb.open[0], t.attrs) }
+        },
+        "body" => {
+            tb.error("unexpected-body-start")
+            if tb.open.len() < 2 || tb.keys[1] != "body" || tb.template_count > 0 { return }
+            tb.frameset_ok = false
+            tree_insert::add_missing_attrs(tb, tb.open[1], t.attrs)
+        },
+        "frameset" => {
+            tb.error("unexpected-frameset-start")
+            if tb.open.len() < 2 || tb.keys[1] != "body" || !tb.frameset_ok { return }
+            html_ops::detach(tb.dom, tb.open[1])
+            while tb.open.len() > 1 { tree_stack::pop_open(tb) }
+            tree_insert::insert_html_element(tb, t)
+            tb.mode = IM_IN_FRAMESET
+        },
+        "pre" | "listing" => {
+            block_insert(tb, t)
+            tb.skip_lf = true
+            tb.frameset_ok = false
+        },
+        "form" => {
+            if tb.form.is_some() && !tb.has_template() {
+                tb.error("unexpected-form-start")
+                return
+            }
+            close_p(tb)
+            let el = tree_insert::insert_html_element(tb, t)
+            if !tb.has_template() { tb.form = el }
+        },
+        "li" | "dd" | "dt" => start_list_item(tb, t),
+        "plaintext" => {
+            block_insert(tb, t)
+            tb.tok.set_state(State::Plaintext)
+        },
+        "button" => {
+            if tree_stack::in_scope(tb, "button", tree_sets::SC_DEFAULT) {
+                tb.error("nested-button")
+                tree_stack::generate_implied(tb, "")
+                tree_stack::pop_until_key(tb, "button")
+            }
+            tree_format::reconstruct(tb)
+            tree_insert::insert_html_element(tb, t)
+            tb.frameset_ok = false
+        },
+        "a" => start_a(tb, t),
+        "nobr" => {
+            tree_format::reconstruct(tb)
+            if tree_stack::in_scope(tb, "nobr", tree_sets::SC_DEFAULT) {
+                tb.error("nested-nobr")
+                if tree_adoption::run(tb, "nobr") { tree_m_body_end::any_other_end_tag(tb, "nobr") }
+                tree_format::reconstruct(tb)
+            }
+            let el = tree_insert::insert_html_element(tb, t)
+            tree_format::push_formatting(tb, el)
+        },
+        "applet" | "marquee" | "object" => {
+            tree_format::reconstruct(tb)
+            tree_insert::insert_html_element(tb, t)
+            tree_format::push_marker(tb)
+            tb.frameset_ok = false
+        },
+        "table" => {
+            if !tb.is_quirks() { close_p(tb) }
+            tree_insert::insert_html_element(tb, t)
+            tb.frameset_ok = false
+            tb.mode = IM_IN_TABLE
+        },
+        "input" => {
+            tree_format::reconstruct(tb)
+            void_insert(tb, t)
+            let ty = t.attr("type")
+            let hidden = match ty {
+                Some(v) => v.to_ascii_lowercase() == "hidden",
+                None => false,
+            }
+            if !hidden { tb.frameset_ok = false }
+        },
+        "param" | "source" | "track" => void_insert(tb, t),
+        "hr" => {
+            close_p(tb)
+            void_insert(tb, t)
+            tb.frameset_ok = false
+        },
+        "image" => {
+            tb.error("unexpected-image-start")
+            let mut u = t
+            u.name = "img"
+            in_body(tb, u)
+        },
+        "textarea" => {
+            tree_insert::start_text_element(tb, t, State::Rcdata)
+            tb.skip_lf = true
+            tb.frameset_ok = false
+        },
+        "xmp" => {
+            close_p(tb)
+            tree_format::reconstruct(tb)
+            tb.frameset_ok = false
+            tree_insert::start_text_element(tb, t, State::Rawtext)
+        },
+        "iframe" => {
+            tb.frameset_ok = false
+            tree_insert::start_text_element(tb, t, State::Rawtext)
+        },
+        "noembed" => tree_insert::start_text_element(tb, t, State::Rawtext),
+        "noscript" => {
+            if tb.scripting {
+                tree_insert::start_text_element(tb, t, State::Rawtext)
+            } else {
+                tree_format::reconstruct(tb)
+                tree_insert::insert_html_element(tb, t)
+            }
+        },
+        "select" => {
+            tree_format::reconstruct(tb)
+            tree_insert::insert_html_element(tb, t)
+            tb.frameset_ok = false
+            let m = tb.mode
+            if m == IM_IN_TABLE || m == IM_IN_CAPTION || m == IM_IN_TABLE_BODY || m == IM_IN_ROW || m == IM_IN_CELL {
+                tb.mode = IM_IN_SELECT_IN_TABLE
+            } else {
+                tb.mode = IM_IN_SELECT
+            }
+        },
+        "optgroup" | "option" => {
+            if tb.current_key() == "option" { tree_stack::pop_open(tb) }
+            tree_format::reconstruct(tb)
+            tree_insert::insert_html_element(tb, t)
+        },
+        "rb" | "rtc" => {
+            if tree_stack::in_scope(tb, "ruby", tree_sets::SC_DEFAULT) {
+                tree_stack::generate_implied(tb, "")
+                if tb.current_key() != "ruby" { tb.error("unexpected-ruby-child") }
+            }
+            tree_insert::insert_html_element(tb, t)
+        },
+        "rp" | "rt" => {
+            if tree_stack::in_scope(tb, "ruby", tree_sets::SC_DEFAULT) {
+                tree_stack::generate_implied(tb, "rtc")
+                if tb.current_key() != "rtc" && tb.current_key() != "ruby" { tb.error("unexpected-ruby-child") }
+            }
+            tree_insert::insert_html_element(tb, t)
+        },
+        "math" => start_foreign_root(tb, t, MATHML_NS),
+        "svg" => start_foreign_root(tb, t, SVG_NS),
+        _ => {
+            tree_format::reconstruct(tb)
+            tree_insert::insert_html_element(tb, t)
+        },
+    }
+}

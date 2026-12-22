@@ -8,7 +8,7 @@
 //   |     attr="value"                        (attributes sorted by name, one level deeper)
 //   |   "text"
 //   |   <!-- comment -->
-//   |   <?target data>
+//   |   <?target data?>
 //   | <svg path>                             (foreign elements are prefixed svg / math)
 //   |   xlink href="x"                       (namespaced attributes: "prefix local")
 //   | <template>
@@ -71,7 +71,7 @@ fn write_node(doc: Document, id: NodeId, depth: int, lines: Vec<string>) {
     } else if k == COMMENT_NODE {
         lines.push("${pad}<!-- ${doc.data(id)} -->")
     } else if k == PROCESSING_INSTRUCTION_NODE {
-        lines.push("${pad}<?${doc.local_name(id)} ${doc.data(id)}>")
+        lines.push("${pad}<?${doc.local_name(id)} ${doc.data(id)}?>")
     } else if k == DOCUMENT_TYPE_NODE {
         let pub_id = doc.data(id)
         let sys_id = doc.extras[id.index]

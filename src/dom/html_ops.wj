@@ -119,3 +119,10 @@ pub fn set_mode(doc: Document, document: NodeId, mode: string) {
 
 // Detaches a node from its parent (HTML "remove from its parent").
 pub fn detach(doc: Document, node: NodeId) { insert::remove_node(doc, node, false) }
+
+// Inserts a processing instruction node (target and data) at the location.
+pub fn insert_pi(doc: Document, loc: InsertLocation, target: string, data: string) -> NodeId {
+    let p = doc.new_pi(insert::node_document(doc, loc.parent), target, data)
+    insert::insert_node(doc, p, loc.parent, loc.before, false)
+    p
+}

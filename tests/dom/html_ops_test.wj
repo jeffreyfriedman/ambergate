@@ -177,3 +177,16 @@ fn add_missing_attributes_keeps_existing_values() {
     assert_eq(testkit::some(attrs::get_attribute(d, h, "lang")), "en")
     assert_eq(testkit::some(attrs::get_attribute(d, h, "dir")), "ltr")
 }
+
+@test
+fn insert_pi_appends_a_processing_instruction() {
+    let mut d = Document::new()
+    let doc = testkit::html_doc(d)
+    let body = testkit::add(d, doc, testkit::el(d, doc, "body"))
+    let pi = html_ops::insert_pi(d, loc(body), "xml-stylesheet", "href=a")
+    assert_eq(d.child_count(body), 1)
+    assert_eq(d.kind(pi), PROCESSING_INSTRUCTION_NODE)
+    assert_eq(d.local_name(pi), "xml-stylesheet")
+    assert_eq(d.data(pi), "href=a")
+    assert(d.parent(pi).same(body))
+}

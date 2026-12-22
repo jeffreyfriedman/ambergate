@@ -1,0 +1,162 @@
+// Tree construction conformance runner: the .dat files of the pinned WPT checkout (html/syntax/parsing/resources),
+// parsed into tests, run through parse_document or parse_fragment and compared in the html5lib "| " tree format.
+// Data comes from the gitignored cache filled by tools/fetch-conformance.sh, never from the repository.
+// Like conformance.wj this lives under src/ (t-39dcaa: bare sibling test modules do not resolve with [lib]).
+use std::fs
+use crate::conformance::cache::suite_dir
+use crate::dom::node::*
+use crate::dom::serialize
+use crate::html::parse
+
+pub struct TreeFileResult {
+    pub file: string,
+    pub cases: int,
+    pub passed: int,
+    pub failures: Vec<string>,
+}
+
+pub struct TreeCase {
+    pub index: int,
+    pub data: string,
+    pub expected: string,
+    pub fragment: bool,
+    pub context_ns: string,
+    pub context_local: string,
+    // "" (unmarked), "on" or "off".
+    pub script: string,
+}
+
+pub fn cache_dir() -> Result<string, string> {
+    let dir = suite_dir("wpt")?
+    Ok("${dir}/html/syntax/parsing/resources")
+}
+
+fn blank_case(index: int) -> TreeCase {
+    TreeCase { index: index, data: "", expected: "", fragment: false, context_ns: "", context_local: "", script: "" }
+}
+
+fn set_context(c: TreeCase, spec: string) {
+    c.fragment = true
+    if spec.starts_with("svg ") {
+        c.context_ns = SVG_NS
+        c.context_local = spec[4..spec.len()]
+    } else if spec.starts_with("math ") {
+        c.context_ns = MATHML_NS
+        c.context_local = spec[5..spec.len()]
+    } else {
+        c.context_ns = HTML_NS
+        c.context_local = spec
+    }
+}
+
+// Splits the text of a .dat file into tests.
+pub fn parse_cases(text: string) -> Vec<TreeCase> {
+    let lines: Vec<string> = text.split("\n").collect()
+    let n = lines.len() as int
+    let mut out: Vec<TreeCase> = []
+    let mut i = 0
+    while i < n {
+        if lines[i] != "#data" {
+            i += 1
+            continue
+        }
+        let mut c = blank_case(out.len() as int)
+        i += 1
+        let mut section = "data"
+        let mut data_lines: Vec<string> = []
+        let mut doc_lines: Vec<string> = []
+        while i < n {
+            let line = lines[i]
+            if line == "#data" && (section == "#description" || lines[i - 1] == "") { break }
+            if line == "#errors" || line == "#new-errors" || line == "#document-fragment" || line == "#script-on"
+                || line == "#script-off" || line == "#document" || line == "#description" {
+                section = line
+                if line == "#script-on" { c.script = "on" }
+                if line == "#script-off" { c.script = "off" }
+                if line == "#document-fragment" {
+                    i += 1
+                    set_context(c, lines[i])
+                }
+                i += 1
+                continue
+            }
+            if section == "data" { data_lines.push(line) }
+            if section == "#document" { doc_lines.push(line) }
+            i += 1
+        }
+        // The blank line that separates tests is not part of the document.
+        while doc_lines.len() > 0 && doc_lines[doc_lines.len() - 1] == "" { doc_lines.pop() }
+        c.data = data_lines.join("\n")
+        c.expected = doc_lines.join("\n")
+        out.push(c)
+    }
+    out
+}
+
+// Parses one case and returns the serialized tree.
+pub fn actual_tree(c: TreeCase) -> string {
+    let scripting = c.script == "on"
+    if c.fragment {
+        let r = parse::parse_fragment_scripting(c.data, c.context_ns, c.context_local, scripting)
+        serialize::serialize_children(r.dom, r.root)
+    } else {
+        let r = parse::parse_document_scripting(c.data, scripting)
+        serialize::serialize_children(r.dom, r.root)
+    }
+}
+
+fn describe(c: TreeCase) -> string {
+    let ctx = if c.fragment { " [fragment ${c.context_local}]" } else { "" }
+    "#${c.index}${ctx} ${c.data:?}"
+}
+
+// Runs every test of one file. `limit` 0 means all.
+pub fn run_file(file: string, limit: int) -> TreeFileResult {
+    let mut res = TreeFileResult { file: file, cases: 0, passed: 0, failures: [] }
+    let dir = match cache_dir() {
+        Ok(d) => d,
+        Err(e) => {
+            res.failures.push(e)
+            return res
+        },
+    }
+    let text = match fs::read_to_string("${dir}/${file}") {
+        Ok(t) => t,
+        Err(e) => {
+            res.failures.push("cannot read ${dir}/${file}: ${e}")
+            return res
+        },
+    }
+    for c in parse_cases(text) {
+        if limit > 0 && res.cases >= limit { break }
+        res.cases += 1
+        let got = actual_tree(c)
+        if got == c.expected {
+            res.passed += 1
+        } else {
+            res.failures.push("${describe(c)}\n--- expected\n${c.expected}\n--- actual\n${got}")
+        }
+    }
+    res
+}
+
+pub fn report_line(r: TreeFileResult) -> string {
+    "${r.file}: ${r.passed}/${r.cases}"
+}
+
+// The html5lib tree of a document parse (scripting off), for tests.
+pub fn render_document(html: string) -> string {
+    let r = parse::parse_document(html)
+    serialize::serialize_children(r.dom, r.root)
+}
+
+// The html5lib tree of a fragment parse in the context of an HTML element.
+pub fn render_fragment(html: string, context: string) -> string {
+    let r = parse::parse_fragment(html, HTML_NS, context)
+    serialize::serialize_children(r.dom, r.root)
+}
+
+// Every tree construction file of the pinned checkout.
+pub fn all_files() -> Vec<string> {
+    ["adoption01.dat", "adoption02.dat", "blocks.dat", "comments01.dat", "doctype01.dat", "domjs-unsafe.dat", "entities01.dat", "entities02.dat", "foreign-fragment.dat", "html5test-com.dat", "inbody01.dat", "isindex.dat", "main-element.dat", "math.dat", "menuitem-element.dat", "namespace-sensitivity.dat", "noscript01.dat", "pending-spec-changes-plain-text-unsafe.dat", "pending-spec-changes.dat", "plain-text-unsafe.dat", "processing-instructions.dat", "quirks01.dat", "ruby.dat", "scriptdata01.dat", "scripted_adoption01.dat", "scripted_ark.dat", "scripted_foster01.dat", "scripted_webkit01.dat", "search-element.dat", "svg.dat", "tables01.dat", "template.dat", "tests1.dat", "tests10.dat", "tests11.dat", "tests12.dat", "tests14.dat", "tests15.dat", "tests16.dat", "tests17.dat", "tests18.dat", "tests19.dat", "tests2.dat", "tests20.dat", "tests21.dat", "tests22.dat", "tests23.dat", "tests24.dat", "tests25.dat", "tests26.dat", "tests3.dat", "tests4.dat", "tests5.dat", "tests6.dat", "tests7.dat", "tests8.dat", "tests9.dat", "tricky01.dat", "void-in-phrasing.dat", "webkit01.dat", "webkit02.dat"]
+}

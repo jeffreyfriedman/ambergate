@@ -1,0 +1,95 @@
+// The adoption agency algorithm (WHATWG HTML 13.2.6.4.7) and the active formatting list.
+use crate::html::tree_conformance::render_document
+
+fn lines(v: Vec<string>) -> string { v.join("\n") }
+
+fn count_lines(tree: string, needle: string) -> int {
+    let mut n = 0
+    for l in tree.split("\n").collect() {
+        if l.replace("|", "").trim() == needle { n += 1 }
+    }
+    n
+}
+
+fn repeat(s: string, n: int) -> string {
+    let mut parts: Vec<string> = []
+    let mut i = 0
+    while i < n {
+        parts.push(s)
+        i += 1
+    }
+    parts.join("")
+}
+
+@test
+fn misnested_b_and_p_split_the_formatting_element() {
+    assert_eq(render_document("<p><b>1<p>2</b>3"), lines([
+        "| <html>", "|   <head>", "|   <body>",
+        "|     <p>", "|       <b>", "|         \"1\"",
+        "|     <p>", "|       <b>", "|         \"2\"", "|       \"3\"",
+    ]))
+}
+
+@test
+fn end_tag_without_furthest_block_pops_to_the_formatting_element() {
+    assert_eq(render_document("<b><i>x</b>y"), lines([
+        "| <html>", "|   <head>", "|   <body>",
+        "|     <b>", "|       <i>", "|         \"x\"",
+        "|     <i>", "|       \"y\"",
+    ]))
+}
+
+@test
+fn formatting_end_tag_for_an_element_not_in_scope_is_ignored() {
+    assert_eq(render_document("<b><table><td></b>x"), lines([
+        "| <html>", "|   <head>", "|   <body>",
+        "|     <b>", "|       <table>", "|         <tbody>", "|           <tr>", "|             <td>", "|               \"x\"",
+    ]))
+}
+
+@test
+fn second_a_start_tag_closes_the_first() {
+    assert_eq(render_document("<a>1<a>2"), lines([
+        "| <html>", "|   <head>", "|   <body>",
+        "|     <a>", "|       \"1\"",
+        "|     <a>", "|       \"2\"",
+    ]))
+}
+
+@test
+fn noahs_ark_limits_identical_formatting_elements_to_three() {
+    // Four identical <b> start tags: the fourth evicts the earliest list entry, so only three get reconstructed.
+    let tree = render_document("<p><b><b><b><b>x</p>y")
+    assert_eq(count_lines(tree, "<b>"), 4 + 3)
+}
+
+@test
+fn reconstruction_reopens_formatting_after_a_block_closes() {
+    assert_eq(render_document("<p><i>a</p>b"), lines([
+        "| <html>", "|   <head>", "|   <body>",
+        "|     <p>", "|       <i>", "|         \"a\"",
+        "|     <i>", "|       \"b\"",
+    ]))
+}
+
+@test
+fn marker_from_a_table_cell_stops_reconstruction() {
+    assert_eq(render_document("<table><td><b>a</table>b"), lines([
+        "| <html>", "|   <head>", "|   <body>",
+        "|     <table>", "|       <tbody>", "|         <tr>", "|           <td>", "|             <b>", "|               \"a\"",
+        "|     \"b\"",
+    ]))
+}
+
+// The outer loop runs at most eight times: with ten nested blocks the formatting element is cloned eight times.
+@test
+fn outer_loop_runs_at_most_eight_times() {
+    let tree = render_document("<b>" + repeat("<div>", 10) + "</b>")
+    assert_eq(count_lines(tree, "<b>"), 1 + 8)
+}
+
+@test
+fn outer_loop_runs_once_per_nested_block_below_the_limit() {
+    let tree = render_document("<b>" + repeat("<div>", 5) + "</b>")
+    assert_eq(count_lines(tree, "<b>"), 1 + 5)
+}

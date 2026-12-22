@@ -1,0 +1,289 @@
+// Tree construction behaviors, one algorithm per group: implied end tags, scope, insertion modes, reset of the
+// insertion mode, templates, foreign content, tokenizer feedback and fragment parsing.
+use crate::html::tree_conformance::render_document
+use crate::html::tree_conformance::render_fragment
+
+fn lines(v: Vec<string>) -> string { v.join("\n") }
+
+fn body(v: Vec<string>) -> string {
+    let mut all = ["| <html>", "|   <head>", "|   <body>"]
+    for l in v { all.push(l) }
+    all.join("\n")
+}
+
+// Implied end tags and the list item rules.
+
+@test
+fn list_items_close_each_other() {
+    assert_eq(render_document("<ul><li>a<li>b</ul>"), body([
+        "|     <ul>", "|       <li>", "|         \"a\"", "|       <li>", "|         \"b\"",
+    ]))
+}
+
+@test
+fn definition_terms_close_each_other() {
+    assert_eq(render_document("<dl><dt>a<dd>b<dt>c"), body([
+        "|     <dl>", "|       <dt>", "|         \"a\"", "|       <dd>", "|         \"b\"", "|       <dt>", "|         \"c\"",
+    ]))
+}
+
+@test
+fn paragraph_start_closes_open_paragraph() {
+    assert_eq(render_document("<p>a<p>b"), body([
+        "|     <p>", "|       \"a\"", "|     <p>", "|       \"b\"",
+    ]))
+}
+
+@test
+fn stray_paragraph_end_tag_makes_an_empty_paragraph() {
+    assert_eq(render_document("x</p>"), body(["|     \"x\"", "|     <p>"]))
+}
+
+@test
+fn heading_start_closes_a_paragraph_but_not_across_scope() {
+    assert_eq(render_document("<p>a<h1>b"), body([
+        "|     <p>", "|       \"a\"", "|     <h1>", "|       \"b\"",
+    ]))
+}
+
+@test
+fn option_closes_the_previous_option() {
+    assert_eq(render_document("<select><option>a<option>b"), body([
+        "|     <select>", "|       <option>", "|         \"a\"", "|       <option>", "|         \"b\"",
+    ]))
+}
+
+// Scope: a button boundary stops the paragraph search, a table boundary stops list items.
+
+@test
+fn button_scope_stops_paragraph_closing() {
+    assert_eq(render_document("<p><button><p>x"), body([
+        "|     <p>", "|       <button>", "|         <p>", "|           \"x\"",
+    ]))
+}
+
+@test
+fn list_item_scope_does_not_cross_a_table_cell() {
+    assert_eq(render_document("<li><table><td><li>x"), body([
+        "|     <li>", "|       <table>", "|         <tbody>", "|           <tr>", "|             <td>",
+        "|               <li>", "|                 \"x\"",
+    ]))
+}
+
+// Insertion modes before the body.
+
+@test
+fn missing_html_head_and_body_are_created() {
+    assert_eq(render_document("x"), body(["|     \"x\""]))
+}
+
+@test
+fn comment_before_html_goes_to_the_document() {
+    assert_eq(render_document("<!--c--><p>"), lines([
+        "| <!-- c -->", "| <html>", "|   <head>", "|   <body>", "|     <p>",
+    ]))
+}
+
+@test
+fn doctype_is_appended_to_the_document() {
+    assert_eq(render_document("<!DOCTYPE html><p>"), lines([
+        "| <!DOCTYPE html>", "| <html>", "|   <head>", "|   <body>", "|     <p>",
+    ]))
+}
+
+@test
+fn head_elements_stay_in_the_head() {
+    assert_eq(render_document("<title>t</title><meta charset=x><p>"), lines([
+        "| <html>", "|   <head>", "|     <title>", "|       \"t\"", "|     <meta>", "|       charset=\"x\"",
+        "|   <body>", "|     <p>",
+    ]))
+}
+
+@test
+fn frameset_replaces_the_body_when_allowed() {
+    assert_eq(render_document("<frameset><frame>"), lines([
+        "| <html>", "|   <head>", "|   <frameset>", "|     <frame>",
+    ]))
+}
+
+@test
+fn frameset_is_ignored_after_text() {
+    assert_eq(render_document("x<frameset>"), body(["|     \"x\""]))
+}
+
+@test
+fn content_after_body_end_returns_to_the_body() {
+    // </body> and </html> only change the mode; the paragraph is still the current node.
+    assert_eq(render_document("<p>a</body></html>b"), body([
+        "|     <p>", "|       \"ab\"",
+    ]))
+}
+
+@test
+fn extra_html_start_tag_adds_missing_attributes() {
+    assert_eq(render_document("<html a=1><html a=2 b=3>"), lines([
+        "| <html>", "|   a=\"1\"", "|   b=\"3\"", "|   <head>", "|   <body>",
+    ]))
+}
+
+// Reset the insertion mode: after popping a cell, the mode comes from the stack.
+
+@test
+fn end_of_cell_returns_to_the_row_mode() {
+    assert_eq(render_document("<table><tr><td>a</td><td>b</td></tr></table>x"), body([
+        "|     <table>", "|       <tbody>", "|         <tr>", "|           <td>", "|             \"a\"",
+        "|           <td>", "|             \"b\"", "|     \"x\"",
+    ]))
+}
+
+@test
+fn select_inside_a_table_closes_on_a_table_tag() {
+    assert_eq(render_document("<table><select><option>A<tr><td>B</td></tr></table>"), body([
+        "|     <select>", "|       <option>", "|         \"A\"",
+        "|     <table>", "|       <tbody>", "|         <tr>", "|           <td>", "|             \"B\"",
+    ]))
+}
+
+@test
+fn fragment_context_picks_the_starting_mode() {
+    assert_eq(render_fragment("<td>a<td>b", "tr"), lines([
+        "| <td>", "|   \"a\"", "| <td>", "|   \"b\"",
+    ]))
+    assert_eq(render_fragment("<tr><td>a", "table"), lines([
+        "| <tbody>", "|   <tr>", "|     <td>", "|       \"a\"",
+    ]))
+    assert_eq(render_fragment("x<b>y", "div"), lines(["| \"x\"", "| <b>", "|   \"y\""]))
+}
+
+// Templates.
+
+@test
+fn template_contents_hold_the_children() {
+    assert_eq(render_document("<template><div>a</div></template>"), lines([
+        "| <html>", "|   <head>", "|     <template>", "|       content", "|         <div>", "|           \"a\"",
+        "|   <body>",
+    ]))
+}
+
+@test
+fn template_switches_the_mode_by_its_first_tag() {
+    assert_eq(render_document("<template><tr><td>a"), lines([
+        "| <html>", "|   <head>", "|     <template>", "|       content", "|         <tr>", "|           <td>",
+        "|             \"a\"", "|   <body>",
+    ]))
+}
+
+@test
+fn nested_templates_unwind_one_level_per_end_tag() {
+    assert_eq(render_document("<template><template>a</template>b</template>c"), lines([
+        "| <html>", "|   <head>", "|     <template>", "|       content", "|         <template>",
+        "|           content", "|             \"a\"", "|         \"b\"", "|   <body>", "|     \"c\"",
+    ]))
+}
+
+// Foreign content.
+
+@test
+fn svg_names_and_attributes_are_adjusted() {
+    assert_eq(render_document("<svg viewbox=\"0 0 1 1\"><foreignobject>"), body([
+        "|     <svg svg>", "|       viewBox=\"0 0 1 1\"", "|       <svg foreignObject>",
+    ]))
+}
+
+@test
+fn xlink_attribute_gets_its_namespace() {
+    assert_eq(render_document("<svg><a xlink:href=u></a></svg>"), body([
+        "|     <svg svg>", "|       <svg a>", "|         xlink href=\"u\"",
+    ]))
+}
+
+@test
+fn mathml_text_integration_point_allows_html() {
+    assert_eq(render_document("<math><mi><b>x"), body([
+        "|     <math math>", "|       <math mi>", "|         <b>", "|           \"x\"",
+    ]))
+}
+
+@test
+fn html_breakout_tag_leaves_foreign_content() {
+    assert_eq(render_document("<svg><p>x"), body([
+        "|     <svg svg>", "|     <p>", "|       \"x\"",
+    ]))
+}
+
+@test
+fn annotation_xml_with_html_encoding_is_an_integration_point() {
+    assert_eq(render_document("<math><annotation-xml encoding=\"text/html\"><b>x"), body([
+        "|     <math math>", "|       <math annotation-xml>", "|         encoding=\"text/html\"",
+        "|         <b>", "|           \"x\"",
+    ]))
+}
+
+@test
+fn cdata_is_text_in_foreign_content_only() {
+    assert_eq(render_document("<svg><![CDATA[a<b]]></svg>"), body([
+        "|     <svg svg>", "|       \"a<b\"",
+    ]))
+    assert_eq(render_document("<![CDATA[a]]>"), lines([
+        "| <!-- [CDATA[a]] -->", "| <html>", "|   <head>", "|   <body>",
+    ]))
+}
+
+// Tokenizer feedback.
+
+@test
+fn textarea_and_title_switch_to_rcdata() {
+    assert_eq(render_document("<textarea><b>&amp;</textarea>"), body([
+        "|     <textarea>", "|       \"<b>&\"",
+    ]))
+}
+
+@test
+fn style_script_and_xmp_switch_to_rawtext_or_script_data() {
+    assert_eq(render_document("<style><b>&amp;</style>"), lines([
+        "| <html>", "|   <head>", "|     <style>", "|       \"<b>&amp;\"", "|   <body>",
+    ]))
+    assert_eq(render_document("<script>if (a<b) {}</script>"), lines([
+        "| <html>", "|   <head>", "|     <script>", "|       \"if (a<b) {}\"", "|   <body>",
+    ]))
+    assert_eq(render_document("<xmp><b></xmp>"), body(["|     <xmp>", "|       \"<b>\""]))
+}
+
+@test
+fn plaintext_swallows_the_rest_of_the_input() {
+    assert_eq(render_document("<plaintext></plaintext><b>"), body([
+        "|     <plaintext>", "|       \"</plaintext><b>\"",
+    ]))
+}
+
+@test
+fn newline_after_pre_is_dropped() {
+    assert_eq(render_document("<pre>\nx"), body(["|     <pre>", "|       \"x\""]))
+    assert_eq(render_document("<textarea>\nx</textarea>"), body(["|     <textarea>", "|       \"x\""]))
+}
+
+@test
+fn noscript_depends_on_the_scripting_flag() {
+    assert_eq(render_document("<noscript><b>"), lines([
+        "| <html>", "|   <head>", "|     <noscript>", "|   <body>", "|     <b>",
+    ]))
+}
+
+@test
+fn null_characters_are_dropped_in_body() {
+    assert_eq(render_document("a\u{0}b"), body(["|     \"ab\""]))
+}
+
+// Forms and the form element pointer.
+
+@test
+fn nested_form_is_ignored() {
+    assert_eq(render_document("<form><form>x"), body(["|     <form>", "|       \"x\""]))
+}
+
+@test
+fn processing_instruction_is_kept_as_a_node() {
+    assert_eq(render_document("<?php x ?>"), lines([
+        "| <?php x ?>", "| <html>", "|   <head>", "|   <body>",
+    ]))
+}

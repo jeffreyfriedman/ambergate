@@ -1,0 +1,265 @@
+// Foreign content (WHATWG HTML 13.2.6.5): SVG and MathML name and attribute adjustments, integration points and
+// the rules for tokens that arrive while the adjusted current node is in the SVG or MathML namespace.
+use crate::dom::node::*
+use crate::html::token::Attribute
+use crate::html::tree_insert
+use crate::html::tree_sets
+use crate::html::tree_stack
+use crate::html::tree_state::TreeBuilder
+use crate::html::tree_token::*
+
+// "Adjust SVG tag names" (13.2.6.5).
+pub fn svg_tag_name(lower: string) -> string {
+    match lower {
+        "altglyph" => "altGlyph",
+        "altglyphdef" => "altGlyphDef",
+        "altglyphitem" => "altGlyphItem",
+        "animatecolor" => "animateColor",
+        "animatemotion" => "animateMotion",
+        "animatetransform" => "animateTransform",
+        "clippath" => "clipPath",
+        "feblend" => "feBlend",
+        "fecolormatrix" => "feColorMatrix",
+        "fecomponenttransfer" => "feComponentTransfer",
+        "fecomposite" => "feComposite",
+        "feconvolvematrix" => "feConvolveMatrix",
+        "fediffuselighting" => "feDiffuseLighting",
+        "fedisplacementmap" => "feDisplacementMap",
+        "fedistantlight" => "feDistantLight",
+        "fedropshadow" => "feDropShadow",
+        "feflood" => "feFlood",
+        "fefunca" => "feFuncA",
+        "fefuncb" => "feFuncB",
+        "fefuncg" => "feFuncG",
+        "fefuncr" => "feFuncR",
+        "fegaussianblur" => "feGaussianBlur",
+        "feimage" => "feImage",
+        "femerge" => "feMerge",
+        "femergenode" => "feMergeNode",
+        "femorphology" => "feMorphology",
+        "feoffset" => "feOffset",
+        "fepointlight" => "fePointLight",
+        "fespecularlighting" => "feSpecularLighting",
+        "fespotlight" => "feSpotLight",
+        "fetile" => "feTile",
+        "feturbulence" => "feTurbulence",
+        "foreignobject" => "foreignObject",
+        "glyphref" => "glyphRef",
+        "lineargradient" => "linearGradient",
+        "radialgradient" => "radialGradient",
+        "textpath" => "textPath",
+        _ => lower,
+    }
+}
+
+// "Adjust SVG attributes".
+pub fn svg_attr_name(lower: string) -> string {
+    match lower {
+        "attributename" => "attributeName",
+        "attributetype" => "attributeType",
+        "basefrequency" => "baseFrequency",
+        "baseprofile" => "baseProfile",
+        "calcmode" => "calcMode",
+        "clippathunits" => "clipPathUnits",
+        "diffuseconstant" => "diffuseConstant",
+        "edgemode" => "edgeMode",
+        "filterunits" => "filterUnits",
+        "glyphref" => "glyphRef",
+        "gradienttransform" => "gradientTransform",
+        "gradientunits" => "gradientUnits",
+        "kernelmatrix" => "kernelMatrix",
+        "kernelunitlength" => "kernelUnitLength",
+        "keypoints" => "keyPoints",
+        "keysplines" => "keySplines",
+        "keytimes" => "keyTimes",
+        "lengthadjust" => "lengthAdjust",
+        "limitingconeangle" => "limitingConeAngle",
+        "markerheight" => "markerHeight",
+        "markerunits" => "markerUnits",
+        "markerwidth" => "markerWidth",
+        "maskcontentunits" => "maskContentUnits",
+        "maskunits" => "maskUnits",
+        "numoctaves" => "numOctaves",
+        "pathlength" => "pathLength",
+        "patterncontentunits" => "patternContentUnits",
+        "patterntransform" => "patternTransform",
+        "patternunits" => "patternUnits",
+        "pointsatx" => "pointsAtX",
+        "pointsaty" => "pointsAtY",
+        "pointsatz" => "pointsAtZ",
+        "preservealpha" => "preserveAlpha",
+        "preserveaspectratio" => "preserveAspectRatio",
+        "primitiveunits" => "primitiveUnits",
+        "refx" => "refX",
+        "refy" => "refY",
+        "repeatcount" => "repeatCount",
+        "repeatdur" => "repeatDur",
+        "requiredextensions" => "requiredExtensions",
+        "requiredfeatures" => "requiredFeatures",
+        "specularconstant" => "specularConstant",
+        "specularexponent" => "specularExponent",
+        "spreadmethod" => "spreadMethod",
+        "startoffset" => "startOffset",
+        "stddeviation" => "stdDeviation",
+        "stitchtiles" => "stitchTiles",
+        "surfacescale" => "surfaceScale",
+        "systemlanguage" => "systemLanguage",
+        "tablevalues" => "tableValues",
+        "targetx" => "targetX",
+        "targety" => "targetY",
+        "textlength" => "textLength",
+        "viewbox" => "viewBox",
+        "viewtarget" => "viewTarget",
+        "xchannelselector" => "xChannelSelector",
+        "ychannelselector" => "yChannelSelector",
+        "zoomandpan" => "zoomAndPan",
+        _ => lower,
+    }
+}
+
+// "Adjust foreign attributes": the attributes that carry a namespace and prefix.
+fn foreign_attr(name: string, value: string) -> Attr {
+    match name {
+        "xlink:actuate" | "xlink:arcrole" | "xlink:href" | "xlink:role" | "xlink:show" | "xlink:title" | "xlink:type" => {
+            Attr { ns: XLINK_NS, prefix: "xlink", local: name[6..name.len()], value: value }
+        },
+        "xml:lang" | "xml:space" => Attr { ns: XML_NS, prefix: "xml", local: name[4..name.len()], value: value },
+        "xmlns" => Attr { ns: XMLNS_NS, prefix: "", local: "xmlns", value: value },
+        "xmlns:xlink" => Attr { ns: XMLNS_NS, prefix: "xmlns", local: "xlink", value: value },
+        _ => Attr::new(name, value),
+    }
+}
+
+// The DOM attributes of a foreign element's start tag, after the MathML, SVG and foreign adjustments.
+pub fn foreign_attrs(attrs: Vec<Attribute>, ns: string) -> Vec<Attr> {
+    let mut out: Vec<Attr> = []
+    for a in attrs {
+        let mut name = a.name
+        if ns == MATHML_NS && name == "definitionurl" { name = "definitionURL" }
+        if ns == SVG_NS { name = svg_attr_name(name) }
+        out.push(foreign_attr(name, a.value))
+    }
+    out
+}
+
+pub fn is_mathml_text_integration(key: string) -> bool {
+    key == "math mi" || key == "math mo" || key == "math mn" || key == "math ms" || key == "math mtext"
+}
+
+fn encoding_is_html(v: string) -> bool {
+    let l = v.to_ascii_lowercase()
+    l == "text/html" || l == "application/xhtml+xml"
+}
+
+// True when `el` is an HTML integration point.
+pub fn is_html_integration(tb: TreeBuilder, el: NodeId) -> bool {
+    let key = tb.key_of(el)
+    if key == "svg foreignObject" || key == "svg desc" || key == "svg title" { return true }
+    if key == "math annotation-xml" {
+        for a in tb.dom.attributes(el) {
+            if a.ns == "" && a.local == "encoding" && encoding_is_html(a.value) { return true }
+        }
+    }
+    false
+}
+
+// Whether the token is handled by the rules of the current insertion mode (true) or by the foreign content rules.
+pub fn use_html_rules(tb: TreeBuilder, t: TbToken) -> bool {
+    if tb.open.len() == 0 { return true }
+    let node = tb.adjusted_current()
+    let ns = tb.dom.namespace(node)
+    if ns == HTML_NS { return true }
+    if t.kind == TK_EOF { return true }
+    let key = tb.key_of(node)
+    if is_mathml_text_integration(key) {
+        if t.kind == TK_START && t.name != "mglyph" && t.name != "malignmark" { return true }
+        if t.kind == TK_CHAR { return true }
+    }
+    if key == "math annotation-xml" && t.kind == TK_START && t.name == "svg" { return true }
+    if is_html_integration(tb, node) && (t.kind == TK_START || t.kind == TK_CHAR) { return true }
+    false
+}
+
+fn is_breakout(t: TbToken) -> bool {
+    if tree_sets::is_foreign_breakout(t.name) { return true }
+    t.name == "font" && (t.has_attr("color") || t.has_attr("face") || t.has_attr("size"))
+}
+
+// Pops foreign elements until the current node is an HTML element or an integration point.
+fn pop_to_html_boundary(tb: TreeBuilder) {
+    tb.error("unexpected-html-element-in-foreign-content")
+    loop {
+        if tb.open.len() == 0 { break }
+        let cur = tb.current()
+        if tb.dom.namespace(cur) == HTML_NS { break }
+        if is_mathml_text_integration(tb.current_key()) || is_html_integration(tb, cur) { break }
+        tree_stack::pop_open(tb)
+    }
+}
+
+// Handles a token under the foreign content rules. Returns true when the token must then be processed by the
+// current insertion mode's rules (a breakout start tag, or an end tag that reached an HTML element).
+pub fn process(tb: TreeBuilder, t: TbToken) -> bool {
+    if t.kind == TK_CHAR {
+        let cls = char_class(t.data)
+        if cls == 1 {
+            tb.error("unexpected-null-character")
+            tree_insert::insert_text(tb, "\u{FFFD}")
+        } else {
+            tree_insert::insert_text(tb, t.data)
+            if cls == 2 { tb.frameset_ok = false }
+        }
+        return false
+    }
+    if t.kind == TK_COMMENT || t.kind == TK_PI {
+        tree_insert::insert_comment_or_pi(tb, t)
+        return false
+    }
+    if t.kind == TK_DOCTYPE {
+        tb.error("unexpected-doctype")
+        return false
+    }
+    if t.kind == TK_START {
+        if is_breakout(t) {
+            pop_to_html_boundary(tb)
+            return true
+        }
+        let adj = tb.adjusted_current()
+        let ns = tb.dom.namespace(adj)
+        let mut local = t.name
+        if ns == SVG_NS { local = svg_tag_name(local) }
+        tree_insert::insert_element_ns(tb, local, ns, foreign_attrs(t.attrs, ns))
+        if t.self_closing {
+            if t.name == "script" && ns == SVG_NS {
+                tb.ack = true
+                tree_stack::pop_open(tb)
+            } else {
+                tree_stack::pop_open(tb)
+                tb.ack = true
+            }
+        }
+        return false
+    }
+    // End tags.
+    if t.name == "br" || t.name == "p" {
+        pop_to_html_boundary(tb)
+        return true
+    }
+    if t.name == "script" && tb.current_key() == "svg script" {
+        tree_stack::pop_open(tb)
+        return false
+    }
+    let mut i = tb.open.len() as int - 1
+    if tb.dom.local_name(tb.open[i]).to_ascii_lowercase() != t.name { tb.error("unexpected-end-tag") }
+    while i > 0 {
+        tb.scan_steps += 1
+        let node = tb.open[i]
+        if tb.dom.local_name(node).to_ascii_lowercase() == t.name {
+            tree_stack::pop_until_node(tb, node)
+            return false
+        }
+        i -= 1
+        if tb.dom.namespace(tb.open[i]) == HTML_NS { return true }
+    }
+    false
+}

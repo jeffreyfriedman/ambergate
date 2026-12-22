@@ -1,0 +1,72 @@
+// Quirks mode detection from the DOCTYPE (WHATWG HTML 13.2.6.4.1) and what the mode changes in tree building.
+use crate::html::tree_quirks::doctype_mode
+use crate::html::tree_conformance::render_document
+use crate::html::parse
+
+fn mode_of(html: string) -> string {
+    let r = parse::parse_document(html)
+    r.dom.doc_mode(r.root)
+}
+
+@test
+fn html_doctype_is_no_quirks() {
+    assert_eq(mode_of("<!DOCTYPE html><p>"), "no-quirks")
+}
+
+@test
+fn missing_doctype_is_quirks() {
+    assert_eq(mode_of("<p>"), "quirks")
+}
+
+@test
+fn public_id_prefix_table_selects_quirks() {
+    assert_eq(mode_of("<!DOCTYPE html PUBLIC \"-//W3C//DTD HTML 3.2 Final//EN\">"), "quirks")
+    assert_eq(mode_of("<!DOCTYPE html PUBLIC \"-//IETF//DTD HTML//EN\">"), "quirks")
+    assert_eq(mode_of("<!DOCTYPE html PUBLIC \"-//W3C//DTD HTML 4.0 Transitional//EN\">"), "quirks")
+    assert_eq(mode_of("<!DOCTYPE html PUBLIC \"-//Microsoft//DTD Internet Explorer 3.0 HTML//EN\">"), "quirks")
+}
+
+@test
+fn public_id_matching_is_ascii_case_insensitive() {
+    assert_eq(mode_of("<!DOCTYPE html PUBLIC \"-//w3c//dtd html 3.2 final//en\">"), "quirks")
+}
+
+@test
+fn exact_public_ids_select_quirks() {
+    assert_eq(doctype_mode("html", true, "HTML", true, "", false, false), "quirks")
+    assert_eq(doctype_mode("html", true, "-//W3O//DTD W3 HTML Strict 3.0//EN//", true, "", false, false), "quirks")
+    assert_eq(doctype_mode("html", true, "-/W3C/DTD HTML 4.0 Transitional/EN", true, "", false, false), "quirks")
+}
+
+@test
+fn system_id_selects_quirks() {
+    assert_eq(doctype_mode("html", true, "", false, "http://www.ibm.com/data/dtd/v11/ibmxhtml1-transitional.dtd", true, false), "quirks")
+}
+
+@test
+fn html401_transitional_depends_on_the_system_id() {
+    let p = "-//W3C//DTD HTML 4.01 Transitional//EN"
+    assert_eq(doctype_mode("html", true, p, true, "", false, false), "quirks")
+    assert_eq(doctype_mode("html", true, p, true, "http://www.w3.org/TR/html4/loose.dtd", true, false), "limited-quirks")
+}
+
+@test
+fn xhtml_transitional_is_limited_quirks() {
+    assert_eq(doctype_mode("html", true, "-//W3C//DTD XHTML 1.0 Transitional//EN", true, "x", true, false), "limited-quirks")
+    assert_eq(doctype_mode("html", true, "-//W3C//DTD XHTML 1.0 Strict//EN", true, "x", true, false), "no-quirks")
+}
+
+@test
+fn wrong_name_or_force_quirks_is_quirks() {
+    assert_eq(doctype_mode("svg", true, "", false, "", false, false), "quirks")
+    assert_eq(doctype_mode("html", true, "", false, "", false, true), "quirks")
+    assert_eq(doctype_mode("", false, "", false, "", false, false), "quirks")
+}
+
+@test
+fn quirks_mode_lets_a_table_stay_inside_a_paragraph() {
+    let quirks = render_document("<p><table>")
+    let standards = render_document("<!DOCTYPE html><p><table>")
+    assert(quirks.contains("|     <p>\n|       <table>"), quirks)
+    assert(standards.contains("|     <p>\n|     <table>"), standards)
+}

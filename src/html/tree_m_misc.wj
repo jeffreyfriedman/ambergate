@@ -1,0 +1,192 @@
+// The remaining insertion modes (WHATWG HTML 13.2.6.4): text, in template, after body, in frameset, after
+// frameset, after after body and after after frameset.
+use crate::dom::node::*
+use crate::html::tree_driver
+use crate::html::tree_format
+use crate::html::tree_insert
+use crate::html::tree_m_body
+use crate::html::tree_m_early
+use crate::html::tree_reset
+use crate::html::tree_stack
+use crate::html::tree_state::*
+use crate::html::tree_token::*
+
+fn is_ws(t: TbToken) -> bool { t.kind == TK_CHAR && char_class(t.data) == 0 }
+
+pub fn text(tb: TreeBuilder, t: TbToken) {
+    if t.kind == TK_CHAR {
+        tree_insert::insert_text(tb, t.data)
+        return
+    }
+    if t.kind == TK_EOF {
+        tb.error("eof-in-text")
+        tree_stack::pop_open(tb)
+        tb.mode = tb.orig_mode
+        tree_driver::process_token(tb, t)
+        return
+    }
+    // The only end tags the tokenizer lets through in a text mode close the element.
+    tree_stack::pop_open(tb)
+    tb.mode = tb.orig_mode
+}
+
+fn set_template_mode(tb: TreeBuilder, mode: int) {
+    tb.template_modes.pop()
+    tb.template_modes.push(mode)
+    tb.mode = mode
+}
+
+pub fn in_template(tb: TreeBuilder, t: TbToken) {
+    if t.kind == TK_CHAR || t.kind == TK_COMMENT || t.kind == TK_PI || t.kind == TK_DOCTYPE {
+        tree_m_body::in_body(tb, t)
+        return
+    }
+    if t.kind == TK_START {
+        match t.name {
+            "base" | "basefont" | "bgsound" | "link" | "meta" | "noframes" | "script" | "style" | "template" | "title" => {
+                tree_m_early::in_head(tb, t)
+                return
+            },
+            "caption" | "colgroup" | "tbody" | "tfoot" | "thead" => {
+                set_template_mode(tb, IM_IN_TABLE)
+                tree_driver::process_token(tb, t)
+                return
+            },
+            "col" => {
+                set_template_mode(tb, IM_IN_COLUMN_GROUP)
+                tree_driver::process_token(tb, t)
+                return
+            },
+            "tr" => {
+                set_template_mode(tb, IM_IN_TABLE_BODY)
+                tree_driver::process_token(tb, t)
+                return
+            },
+            "td" | "th" => {
+                set_template_mode(tb, IM_IN_ROW)
+                tree_driver::process_token(tb, t)
+                return
+            },
+            _ => {
+                set_template_mode(tb, IM_IN_BODY)
+                tree_driver::process_token(tb, t)
+                return
+            },
+        }
+    }
+    if t.kind == TK_END {
+        if t.name == "template" { tree_m_early::in_head(tb, t) } else { tb.error("unexpected-end-tag") }
+        return
+    }
+    // End of file.
+    if tb.template_count == 0 {
+        tb.stopped = true
+        return
+    }
+    tb.error("eof-in-template")
+    tree_stack::pop_until_key(tb, "template")
+    tree_format::clear_to_last_marker(tb)
+    tb.template_modes.pop()
+    tree_reset::reset_insertion_mode(tb)
+    tree_driver::process_token(tb, t)
+}
+
+pub fn after_body(tb: TreeBuilder, t: TbToken) {
+    if is_ws(t) { tree_m_body::in_body(tb, t); return }
+    if t.kind == TK_COMMENT || t.kind == TK_PI {
+        tree_insert::insert_comment_or_pi_in(tb, tb.open[0], t)
+        return
+    }
+    if t.kind == TK_DOCTYPE { tb.error("unexpected-doctype"); return }
+    if t.is_start("html") { tree_m_body::in_body(tb, t); return }
+    if t.is_end("html") {
+        if tb.fragment {
+            tb.error("unexpected-end-tag")
+            return
+        }
+        tb.mode = IM_AFTER_AFTER_BODY
+        return
+    }
+    if t.kind == TK_EOF {
+        tb.stopped = true
+        return
+    }
+    tb.error("unexpected-token-after-body")
+    tb.mode = IM_IN_BODY
+    tree_driver::process_token(tb, t)
+}
+
+pub fn in_frameset(tb: TreeBuilder, t: TbToken) {
+    if is_ws(t) { tree_insert::insert_text(tb, t.data); return }
+    if t.kind == TK_COMMENT || t.kind == TK_PI { tree_insert::insert_comment_or_pi(tb, t); return }
+    if t.kind == TK_DOCTYPE { tb.error("unexpected-doctype"); return }
+    if t.is_start("html") { tree_m_body::in_body(tb, t); return }
+    if t.is_start("frameset") { tree_insert::insert_html_element(tb, t); return }
+    if t.is_end("frameset") {
+        if tb.open.len() == 1 {
+            tb.error("unexpected-end-tag")
+            return
+        }
+        tree_stack::pop_open(tb)
+        if !tb.fragment && tb.current_key() != "frameset" { tb.mode = IM_AFTER_FRAMESET }
+        return
+    }
+    if t.is_start("frame") {
+        tree_insert::insert_html_element(tb, t)
+        tree_stack::pop_open(tb)
+        tb.ack = true
+        return
+    }
+    if t.is_start("noframes") { tree_m_early::in_head(tb, t); return }
+    if t.kind == TK_EOF {
+        tb.stopped = true
+        return
+    }
+    tb.error("unexpected-token-in-frameset")
+}
+
+pub fn after_frameset(tb: TreeBuilder, t: TbToken) {
+    if is_ws(t) { tree_insert::insert_text(tb, t.data); return }
+    if t.kind == TK_COMMENT || t.kind == TK_PI { tree_insert::insert_comment_or_pi(tb, t); return }
+    if t.kind == TK_DOCTYPE { tb.error("unexpected-doctype"); return }
+    if t.is_start("html") { tree_m_body::in_body(tb, t); return }
+    if t.is_end("html") {
+        tb.mode = IM_AFTER_AFTER_FRAMESET
+        return
+    }
+    if t.is_start("noframes") { tree_m_early::in_head(tb, t); return }
+    if t.kind == TK_EOF {
+        tb.stopped = true
+        return
+    }
+    tb.error("unexpected-token-after-frameset")
+}
+
+pub fn after_after_body(tb: TreeBuilder, t: TbToken) {
+    if t.kind == TK_COMMENT || t.kind == TK_PI {
+        tree_insert::insert_comment_or_pi_in(tb, tb.doc, t)
+        return
+    }
+    if t.kind == TK_DOCTYPE || is_ws(t) || t.is_start("html") { tree_m_body::in_body(tb, t); return }
+    if t.kind == TK_EOF {
+        tb.stopped = true
+        return
+    }
+    tb.error("unexpected-token-after-body")
+    tb.mode = IM_IN_BODY
+    tree_driver::process_token(tb, t)
+}
+
+pub fn after_after_frameset(tb: TreeBuilder, t: TbToken) {
+    if t.kind == TK_COMMENT || t.kind == TK_PI {
+        tree_insert::insert_comment_or_pi_in(tb, tb.doc, t)
+        return
+    }
+    if t.kind == TK_DOCTYPE || is_ws(t) || t.is_start("html") { tree_m_body::in_body(tb, t); return }
+    if t.kind == TK_EOF {
+        tb.stopped = true
+        return
+    }
+    if t.is_start("noframes") { tree_m_early::in_head(tb, t); return }
+    tb.error("unexpected-token-after-frameset")
+}

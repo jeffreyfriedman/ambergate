@@ -1,0 +1,89 @@
+// Foster parenting (WHATWG HTML 13.2.6.1) and the table insertion modes.
+use crate::html::tree_conformance::render_document
+
+fn lines(v: Vec<string>) -> string { v.join("\n") }
+
+@test
+fn text_in_a_table_is_placed_before_the_table() {
+    assert_eq(render_document("<table>x<tr><td>y</td></tr></table>"), lines([
+        "| <html>", "|   <head>", "|   <body>",
+        "|     \"x\"",
+        "|     <table>", "|       <tbody>", "|         <tr>", "|           <td>", "|             \"y\"",
+    ]))
+}
+
+@test
+fn element_in_a_table_is_placed_before_the_table() {
+    assert_eq(render_document("<table><b>x</b><tr><td>y"), lines([
+        "| <html>", "|   <head>", "|   <body>",
+        "|     <b>", "|       \"x\"",
+        "|     <table>", "|       <tbody>", "|         <tr>", "|           <td>", "|             \"y\"",
+    ]))
+}
+
+@test
+fn whitespace_in_a_table_stays_in_the_table() {
+    assert_eq(render_document("<table> <tr><td>y"), lines([
+        "| <html>", "|   <head>", "|   <body>",
+        "|     <table>", "|       \" \"", "|       <tbody>", "|         <tr>", "|           <td>", "|             \"y\"",
+    ]))
+}
+
+@test
+fn foster_parenting_does_not_apply_inside_a_cell() {
+    assert_eq(render_document("<table><td><p>a<b>c"), lines([
+        "| <html>", "|   <head>", "|   <body>",
+        "|     <table>", "|       <tbody>", "|         <tr>", "|           <td>",
+        "|             <p>", "|               \"a\"", "|               <b>", "|                 \"c\"",
+    ]))
+}
+
+@test
+fn formatting_reconstructed_by_foster_text_lands_before_the_table() {
+    assert_eq(render_document("<b><table>x"), lines([
+        "| <html>", "|   <head>", "|   <body>",
+        "|     <b>", "|       \"x\"", "|       <table>",
+    ]))
+}
+
+@test
+fn foster_parenting_inside_a_template_uses_the_template_contents() {
+    assert_eq(render_document("<template><table>x</table></template>"), lines([
+        "| <html>", "|   <head>", "|     <template>", "|       content",
+        "|         \"x\"", "|         <table>", "|   <body>",
+    ]))
+}
+
+@test
+fn adoption_agency_inserts_at_the_foster_parent() {
+    assert_eq(render_document("<table><b><tr><td></b>x"), lines([
+        "| <html>", "|   <head>", "|   <body>",
+        "|     <b>", "|     <table>", "|       <tbody>", "|         <tr>", "|           <td>", "|             \"x\"",
+    ]))
+}
+
+@test
+fn table_sections_open_implicitly() {
+    assert_eq(render_document("<table><tr><td>1<td>2"), lines([
+        "| <html>", "|   <head>", "|   <body>",
+        "|     <table>", "|       <tbody>", "|         <tr>", "|           <td>", "|             \"1\"",
+        "|           <td>", "|             \"2\"",
+    ]))
+}
+
+@test
+fn colgroup_collects_cols() {
+    assert_eq(render_document("<table><col><col>"), lines([
+        "| <html>", "|   <head>", "|   <body>",
+        "|     <table>", "|       <colgroup>", "|         <col>", "|         <col>",
+    ]))
+}
+
+@test
+fn caption_closes_with_its_end_tag() {
+    assert_eq(render_document("<table><caption>c</caption><tr><td>d"), lines([
+        "| <html>", "|   <head>", "|   <body>",
+        "|     <table>", "|       <caption>", "|         \"c\"",
+        "|       <tbody>", "|         <tr>", "|           <td>", "|             \"d\"",
+    ]))
+}
