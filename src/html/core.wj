@@ -1,0 +1,376 @@
+// The tokenizer object: input, state, pending tokens and the primitive
+// operations the state modules are written against. No global state: every
+// tokenizer owns all of its data, so any number can run side by side.
+use crate::html::dispatch
+use crate::html::entities
+use crate::html::input
+use crate::html::state::State
+use crate::html::token::{Attribute, ParseError, Token}
+
+pub struct Tokenizer {
+    // Preprocessed input code points.
+    pub input: Vec<int>,
+    // Number of code points consumed. The virtual end-of-file counts as one.
+    pub pos: int,
+    // Highest pos already checked for input-stream errors.
+    pub seen: int,
+    pub state: State,
+    pub return_state: State,
+    pub allow_cdata: bool,
+    pub last_start_tag: string,
+    pub errors: Vec<ParseError>,
+    pub entity_blob: string,
+    // Tokens ready for the caller, and the character run being collected.
+    pub queue: Vec<Token>,
+    pub qhead: int,
+    pub chars: string,
+    pub finished: bool,
+    // Current tag token.
+    pub tag_is_end: bool,
+    pub tag_name: string,
+    pub tag_attrs: Vec<Attribute>,
+    pub tag_self_closing: bool,
+    // Current attribute.
+    pub attr_active: bool,
+    pub attr_dropped: bool,
+    pub attr_name: string,
+    pub attr_value: string,
+    // Current comment.
+    pub comment: string,
+    // Current processing instruction data.
+    pub pi_data: string,
+    pub pi_target: string,
+    // Current DOCTYPE.
+    pub d_name: string,
+    pub d_has_name: bool,
+    pub d_public: string,
+    pub d_has_public: bool,
+    pub d_system: string,
+    pub d_has_system: bool,
+    pub d_force_quirks: bool,
+    // Temporary buffer and character reference code.
+    pub temp: Vec<int>,
+    pub charref_code: int,
+}
+
+impl Tokenizer {
+    pub fn from_code_points(cps: Vec<int>) -> Tokenizer {
+        Tokenizer {
+            input: input::preprocess_code_points(cps),
+            pos: 0,
+            seen: 0,
+            state: State::Data,
+            return_state: State::Data,
+            allow_cdata: false,
+            last_start_tag: "",
+            errors: [],
+            entity_blob: entities::default_blob(),
+            queue: [],
+            qhead: 0,
+            chars: "",
+            finished: false,
+            tag_is_end: false,
+            tag_name: "",
+            tag_attrs: [],
+            tag_self_closing: false,
+            attr_active: false,
+            attr_dropped: false,
+            attr_name: "",
+            attr_value: "",
+            comment: "",
+            pi_data: "",
+            pi_target: "",
+            d_name: "",
+            d_has_name: false,
+            d_public: "",
+            d_has_public: false,
+            d_system: "",
+            d_has_system: false,
+            d_force_quirks: false,
+            temp: [],
+            charref_code: 0,
+        }
+    }
+
+    pub fn new(text: string) -> Tokenizer {
+        Tokenizer::from_code_points(input::preprocess(text).map(|c| c).collect())
+    }
+
+    // ---- API for the tree builder ----
+
+    // Switches the tokenizer state (for example to Rcdata after <title>).
+    pub fn set_state(self, s: State) { self.state = s }
+
+    // The tag name an "appropriate end tag" must match.
+    pub fn set_last_start_tag(self, name: string) { self.last_start_tag = name }
+
+    // True while the adjusted current node is outside the HTML namespace:
+    // enables <![CDATA[ sections.
+    pub fn set_allow_cdata(self, allow: bool) { self.allow_cdata = allow }
+
+    // Parse errors reported so far.
+    pub fn parse_errors(self) -> Vec<ParseError> { self.errors }
+
+    // The next token; EndOfFile forever once the input is exhausted.
+    pub fn next_token(self) -> Token {
+        loop {
+            if self.qhead < self.queue.len() as int {
+                let tok = self.queue[self.qhead]
+                self.qhead += 1
+                return tok
+            }
+            if self.finished {
+                return Token::EndOfFile
+            }
+            self.queue = []
+            self.qhead = 0
+            dispatch::step(self)
+        }
+    }
+
+    // ---- input ----
+
+    // Consumes the next code point; -1 at end of input.
+    pub fn consume(self) -> int {
+        let idx = self.pos
+        self.pos += 1
+        if idx >= self.input.len() as int { return -1 }
+        self.check_input(idx)
+        self.input[idx]
+    }
+
+    pub fn check_next_input(self) {
+        if self.pos < self.input.len() as int { self.check_input(self.pos) }
+    }
+
+    // Reports input-stream errors for the code point at idx the first time it is read.
+    fn check_input(self, idx: int) {
+        if idx >= self.seen {
+            self.seen = idx + 1
+            let c = self.input[idx]
+            if input::is_surrogate(c) { self.error_at("surrogate-in-input-stream", idx + 1) }
+            else if input::is_noncharacter(c) { self.error_at("noncharacter-in-input-stream", idx + 1) }
+            else if input::is_error_control(c) { self.error_at("control-character-in-input-stream", idx + 1) }
+        }
+    }
+
+    pub fn reconsume(self) { self.pos -= 1 }
+
+    // The code point `ahead` positions after the next one to consume, or -1.
+    pub fn peek(self, ahead: int) -> int {
+        let idx = self.pos + ahead
+        if idx >= self.input.len() as int { -1 } else { self.input[idx] }
+    }
+
+    // True when the upcoming input equals `text` (ASCII), optionally ignoring case.
+    pub fn looking_at(self, text: string, fold: bool) -> bool {
+        let mut i = 0
+        for ch in text.chars() {
+            let mut c = self.peek(i)
+            if c < 0 { return false }
+            if fold { c = input::to_lower(c) }
+            if c != (ch as int) { return false }
+            i += 1
+        }
+        true
+    }
+
+    pub fn skip(self, n: int) { self.pos += n }
+
+    // ---- errors ----
+
+    // Reports an error at the position of the most recently consumed code point.
+    pub fn error(self, code: string) { self.error_at(code, self.pos) }
+
+    // Reports an error positioned at the next code point (nothing consumed yet).
+    pub fn error_next(self, code: string) { self.error_at(code, self.pos + 1) }
+
+    fn error_at(self, code: string, consumed: int) {
+        let mut line = 1
+        let end = consumed - 1
+        let mut col = 1
+        let mut i = 0
+        let n = self.input.len() as int
+        while i < end && i < n {
+            let c = self.input[i]
+            if c == 10 {
+                line += 1
+                col = 1
+            } else if c >= 65536 {
+                // Columns count UTF-16 code units, as the conformance data does.
+                col += 2
+            } else {
+                col += 1
+            }
+            i += 1
+        }
+        if end > n { col += end - n }
+        self.errors.push(ParseError { code: code, line: line, col: col })
+    }
+
+    // ---- character output ----
+
+    pub fn emit_char(self, c: int) {
+        self.chars.push(input::cp_char(c))
+    }
+
+    pub fn emit_str(self, s: string) {
+        self.chars += s
+    }
+
+    // Emits the temporary buffer as character tokens.
+    pub fn emit_temp(self) {
+        for c in self.temp { self.chars.push(input::cp_char(c)) }
+    }
+
+    fn flush_chars(self) {
+        if self.chars.len() > 0 {
+            self.queue.push(Token::Character(self.chars))
+            self.chars = ""
+        }
+    }
+
+    pub fn emit_eof(self) {
+        self.flush_chars()
+        self.finished = true
+    }
+
+    // ---- tag tokens ----
+
+    pub fn begin_tag(self, is_end: bool) {
+        self.tag_is_end = is_end
+        self.tag_name = ""
+        self.tag_attrs = []
+        self.tag_self_closing = false
+        self.attr_active = false
+        self.attr_dropped = false
+    }
+
+    pub fn tag_name_push(self, c: int) { self.tag_name.push(input::cp_char(c)) }
+
+    pub fn is_appropriate_end_tag(self) -> bool {
+        self.tag_is_end && self.tag_name == self.last_start_tag
+    }
+
+    pub fn begin_attr(self) {
+        self.commit_attr()
+        self.attr_active = true
+        self.attr_dropped = false
+        self.attr_name = ""
+        self.attr_value = ""
+    }
+
+    pub fn attr_name_push(self, c: int) { self.attr_name.push(input::cp_char(c)) }
+    pub fn attr_value_push(self, c: int) { self.attr_value.push(input::cp_char(c)) }
+
+    // Called whenever the attribute name state is left: drops duplicates.
+    pub fn leave_attr_name(self) {
+        if !self.attr_active { return }
+        for a in self.tag_attrs {
+            if a.name == self.attr_name {
+                self.error("duplicate-attribute")
+                self.attr_dropped = true
+                return
+            }
+        }
+    }
+
+    fn commit_attr(self) {
+        if self.attr_active && !self.attr_dropped {
+            self.tag_attrs.push(Attribute { name: self.attr_name, value: self.attr_value })
+        }
+        self.attr_active = false
+    }
+
+    pub fn emit_tag(self) {
+        self.commit_attr()
+        self.flush_chars()
+        if self.tag_is_end {
+            if self.tag_attrs.len() > 0 { self.error("end-tag-with-attributes") }
+            if self.tag_self_closing { self.error("end-tag-with-trailing-solidus") }
+            self.queue.push(Token::EndTag {
+                name: self.tag_name,
+                attributes: self.tag_attrs,
+                self_closing: self.tag_self_closing,
+            })
+        } else {
+            self.last_start_tag = self.tag_name
+            self.queue.push(Token::StartTag {
+                name: self.tag_name,
+                attributes: self.tag_attrs,
+                self_closing: self.tag_self_closing,
+            })
+        }
+        self.tag_attrs = []
+    }
+
+    // ---- comments ----
+
+    pub fn begin_comment(self, initial: string) { self.comment = initial }
+    pub fn comment_push(self, c: int) { self.comment.push(input::cp_char(c)) }
+
+    pub fn emit_comment(self) {
+        self.flush_chars()
+        self.queue.push(Token::Comment(self.comment))
+        self.comment = ""
+    }
+
+    pub fn emit_pi(self, target: string) {
+        self.flush_chars()
+        self.queue.push(Token::ProcessingInstruction { target: target, data: self.pi_data })
+        self.pi_data = ""
+    }
+
+    // "Convert the temporary buffer to a comment": "?" plus the buffer.
+    pub fn temp_to_comment(self) {
+        let mut s = "?"
+        for c in self.temp { s.push(input::cp_char(c)) }
+        self.begin_comment(s)
+    }
+
+    // ---- DOCTYPE ----
+
+    pub fn begin_doctype(self) {
+        self.d_name = ""
+        self.d_has_name = false
+        self.d_public = ""
+        self.d_has_public = false
+        self.d_system = ""
+        self.d_has_system = false
+        self.d_force_quirks = false
+    }
+
+    pub fn emit_doctype(self) {
+        self.flush_chars()
+        let name = if self.d_has_name { Some(self.d_name) } else { None }
+        let public_id = if self.d_has_public { Some(self.d_public) } else { None }
+        let system_id = if self.d_has_system { Some(self.d_system) } else { None }
+        self.queue.push(Token::Doctype {
+            name: name,
+            public_id: public_id,
+            system_id: system_id,
+            force_quirks: self.d_force_quirks,
+        })
+    }
+
+    // ---- character references ----
+
+    pub fn in_attribute_value(self) -> bool {
+        match self.return_state {
+            State::AttributeValueDoubleQuoted => true,
+            State::AttributeValueSingleQuoted => true,
+            State::AttributeValueUnquoted => true,
+            _ => false,
+        }
+    }
+
+    // Emits one code point to wherever the pending reference belongs.
+    pub fn flush_code_point(self, c: int) {
+        if self.in_attribute_value() { self.attr_value_push(c) } else { self.emit_char(c) }
+    }
+
+    // "Flush code points consumed as a character reference" for the temp buffer.
+    pub fn flush_temp(self) {
+        for c in self.temp { self.flush_code_point(c) }
+    }
+}

@@ -1,0 +1,239 @@
+// Bogus comment, markup declaration open and comment states (13.2.5.41 - 13.2.5.52).
+use crate::html::core::Tokenizer
+use crate::html::state::State
+
+pub fn bogus_comment(t: Tokenizer) {
+    let c = t.consume()
+    if c == 62 {
+        t.state = State::Data
+        t.emit_comment()
+    } else if c < 0 {
+        t.emit_comment()
+        t.emit_eof()
+    } else if c == 0 {
+        t.error("unexpected-null-character")
+        t.comment_push(65533)
+    } else {
+        t.comment_push(c)
+    }
+}
+
+pub fn markup_declaration_open(t: Tokenizer) {
+    if t.looking_at("--", false) {
+        t.skip(2)
+        t.begin_comment("")
+        t.state = State::CommentStart
+    } else if t.looking_at("doctype", true) {
+        t.skip(7)
+        t.state = State::Doctype
+    } else if t.looking_at("[CDATA[", false) {
+        t.skip(7)
+        if t.allow_cdata {
+            t.state = State::CdataSection
+        } else {
+            t.error("cdata-in-html-content")
+            t.begin_comment("[CDATA[")
+            t.state = State::BogusComment
+        }
+    } else {
+        // The next character is examined here, so its input-stream error comes first.
+        t.check_next_input()
+        t.error_next("incorrectly-opened-comment")
+        t.begin_comment("")
+        t.state = State::BogusComment
+    }
+}
+
+pub fn comment_start(t: Tokenizer) {
+    let c = t.consume()
+    if c == 45 {
+        t.state = State::CommentStartDash
+    } else if c == 62 {
+        t.error("abrupt-closing-of-empty-comment")
+        t.state = State::Data
+        t.emit_comment()
+    } else {
+        t.reconsume()
+        t.state = State::Comment
+    }
+}
+
+pub fn comment_start_dash(t: Tokenizer) {
+    let c = t.consume()
+    if c == 45 {
+        t.state = State::CommentEnd
+    } else if c == 62 {
+        t.error("abrupt-closing-of-empty-comment")
+        t.state = State::Data
+        t.emit_comment()
+    } else if c < 0 {
+        t.error("eof-in-comment")
+        t.emit_comment()
+        t.emit_eof()
+    } else {
+        t.comment_push(45)
+        t.reconsume()
+        t.state = State::Comment
+    }
+}
+
+pub fn comment(t: Tokenizer) {
+    let c = t.consume()
+    if c == 60 {
+        t.comment_push(c)
+        t.state = State::CommentLessThanSign
+    } else if c == 45 {
+        t.state = State::CommentEndDash
+    } else if c == 0 {
+        t.error("unexpected-null-character")
+        t.comment_push(65533)
+    } else if c < 0 {
+        t.error("eof-in-comment")
+        t.emit_comment()
+        t.emit_eof()
+    } else {
+        t.comment_push(c)
+    }
+}
+
+pub fn comment_less_than_sign(t: Tokenizer) {
+    let c = t.consume()
+    if c == 33 {
+        t.comment_push(c)
+        t.state = State::CommentLessThanSignBang
+    } else if c == 60 {
+        t.comment_push(c)
+    } else {
+        t.reconsume()
+        t.state = State::Comment
+    }
+}
+
+pub fn comment_less_than_sign_bang(t: Tokenizer) {
+    let c = t.consume()
+    if c == 45 {
+        t.state = State::CommentLessThanSignBangDash
+    } else {
+        t.reconsume()
+        t.state = State::Comment
+    }
+}
+
+pub fn comment_less_than_sign_bang_dash(t: Tokenizer) {
+    let c = t.consume()
+    if c == 45 {
+        t.state = State::CommentLessThanSignBangDashDash
+    } else {
+        t.reconsume()
+        t.state = State::CommentEndDash
+    }
+}
+
+pub fn comment_less_than_sign_bang_dash_dash(t: Tokenizer) {
+    let c = t.consume()
+    if c == 62 || c < 0 {
+        t.reconsume()
+        t.state = State::CommentEnd
+    } else {
+        t.error("nested-comment")
+        t.reconsume()
+        t.state = State::CommentEnd
+    }
+}
+
+pub fn comment_end_dash(t: Tokenizer) {
+    let c = t.consume()
+    if c == 45 {
+        t.state = State::CommentEnd
+    } else if c < 0 {
+        t.error("eof-in-comment")
+        t.emit_comment()
+        t.emit_eof()
+    } else {
+        t.comment_push(45)
+        t.reconsume()
+        t.state = State::Comment
+    }
+}
+
+pub fn comment_end(t: Tokenizer) {
+    let c = t.consume()
+    if c == 62 {
+        t.state = State::Data
+        t.emit_comment()
+    } else if c == 33 {
+        t.state = State::CommentEndBang
+    } else if c == 45 {
+        t.comment_push(45)
+    } else if c < 0 {
+        t.error("eof-in-comment")
+        t.emit_comment()
+        t.emit_eof()
+    } else {
+        t.comment_push(45)
+        t.comment_push(45)
+        t.reconsume()
+        t.state = State::Comment
+    }
+}
+
+pub fn comment_end_bang(t: Tokenizer) {
+    let c = t.consume()
+    if c == 45 {
+        t.comment_push(45)
+        t.comment_push(45)
+        t.comment_push(33)
+        t.state = State::CommentEndDash
+    } else if c == 62 {
+        t.error("incorrectly-closed-comment")
+        t.state = State::Data
+        t.emit_comment()
+    } else if c < 0 {
+        t.error("eof-in-comment")
+        t.emit_comment()
+        t.emit_eof()
+    } else {
+        t.comment_push(45)
+        t.comment_push(45)
+        t.comment_push(33)
+        t.reconsume()
+        t.state = State::Comment
+    }
+}
+
+// CDATA section states (13.2.5.69 - 13.2.5.71).
+pub fn cdata_section(t: Tokenizer) {
+    let c = t.consume()
+    if c == 93 {
+        t.state = State::CdataSectionBracket
+    } else if c < 0 {
+        t.error("eof-in-cdata")
+        t.emit_eof()
+    } else {
+        t.emit_char(c)
+    }
+}
+
+pub fn cdata_section_bracket(t: Tokenizer) {
+    let c = t.consume()
+    if c == 93 {
+        t.state = State::CdataSectionEnd
+    } else {
+        t.emit_char(93)
+        t.reconsume()
+        t.state = State::CdataSection
+    }
+}
+
+pub fn cdata_section_end(t: Tokenizer) {
+    let c = t.consume()
+    if c == 93 {
+        t.emit_char(93)
+    } else if c == 62 {
+        t.state = State::Data
+    } else {
+        t.emit_str("]]")
+        t.reconsume()
+        t.state = State::CdataSection
+    }
+}
