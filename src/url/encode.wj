@@ -1,0 +1,119 @@
+// Percent-encode sets, percent-encode and percent-decode (WHATWG URL Standard section 1.3).
+use crate::url::codepoints::utf8_encode
+use crate::url::codepoints::utf8_decode
+use crate::url::codepoints::pct_byte
+use crate::url::codepoints::is_hex
+use crate::url::codepoints::hex_value
+use crate::url::codepoints::cp_str
+
+/// Which percent-encode set to use. One closed enum, so every set is defined in one place.
+pub enum EncodeSet {
+    C0Control,
+    Fragment,
+    Query,
+    SpecialQuery,
+    Path,
+    Userinfo,
+    Component,
+    FormUrlencoded,
+}
+
+pub fn in_c0_control_set(c: int) -> bool {
+    c <= 31 || c > 126
+}
+
+pub fn in_fragment_set(c: int) -> bool {
+    // C0 control, space, ", <, >, `
+    in_c0_control_set(c) || c == 32 || c == 34 || c == 60 || c == 62 || c == 96
+}
+
+pub fn in_query_set(c: int) -> bool {
+    // C0 control, space, ", #, <, >
+    in_c0_control_set(c) || c == 32 || c == 34 || c == 35 || c == 60 || c == 62
+}
+
+pub fn in_special_query_set(c: int) -> bool {
+    in_query_set(c) || c == 39
+}
+
+pub fn in_path_set(c: int) -> bool {
+    // query set + ?, ^, `, {, }
+    in_query_set(c) || c == 63 || c == 94 || c == 96 || c == 123 || c == 125
+}
+
+pub fn in_userinfo_set(c: int) -> bool {
+    // path set + /, :, ;, =, @, [ to ^, |
+    in_path_set(c) || c == 47 || c == 58 || c == 59 || c == 61 || c == 64 || (c >= 91 && c <= 94) || c == 124
+}
+
+pub fn in_component_set(c: int) -> bool {
+    // userinfo set + $ to &, +, ,
+    in_userinfo_set(c) || (c >= 36 && c <= 38) || c == 43 || c == 44
+}
+
+pub fn in_form_urlencoded_set(c: int) -> bool {
+    // component set + !, ' to ), ~
+    in_component_set(c) || c == 33 || (c >= 39 && c <= 41) || c == 126
+}
+
+pub fn in_set(set: EncodeSet, c: int) -> bool {
+    match set {
+        EncodeSet::C0Control => in_c0_control_set(c),
+        EncodeSet::Fragment => in_fragment_set(c),
+        EncodeSet::Query => in_query_set(c),
+        EncodeSet::SpecialQuery => in_special_query_set(c),
+        EncodeSet::Path => in_path_set(c),
+        EncodeSet::Userinfo => in_userinfo_set(c),
+        EncodeSet::Component => in_component_set(c),
+        EncodeSet::FormUrlencoded => in_form_urlencoded_set(c),
+    }
+}
+
+/// UTF-8 percent-encode one code point with the given set.
+pub fn percent_encode_cp(c: int, set: EncodeSet) -> string {
+    if c < 128 && !in_set(set, c) {
+        return cp_str(c)
+    }
+    let mut out = ""
+    for b in utf8_encode(c) {
+        out += pct_byte(b)
+    }
+    out
+}
+
+pub fn percent_encode_cps(cps: Vec<int>, set: EncodeSet) -> string {
+    let mut out = ""
+    for c in cps {
+        out += percent_encode_cp(c, set)
+    }
+    out
+}
+
+/// Percent-decode a byte sequence (WHATWG: "percent-decode").
+pub fn percent_decode_bytes(bytes: Vec<int>) -> Vec<int> {
+    let mut out: Vec<int> = []
+    let n = bytes.len()
+    let mut i = 0
+    while i < n {
+        let b = bytes[i]
+        if b == 37 && i + 2 < n && is_hex(bytes[i + 1]) && is_hex(bytes[i + 2]) {
+            out.push(hex_value(bytes[i + 1]) * 16 + hex_value(bytes[i + 2]))
+            i += 3
+        } else {
+            out.push(b)
+            i += 1
+        }
+    }
+    out
+}
+
+/// Percent-decode a code point string: UTF-8 encode, decode %XX, UTF-8 decode again.
+pub fn percent_decode_cps(cps: Vec<int>) -> Vec<int> {
+    let mut bytes: Vec<int> = []
+    for c in cps {
+        for b in utf8_encode(c) {
+            bytes.push(b)
+        }
+    }
+    utf8_decode(percent_decode_bytes(bytes))
+}

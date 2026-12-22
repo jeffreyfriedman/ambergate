@@ -1,0 +1,32 @@
+// Prints every failing WPT URL case and the pass/total lines; exits 1 when data cannot be read.
+// Run from the repo root after tools/fetch-conformance.sh: wj run --interpret scripts/wpt_url.wj
+use std::process
+use crate::url::conformance::urltestdata_report
+use crate::url::conformance::setters_report
+use crate::url::conformance::toascii_report
+use crate::url::conformance::Report
+
+fn show(name: string, res: Result<Report, string>) -> bool {
+    match res {
+        Ok(r) => {
+            for f in r.failures {
+                println("FAIL ${f}")
+            }
+            println("WPT ${name}: ${r.passed}/${r.total}")
+            true
+        },
+        Err(e) => {
+            println("error: ${name}: ${e}")
+            false
+        },
+    }
+}
+
+fn main() {
+    let a = show("urltestdata", urltestdata_report())
+    let b = show("setters_tests", setters_report())
+    let c = show("toascii", toascii_report())
+    if !(a && b && c) {
+        process.exit(1)
+    }
+}

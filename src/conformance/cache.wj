@@ -1,0 +1,60 @@
+// Resolves where a conformance suite's data lives. The one source of each pin is tools/fetch-conformance.sh; this
+// module reads the pin from there and returns the directory for exactly that pin, never "whichever is cached".
+// It lets every suite (url, html, later css) share one rule and one error message.
+use std::fs
+
+pub const FETCH_SCRIPT: string = "tools/fetch-conformance.sh"
+pub const CACHE_ROOT: string = ".cache/conformance"
+
+/// The pinned commit for `suite` ("wpt", "html5lib"): the value of the script's `<SUITE...>_COMMIT="..."` line.
+pub fn pin_in(script_text: string, suite: string) -> Option<string> {
+    let prefix = suite.to_lowercase()
+    for line in script_text.lines() {
+        let l = line.trim()
+        let eq = match l.find("_COMMIT=\"") {
+            Some(i) => i,
+            None => continue,
+        }
+        if !l[0..eq].to_lowercase().starts_with(prefix) {
+            continue
+        }
+        let rest = l[eq + 9..]
+        match rest.find("\"") {
+            Some(end) => {
+                if end > 0 { return Some(rest[0..end]) }
+            },
+            None => {},
+        }
+    }
+    None
+}
+
+/// The data directory for `suite` at its pin, read from `script` and looked up under `cache_root`. An error names
+/// the fetch command when the pin is unknown or that exact directory is missing or unfinished.
+pub fn suite_dir_in(script: string, cache_root: string, suite: string) -> Result<string, string> {
+    let fetch = "run ${FETCH_SCRIPT} ${suite}"
+    let text = match fs::read_to_string(script) {
+        Ok(t) => t,
+        Err(e) => return Err("cannot read ${script}: ${e}"),
+    }
+    let pin = match pin_in(text, suite) {
+        Some(p) => p,
+        None => return Err("${script} has no pin for suite ${suite}"),
+    }
+    let dir = "${cache_root}/${suite_cache_name(suite)}/${pin}"
+    if fs::exists("${dir}/.complete") {
+        Ok(dir)
+    } else {
+        Err("conformance data for ${suite} at pin ${pin} is not fetched: ${fetch}")
+    }
+}
+
+/// The directory name the fetch script uses under the cache root for a suite.
+pub fn suite_cache_name(suite: string) -> string {
+    if suite == "html5lib" { "html5lib-tests" } else { suite }
+}
+
+/// The data directory for `suite` in this clone.
+pub fn suite_dir(suite: string) -> Result<string, string> {
+    suite_dir_in(FETCH_SCRIPT, CACHE_ROOT, suite)
+}

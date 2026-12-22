@@ -1,0 +1,47 @@
+use crate::url::codepoints::to_cps
+use crate::url::codepoints::from_cps
+use crate::url::punycode
+use crate::url::idna::domain_to_ascii_str
+
+fn enc(s: string) -> string {
+    match punycode::encode(to_cps(s)) {
+        Ok(v) => from_cps(v),
+        Err(e) => "ERR ${e}",
+    }
+}
+
+fn dec(s: string) -> string {
+    match punycode::decode(to_cps(s)) {
+        Ok(v) => from_cps(v),
+        Err(e) => "ERR ${e}",
+    }
+}
+
+@test
+fn test_rfc3492_vectors() {
+    assert_eq(enc("bücher"), "bcher-kva")
+    assert_eq(enc("münchen"), "mnchen-3ya")
+    assert_eq(enc("日本語"), "wgv71a119e")
+    assert_eq(enc("他们为什么不说中文"), "ihqwcrb4cv8a8dqg056pqjye")
+    assert_eq(enc("ليهمابتكلموشعربي؟"), "egbpdaj6bu4bxfgehfvwxn")
+    assert_eq(dec("bcher-kva"), "bücher")
+    assert_eq(dec("ihqwcrb4cv8a8dqg056pqjye"), "他们为什么不说中文")
+    assert_eq(dec("wgv71a119e"), "日本語")
+}
+
+@test
+fn test_decode_errors() {
+    assert(dec("a-").len() > 0)
+    assert_eq(dec("!"), "ERR punycode: bad digit")
+}
+
+@test
+fn test_domain_to_ascii() {
+    assert_eq(domain_to_ascii_str("Example.COM") ?? "FAIL", "example.com")
+    assert_eq(domain_to_ascii_str("faß.de") ?? "FAIL", "xn--fa-hia.de")
+    assert_eq(domain_to_ascii_str("日本語.jp") ?? "FAIL", "xn--wgv71a119e.jp")
+    assert_eq(domain_to_ascii_str("ＥＸＡＭＰＬＥ。ＣＯＭ") ?? "FAIL", "example.com")
+    assert_eq(domain_to_ascii_str("xn--mnchen-3ya.de") ?? "FAIL", "xn--mnchen-3ya.de")
+    assert_eq(domain_to_ascii_str("xn--a") ?? "FAIL", "FAIL")
+    assert_eq(domain_to_ascii_str("") ?? "FAIL", "FAIL")
+}
