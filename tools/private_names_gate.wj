@@ -10,6 +10,10 @@
 // hex digits only), exactly as that regex reads, so an upper-case near miss is not an id. It runs on every invocation,
 // including with an empty AMBERGATE_DENYLIST.
 //
+// Denylist format, one term per line: [w!]<separator chars>:<piece>|<piece>|... A term matches, case-insensitively,
+// when its pieces appear in order, adjacent or separated by exactly one of its separator chars. The optional `w!`
+// prefix makes the term whole-word: the match must have no [a-z0-9_] character right before or right after it.
+//
 // Exit: 0 clean (or the denylist part skipped on a fork pull request), 1 any hit or a failed self-test,
 // 2 no denylist terms (outside a fork pull request) or no files. A tracker hit outranks the empty-denylist exit 2.
 use std::env
@@ -20,14 +24,21 @@ use std::strings
 struct Term {
     seps: string,
     pieces: Vec<string>,
+    word: bool,
 }
+
+const WORD_CHARS: string = "abcdefghijklmnopqrstuvwxyz0123456789_"
 
 fn parse_patterns(text: string) -> Vec<Term> {
     let mut terms: Vec<Term> = Vec::new()
     for raw in strings.split_lines(text) {
-        let line = strings.trim(raw)
+        let mut line = strings.trim(raw)
         if line.len() == 0 || strings.starts_with(line, "#") {
             continue
+        }
+        let word = strings.starts_with(line, "w!")
+        if word {
+            line = strings.substring(line, 2, line.len())
         }
         let parts = strings.split(line, ":")
         if parts.len() != 2 {
@@ -38,7 +49,7 @@ fn parse_patterns(text: string) -> Vec<Term> {
         for p in strings.split(parts[1], "|") {
             pieces.push(strings.to_lower(p))
         }
-        terms.push(Term { seps: seps, pieces: pieces })
+        terms.push(Term { seps: seps, pieces: pieces, word: word })
     }
     terms
 }
@@ -57,10 +68,10 @@ fn match_from(term: Term, hay: Vec<string>, idx: int, pos: int) -> bool {
         }
         i = i + 1
     }
-    if idx + 1 == term.pieces.len() {
-        return true
-    }
     let after = pos + n
+    if idx + 1 == term.pieces.len() {
+        return !term.word || after >= hay.len() || !strings.contains(WORD_CHARS, hay[after])
+    }
     if match_from(term, hay, idx + 1, after) {
         return true
     }
@@ -80,7 +91,8 @@ fn first_hit(terms: Vec<Term>, text: string) -> int {
             let first = strings.chars(term.pieces[0])[0]
             let mut pos = 0
             while pos < hay.len() {
-                if hay[pos] == first && match_from(term, hay, 0, pos) {
+                let bounded = !term.word || pos == 0 || !strings.contains(WORD_CHARS, hay[pos - 1])
+                if hay[pos] == first && bounded && match_from(term, hay, 0, pos) {
                     return line_no
                 }
                 pos = pos + 1
@@ -154,8 +166,43 @@ fn tracker_self_test() -> int {
     failures
 }
 
+// The `w!` whole-word flag, on made-up terms so it runs without the denylist: an unflagged line parses as before, a
+// flagged term inside a word passes and the same term as a whole word is caught, while an unflagged term inside a word
+// is still caught.
+fn word_flag_self_test() -> int {
+    let mut failures = 0
+    let terms = parse_patterns("w!:qu|ax\n-_:zo|rp")
+    if terms.len() != 2 || !terms[0].word || terms[0].seps != "" || terms[1].word || terms[1].seps != "-_" {
+        println("self-test FAIL: the w! flag or an unflagged line parsed wrongly")
+        return failures + 1
+    }
+    let flagged = [terms[0]]
+    let strict = [terms[1]]
+    let caught = ["see quax here", "QUAX", "(quax)", "a.quax-b", "quax"]
+    for t in caught {
+        if first_hit(flagged, t) != 1 {
+            println("self-test FAIL: whole-word term not caught as a whole word: ${t}")
+            failures = failures + 1
+        }
+    }
+    let passed = ["squaxy", "quaxes", "xquax", "my_quax", "quax_id", "quax9", "2quax"]
+    for t in passed {
+        if first_hit(flagged, t) != 0 {
+            println("self-test FAIL: whole-word term caught inside a word: ${t}")
+            failures = failures + 1
+        }
+    }
+    for t in ["xzorpx", "my_zo-rpy", "ZO_RP"] {
+        if first_hit(strict, t) != 1 {
+            println("self-test FAIL: unflagged term not caught inside a word: ${t}")
+            failures = failures + 1
+        }
+    }
+    failures
+}
+
 fn self_test(terms: Vec<Term>) -> int {
-    let mut failures = tracker_self_test()
+    let mut failures = tracker_self_test() + word_flag_self_test()
     let clean = "An agent-first browser engine: ports, a staged pipeline, an embedded database adapter.\nshipping on time, a duel of wits"
     if first_hit(terms, clean) != 0 {
         println("self-test FAIL: clean text flagged")
@@ -167,6 +214,10 @@ fn self_test(terms: Vec<Term>) -> int {
         let joined = strings.join(term.pieces, "")
         if first_hit(terms, "line one\nsee " + strings.to_upper(joined) + " here") != 2 {
             println("self-test FAIL: adjacent form of term ${index} not caught on line 2")
+            failures = failures + 1
+        }
+        if term.word && first_hit([term], "zq" + joined + "qz") != 0 {
+            println("self-test FAIL: whole-word term ${index} caught inside a word")
             failures = failures + 1
         }
         if term.seps.len() > 0 {
