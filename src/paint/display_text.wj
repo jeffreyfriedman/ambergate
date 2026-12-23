@@ -48,6 +48,9 @@ pub fn parse_color(s: string) -> int {
 /// dimension. With every number bounded, a product or sum of two of them (width * height, x + w) cannot overflow.
 pub const MAX_NUMBER: int = 2147483647
 
+/// The largest text size the text form accepts, in pixels per em (the same limit the rasterizer applies).
+pub const MAX_TEXT_PX: int = 1024
+
 fn num(s: string) -> Option<int> {
     match s.parse::<int>() {
         Ok(v) => Some(v),
@@ -79,7 +82,12 @@ pub fn parse_display_list(text: string) -> ParsedList {
             let mut k = 1
             while k <= 4 {
                 match num(words[k]) {
-                    Some(v) => vals.push(v),
+                    Some(v) => {
+                        if v > MAX_NUMBER || v < -MAX_NUMBER {
+                            return ParsedList { list: list, error: "${at}number out of range `${words[k]}`" }
+                        }
+                        vals.push(v)
+                    },
                     None => return ParsedList { list: list, error: "${at}bad number `${words[k]}`" },
                 }
                 k += 1
@@ -89,6 +97,9 @@ pub fn parse_display_list(text: string) -> ParsedList {
             while j < words.len() as int {
                 body.push(words[j])
                 j += 1
+            }
+            if vals[2] > MAX_TEXT_PX {
+                return ParsedList { list: list, error: "${at}text size ${vals[2]} is above the limit of ${MAX_TEXT_PX} pixels" }
             }
             list.items.push(DisplayItem::Text { x: vals[0], y: vals[1], size64: vals[2] * 64, color: color, font: vals[3], text: body.join(" ") })
             continue

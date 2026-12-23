@@ -18,17 +18,29 @@ pub fn empty_outline() -> Outline {
 
 /// Composite nesting deeper than this is treated as a cycle and dropped.
 pub const MAX_DEPTH: int = 8
-/// The most points one glyph may hold (the `maxp` limit is 65535).
+/// The most points one glyph may hold (the `maxp` limit is 65535), counted across every component of a composite.
 pub const MAX_POINTS: int = 65535
+/// The most components one glyph may visit in total, counted across every nesting level. Real composites hold a
+/// handful; a glyph that lists itself, or fans out, reaches this budget at once and is refused.
+pub const MAX_COMPONENTS: int = 256
 
+/// The work budget shared by one `glyph_outline` call: components visited, points produced, and 1 once refused.
+fn new_budget() -> Vec<int> {
+    [0, 0, 0]
+}
+
+/// The outline of glyph `gid`. A glyph that is malformed or over budget (too many components or points in total) has
+/// no outline: the result is empty, as for a missing glyph.
 pub fn glyph_outline(f: Font, gid: int) -> Outline {
     let mut out = empty_outline()
-    load(f, gid, 0, out)
+    let budget = new_budget()
+    load(f, gid, 0, out, budget)
+    if budget[2] != 0 { return empty_outline() }
     out
 }
 
-fn load(f: Font, gid: int, depth: int, out: Outline) {
-    if depth > MAX_DEPTH { return }
+fn load(f: Font, gid: int, depth: int, out: Outline, budget: Vec<int>) {
+    if depth > MAX_DEPTH || budget[2] != 0 { return }
     let r = glyph_range(f, gid)
     let start = r[0]
     let end = r[1]
@@ -36,13 +48,13 @@ fn load(f: Font, gid: int, depth: int, out: Outline) {
     let d = f.data
     let contours = i16_at(d, start)
     if contours >= 0 {
-        load_simple(d, start, end, contours, out)
+        load_simple(d, start, end, contours, out, budget)
     } else {
-        load_composite(f, start, end, depth, out)
+        load_composite(f, start, end, depth, out, budget)
     }
 }
 
-fn load_simple(d: Vec<int>, start: int, end: int, contours: int, out: Outline) {
+fn load_simple(d: Vec<int>, start: int, end: int, contours: int, out: Outline, budget: Vec<int>) {
     if contours == 0 { return }
     let mut p = start + 10
     let base = out.xs.len() as int
@@ -53,8 +65,19 @@ fn load_simple(d: Vec<int>, start: int, end: int, contours: int, out: Outline) {
         p += 2
         c += 1
     }
+    // The contour ends must strictly increase; the last one then sets the point count, so every end is in range.
+    let mut c2 = 1
+    while c2 < contours {
+        if ends[c2] <= ends[c2 - 1] { return }
+        c2 += 1
+    }
     let n = ends[contours - 1] + 1
     if n <= 0 || n > MAX_POINTS || p + 2 > end { return }
+    budget[1] = budget[1] + n
+    if budget[1] > MAX_POINTS {
+        budget[2] = 1
+        return
+    }
     let instr = u16_at(d, p)
     p += 2 + instr
     // Flags: bit 0 on-curve, 1 x is one byte, 2 y is one byte, 3 repeat, 4 x same-or-positive, 5 y same-or-positive.
@@ -123,13 +146,18 @@ fn f2dot14(d: Vec<int>, i: int) -> int {
     i16_at(d, i)
 }
 
-fn load_composite(f: Font, start: int, end: int, depth: int, out: Outline) {
+fn load_composite(f: Font, start: int, end: int, depth: int, out: Outline, budget: Vec<int>) {
     let d = f.data
     let mut p = start + 10
     let mut more = true
     let mut count = 0
     while more && p + 4 <= end && count < 64 {
         count += 1
+        budget[0] = budget[0] + 1
+        if budget[0] > MAX_COMPONENTS {
+            budget[2] = 1
+            return
+        }
         let flags = u16_at(d, p)
         let gid = u16_at(d, p + 2)
         p += 4
@@ -171,7 +199,8 @@ fn load_composite(f: Font, start: int, end: int, depth: int, out: Outline) {
             p += 8
         }
         let mut sub = empty_outline()
-        load(f, gid, depth + 1, sub)
+        load(f, gid, depth + 1, sub, budget)
+        if budget[2] != 0 { return }
         let base = out.xs.len() as int
         let mut i = 0
         while i < sub.xs.len() as int {

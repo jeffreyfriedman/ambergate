@@ -156,7 +156,8 @@ fn composite_glyph() -> Vec<int> {
     out
 }
 
-fn glyph_table() -> Vec<Vec<int>> {
+/// The seven glyphs of the test font, as `glyf` entries. Glyph ids 0..=6.
+pub fn glyph_table() -> Vec<Vec<int>> {
     let mut g: Vec<Vec<int>> = []
     g.push(simple_glyph([rect(100, 0, 900, 700)]))
     g.push([])
@@ -239,7 +240,13 @@ fn kern_table() -> Vec<int> {
 /// Builds the font. `long_loca` picks the 32-bit `loca` format; `unicode_full` picks the format 12 `cmap` (which also
 /// maps U+1F600 to the box) over format 4; `with_kern` adds the `kern` table.
 pub fn build_test_font(long_loca: bool, unicode_full: bool, with_kern: bool) -> Vec<int> {
-    let glyphs = glyph_table()
+    build_font_with_glyphs(long_loca, unicode_full, with_kern, glyph_table())
+}
+
+/// The same font with a caller-chosen glyph list (the `glyf` entries; `glyph_table()` is the first seven, which the
+/// `cmap`, `hmtx` and `kern` tables refer to). Tests append malformed glyphs here to check that the outline reader
+/// refuses them.
+pub fn build_font_with_glyphs(long_loca: bool, unicode_full: bool, with_kern: bool, glyphs: Vec<Vec<int>>) -> Vec<int> {
     let mut glyf: Vec<int> = []
     let mut loca: Vec<int> = []
     for g in glyphs {
@@ -282,7 +289,7 @@ pub fn build_test_font(long_loca: bool, unicode_full: bool, with_kern: bool) -> 
     put16(hhea, 6)
     let mut maxp: Vec<int> = []
     put32(maxp, 20480)
-    put16(maxp, 7)
+    put16(maxp, glyphs.len() as int)
     let mut hmtx: Vec<int> = []
     let advances = [1000, 300, 600, 600, 600, 600]
     for a in advances {

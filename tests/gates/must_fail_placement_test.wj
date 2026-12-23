@@ -1,0 +1,44 @@
+use std::fs
+
+// scripts/must-fail.sh ends with the pass/fail check (`if [ "$FAIL" -ne 0 ] ... exit 1`, then "must-fail gate: ok").
+// A mutant listed after that check can survive and the script still exits 0, so no `run_mutant` call may follow it.
+
+fn script_lines() -> Vec<string> {
+    let text = match fs.read_to_string("scripts/must-fail.sh") { Ok(t) => t, Err(_) => "" }
+    let mut lines: Vec<string> = []
+    for l in text.split("\n") { lines.push(l.to_string()) }
+    lines
+}
+
+fn index_of_prefix(lines: Vec<string>, prefix: string) -> int {
+    let mut i = 0
+    while i < lines.len() as int {
+        if lines[i].starts_with(prefix) { return i }
+        i += 1
+    }
+    -1
+}
+
+@test
+fn the_final_check_is_the_script_end() {
+    let lines = script_lines()
+    let check = index_of_prefix(lines.clone(), "if [ \"$FAIL\" -ne 0 ]")
+    let ok = index_of_prefix(lines.clone(), "echo \"must-fail gate: ok\"")
+    assert(check > 0, "the script has its final check")
+    assert_eq(ok, check + 1)
+}
+
+@test
+fn no_mutant_is_listed_after_the_final_check() {
+    let lines = script_lines()
+    let check = index_of_prefix(lines.clone(), "if [ \"$FAIL\" -ne 0 ]")
+    assert(check > 0, "the script has its final check")
+    let mut i = check
+    while i < lines.len() as int {
+        assert(!lines[i].starts_with("run_mutant "), "a mutant after the final check cannot fail the gate: line ${i + 1}")
+        i += 1
+    }
+    // And the mutants are there: at least the paint and font ones come before it.
+    let first_font = index_of_prefix(lines.clone(), "run_mutant src/font/")
+    assert(first_font > 0 && first_font < check, "the font mutants sit before the final check")
+}
