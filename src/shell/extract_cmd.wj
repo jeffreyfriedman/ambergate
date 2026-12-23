@@ -225,6 +225,52 @@ pub fn run_extract_with<F: Fetcher>(args: Vec<string>, inner: F, cwd: string, de
     run_extract_in(args, inner, cwd, cwd, decoder)
 }
 
+/// A fetched, sniffed and decoded document.
+pub struct Page {
+    pub decoded: string,
+    pub response: Response,
+    pub computed: string,
+    pub kind: mime::MimeType,
+}
+
+/// Fetches `target` (a URL or a file path) under the capability grants the command line implies, sniffs its type and
+/// decodes it. Err carries the failure result, ready to return from a command. Shared by `extract` and `layout`.
+pub fn fetch_page<F: Fetcher>(target: string, allow: Vec<string>, inner: F, cwd: string, root: string, decoder: Decoder, command: string, usage: string) -> Result<Page, ExtractResult> {
+    let url = if has_url_scheme(target) { target } else { file_url_for_path(target, cwd) }
+    // Reading a file takes a read directory: the working directory (the program's `fs.read` grant) and any
+    // `--allow fs.read=<dir>`. A file target outside all of them is refused here, before anything is read.
+    let host_message = foreign_host_message(url)
+    if host_message != "" { return Err(failure("ambergate: ${host_message}", 1)) }
+    let mut read_dirs: Vec<string> = [dir_url_for_path(root, root)]
+    let mut origins = grant_for(url)
+    for a in allow {
+        let g = match parse_allow(a, cwd) {
+            Ok(g) => g,
+            Err(m) => return Err(failure("ambergate ${command}: --allow ${a}: ${m}\n${usage}", 2)),
+        }
+        if a.starts_with("fs.read=") { read_dirs.push(g) }
+        origins.push(g)
+    }
+    if url.to_lowercase().starts_with("file:") && !grants(read_dirs).covers(url) {
+        return Err(failure("ambergate: ${url}: outside the readable directories (the project directory); add --allow fs.read=<dir> for a directory that holds it", 1))
+    }
+    let port = guarded(inner, grants(origins))
+    let response = match fetch::fetch(port, new_request(url)) {
+        Ok(r) => r,
+        Err(e) => return Err(failure("ambergate: ${url}: ${e.message}", 1)),
+    }
+    if !response.ok() {
+        return Err(failure("ambergate: ${response.url}: HTTP ${response.status}", 1))
+    }
+    let computed = sniff::computed_type(response.header("content-type"), response.body, false)
+    let kind = match mime::parse(computed) {
+        Some(m) => m,
+        None => return Err(failure("ambergate: ${response.url}: no usable content type", 1)),
+    }
+    let decoded = decoder(response.body, response.transport_encoding())
+    Ok(Page { decoded: decoded, response: response, computed: computed, kind: kind })
+}
+
 /// `run_extract_with` with an explicit read root: relative paths start at `cwd`, and files are readable under `root`
 /// (the project directory, which the program's `fs.read` grant covers) and under any `--allow fs.read=<dir>`.
 pub fn run_extract_in<F: Fetcher>(args: Vec<string>, inner: F, cwd: string, root: string, decoder: Decoder) -> ExtractResult {
@@ -254,38 +300,14 @@ pub fn run_extract_in<F: Fetcher>(args: Vec<string>, inner: F, cwd: string, root
     if format != "text" && format != "markdown" && format != "outline" && format != "json" {
         return failure("ambergate extract: unknown format `${format}` (text, markdown, outline or json)", 2)
     }
-    let url = if has_url_scheme(target) { target } else { file_url_for_path(target, cwd) }
-    // Reading a file takes a read directory: the working directory (the program's `fs.read` grant) and any
-    // `--allow fs.read=<dir>`. A file target outside all of them is refused here, before anything is read.
-    let host_message = foreign_host_message(url)
-    if host_message != "" { return failure("ambergate: ${host_message}", 1) }
-    let mut read_dirs: Vec<string> = [dir_url_for_path(root, root)]
-    let mut origins = grant_for(url)
-    for a in allow {
-        let g = match parse_allow(a, cwd) {
-            Ok(g) => g,
-            Err(m) => return failure("ambergate extract: --allow ${a}: ${m}\n${EXTRACT_USAGE}", 2),
-        }
-        if a.starts_with("fs.read=") { read_dirs.push(g) }
-        origins.push(g)
+    let page = match fetch_page(target, allow, inner, cwd, root, decoder, "extract", EXTRACT_USAGE) {
+        Ok(p) => p,
+        Err(f) => return f,
     }
-    if url.to_lowercase().starts_with("file:") && !grants(read_dirs).covers(url) {
-        return failure("ambergate: ${url}: outside the readable directories (the project directory); add --allow fs.read=<dir> for a directory that holds it", 1)
-    }
-    let port = guarded(inner, grants(origins))
-    let response = match fetch::fetch(port, new_request(url)) {
-        Ok(r) => r,
-        Err(e) => return failure("ambergate: ${url}: ${e.message}", 1),
-    }
-    if !response.ok() {
-        return failure("ambergate: ${response.url}: HTTP ${response.status}", 1)
-    }
-    let computed = sniff::computed_type(response.header("content-type"), response.body, false)
-    let kind = match mime::parse(computed) {
-        Some(m) => m,
-        None => return failure("ambergate: ${response.url}: no usable content type", 1),
-    }
-    let decoded = decoder(response.body, response.transport_encoding())
+    let decoded = page.decoded
+    let response = page.response
+    let computed = page.computed
+    let kind = page.kind
     if kind.is_html() || kind.is_xml() {
         return render(format, decoded, response, computed)
     }

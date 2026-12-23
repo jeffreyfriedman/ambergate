@@ -1,0 +1,219 @@
+// Colors resolved to RGBA (CSS Color 4): hex notations (4.2), named and system colors (6), `transparent`, and the
+// rgb()/rgba(), hsl()/hsla() and hwb() functions in both the legacy comma syntax and the space syntax with a
+// `/ alpha`. Channels are rounded and clamped to 0..255; alpha is clamped to 0..1. `currentcolor` is not a color
+// here: the property that takes it keeps the keyword (see computed.wj).
+use crate::css::chars::ascii_lower
+use crate::css::cv::CV
+use crate::css::token::Token
+use crate::style::color_names::lookup
+use crate::style::num::{clamp_f, fmt_num}
+
+pub struct Rgba {
+    pub r: int,
+    pub g: int,
+    pub b: int,
+    pub a: float,
+}
+
+impl Rgba {
+    // The canonical serialization (CSSOM): rgb(r, g, b), or rgba(r, g, b, a) when not opaque.
+    pub fn serialize(self) -> string {
+        if self.a >= 1.0 { return "rgb(${self.r}, ${self.g}, ${self.b})" }
+        "rgba(${self.r}, ${self.g}, ${self.b}, ${fmt_num(self.a)})"
+    }
+}
+
+pub fn rgba(r: int, g: int, b: int, a: float) -> Rgba { Rgba { r: r, g: g, b: b, a: a } }
+
+fn byte(v: float) -> int { clamp_f(v.round(), 0.0, 255.0) as int }
+
+fn from_packed(v: int) -> Rgba { rgba(v / 65536, (v / 256) % 256, v % 256, 1.0) }
+
+// The color written as `cvs` (one component value), or None when it is not a color or is `currentcolor`.
+pub fn parse_color(cvs: Vec<CV>) -> Option<Rgba> {
+    let items = trim(cvs)
+    if items.len() != 1 { return None }
+    match items[0] {
+        CV::Tok(t) => match t {
+            Token::Hash { value, is_id } => parse_hex(value),
+            Token::Ident(name) => named(ascii_lower(name)),
+            _ => None,
+        },
+        CV::Func { name, args } => parse_function(ascii_lower(name), args),
+        CV::Block { open, items } => None,
+    }
+}
+
+fn trim(cvs: Vec<CV>) -> Vec<CV> {
+    let mut out: Vec<CV> = []
+    for c in cvs { if !c.is_whitespace() { out.push(c) } }
+    out
+}
+
+fn named(n: string) -> Option<Rgba> {
+    if n == "transparent" { return Some(rgba(0, 0, 0, 0.0)) }
+    let v = lookup(n)
+    if v < 0 { None } else { Some(from_packed(v)) }
+}
+
+// #rgb, #rgba, #rrggbb, #rrggbbaa.
+fn parse_hex(h: string) -> Option<Rgba> {
+    let n = h.len() as int
+    if n != 3 && n != 4 && n != 6 && n != 8 { return None }
+    let mut digits: Vec<int> = []
+    for ch in h.chars() {
+        let c = ascii_lower("${ch}").chars().next().unwrap_or('g') as int
+        if c >= 48 && c <= 57 { digits.push(c - 48) } else if c >= 97 && c <= 102 { digits.push(c - 87) } else { return None }
+    }
+    let short = n <= 4
+    let a = if n == 4 || n == 8 { hex_channel(digits, short, 3) as float / 255.0 } else { 1.0 }
+    Some(rgba(hex_channel(digits, short, 0), hex_channel(digits, short, 1), hex_channel(digits, short, 2), a))
+}
+
+fn hex_channel(digits: Vec<int>, short: bool, i: int) -> int {
+    if short { digits[i] * 17 } else { digits[2 * i] * 16 + digits[2 * i + 1] }
+}
+
+// Channel arguments of a color function: the three components and the optional alpha, or None when the argument
+// list is malformed. The legacy syntax separates with commas, the modern one with spaces and `/`.
+struct Args {
+    c: Vec<CV>,
+    alpha: Option<CV>,
+    legacy: bool,
+}
+
+fn is_sep(cv: CV, comma: bool) -> bool {
+    match cv { CV::Tok(t) => if comma { t.is_comma() } else { t.is_delim(47) }, _ => false }
+}
+
+fn split_args(args: Vec<CV>) -> Option<Args> {
+    let items = trim(args)
+    let n = items.len() as int
+    let mut legacy = false
+    for it in items { if is_sep(it, true) { legacy = true } }
+    if legacy {
+        // a , b , c ( , alpha )?
+        if n != 5 && n != 7 { return None }
+        if !is_sep(items[1], true) || !is_sep(items[3], true) { return None }
+        if n == 7 && !is_sep(items[5], true) { return None }
+        let alpha = if n == 7 { Some(items[6]) } else { None }
+        return Some(Args { c: [items[0], items[2], items[4]], alpha: alpha, legacy: true })
+    }
+    // a b c ( / alpha )?
+    if n != 3 && n != 5 { return None }
+    if n == 5 && !is_sep(items[3], false) { return None }
+    let alpha = if n == 5 { Some(items[4]) } else { None }
+    Some(Args { c: [items[0], items[1], items[2]], alpha: alpha, legacy: false })
+}
+
+// A <number> or <percentage> argument as a value in 0..scale (percentages scale to `scale`); `none` is 0 in the
+// modern syntax only.
+fn channel(cv: CV, scale: float, legacy: bool) -> Option<float> {
+    match cv {
+        CV::Tok(t) => match t {
+            Token::Number { repr, value, is_int } => Some(value),
+            Token::Percentage { repr, value, is_int } => Some(value / 100.0 * scale),
+            Token::Ident(n) => { if !legacy && ascii_lower(n) == "none" { Some(0.0) } else { None } },
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn is_percent(cv: CV) -> bool {
+    match cv { CV::Tok(t) => match t { Token::Percentage { repr, value, is_int } => true, _ => false }, _ => false }
+}
+
+fn alpha_of(a: Args) -> Option<float> {
+    match a.alpha {
+        None => Some(1.0),
+        Some(cv) => match channel(cv, 1.0, a.legacy) { Some(v) => Some(clamp_f(v, 0.0, 1.0)), None => None },
+    }
+}
+
+fn parse_function(name: string, args: Vec<CV>) -> Option<Rgba> {
+    let a = match split_args(args) { Some(x) => x, None => return None }
+    let alpha = match alpha_of(a) { Some(x) => x, None => return None }
+    if name == "rgb" || name == "rgba" { return rgb_fn(a, alpha) }
+    if name == "hsl" || name == "hsla" { return hsl_fn(a, alpha) }
+    if name == "hwb" { return hwb_fn(a, alpha) }
+    None
+}
+
+fn rgb_fn(a: Args, alpha: float) -> Option<Rgba> {
+    // The legacy syntax takes all numbers or all percentages; the modern one may mix.
+    if a.legacy && is_percent(a.c[0]) != is_percent(a.c[1]) { return None }
+    if a.legacy && is_percent(a.c[0]) != is_percent(a.c[2]) { return None }
+    let r = match channel(a.c[0], 255.0, a.legacy) { Some(v) => v, None => return None }
+    let g = match channel(a.c[1], 255.0, a.legacy) { Some(v) => v, None => return None }
+    let b = match channel(a.c[2], 255.0, a.legacy) { Some(v) => v, None => return None }
+    Some(rgba(byte(r), byte(g), byte(b), alpha))
+}
+
+// A hue in degrees: a number, or an angle with its unit.
+fn hue(cv: CV, legacy: bool) -> Option<float> {
+    match cv {
+        CV::Tok(t) => match t {
+            Token::Number { repr, value, is_int } => Some(value),
+            Token::Dimension { repr, value, is_int, unit } => {
+                let u = ascii_lower(unit)
+                if u == "deg" { return Some(value) }
+                if u == "grad" { return Some(value * 0.9) }
+                if u == "rad" { return Some(value * 180.0 / 3.141592653589793) }
+                if u == "turn" { return Some(value * 360.0) }
+                None
+            },
+            Token::Ident(n) => { if !legacy && ascii_lower(n) == "none" { Some(0.0) } else { None } },
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn wrap_hue(h: float) -> float {
+    let mut x = h - (h / 360.0).floor() * 360.0
+    if x < 0.0 { x += 360.0 }
+    x
+}
+
+// A percentage-or-number in the modern syntax counts as a percentage 0..100 either way; the legacy syntax needs %.
+fn pct_channel(cv: CV, legacy: bool) -> Option<float> {
+    if legacy && !is_percent(cv) { return None }
+    match channel(cv, 100.0, legacy) { Some(v) => Some(clamp_f(v, 0.0, 100.0)), None => None }
+}
+
+fn hsl_fn(a: Args, alpha: float) -> Option<Rgba> {
+    let h = match hue(a.c[0], a.legacy) { Some(v) => v, None => return None }
+    let s = match pct_channel(a.c[1], a.legacy) { Some(v) => v / 100.0, None => return None }
+    let l = match pct_channel(a.c[2], a.legacy) { Some(v) => v / 100.0, None => return None }
+    let hh = wrap_hue(h)
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s
+    let m = l - c / 2.0
+    Some(from_hue(hh, c, m, alpha))
+}
+
+// Chroma `c` at hue `h` (0..360), lifted by `m`: the shared tail of the HSL and HWB conversions.
+fn from_hue(h: float, c: float, m: float, alpha: float) -> Rgba {
+    let x = c * (1.0 - ((h / 60.0) - 2.0 * (h / 120.0).floor() - 1.0).abs())
+    let sector = (h / 60.0).floor() as int
+    let mut r = 0.0
+    let mut g = 0.0
+    let mut b = 0.0
+    if sector == 0 { r = c; g = x } else if sector == 1 { r = x; g = c } else if sector == 2 { g = c; b = x } else if sector == 3 { g = x; b = c } else if sector == 4 { r = x; b = c } else { r = c; b = x }
+    rgba(byte((r + m) * 255.0), byte((g + m) * 255.0), byte((b + m) * 255.0), alpha)
+}
+
+fn hwb_fn(a: Args, alpha: float) -> Option<Rgba> {
+    if a.legacy { return None }
+    let h = match hue(a.c[0], false) { Some(v) => v, None => return None }
+    let mut w = match pct_channel(a.c[1], false) { Some(v) => v / 100.0, None => return None }
+    let mut bk = match pct_channel(a.c[2], false) { Some(v) => v / 100.0, None => return None }
+    if w + bk >= 1.0 {
+        let g = byte(w / (w + bk) * 255.0)
+        return Some(rgba(g, g, g, alpha))
+    }
+    // HWB is HSL with s = 1, l = 0.5 (pure hue) scaled by (1 - w - b) and lifted by w.
+    let pure = from_hue(wrap_hue(h), 1.0, 0.0, alpha)
+    let k = 1.0 - w - bk
+    Some(rgba(byte((pure.r as float / 255.0 * k + w) * 255.0), byte((pure.g as float / 255.0 * k + w) * 255.0), byte((pure.b as float / 255.0 * k + w) * 255.0), alpha))
+}

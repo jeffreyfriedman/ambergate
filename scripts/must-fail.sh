@@ -220,7 +220,7 @@ run_mutant src/ports/fetcher.wj 'wrapped.inner.attach_grants(grants)' '' guard-d
 run_mutant src/shell/file_fetcher.wj 'if foreign_host_message(url) != "" { return None }' '' file-url-host-dropped tests/shell/file_boundary_test.wj
 run_mutant src/shell/file_fetcher.wj 'if host_message != "" { return Err(FetchError::Unavailable(host_message)) }' 'if false { return Err(FetchError::Unavailable(host_message)) }' file-adapter-host-check-skipped tests/shell/file_boundary_test.wj
 run_mutant src/shell/file_fetcher.wj 'starts_with("file://localhost/") {' 'starts_with("file://localhostx/") {' file-url-localhost-refused tests/shell/file_boundary_test.wj
-run_mutant src/shell/extract_cmd.wj 'if host_message != "" { return failure("ambergate: ${host_message}", 1) }' 'if false { return failure("ambergate: ${host_message}", 1) }' extract-host-check-skipped tests/shell/file_boundary_test.wj
+run_mutant src/shell/extract_cmd.wj 'if host_message != "" { return Err(failure("ambergate: ${host_message}", 1)) }' 'if false { return Err(failure("ambergate: ${host_message}", 1)) }' extract-host-check-skipped tests/shell/file_boundary_test.wj
 run_mutant src/shell/extract_cmd.wj 'if grant == "file:///" { return true }' 'if false { return true }' allow-whole-disk-root-accepted tests/shell/file_boundary_test.wj
 run_mutant src/shell/extract_cmd.wj 'cps.len() == 3 && is_drive_letter' 'cps.len() == 4 && is_drive_letter' allow-drive-root-accepted tests/shell/file_boundary_test.wj
 run_mutant src/shell/cli.wj 'let root = if is_file_target(args) { project_dir(cwd) } else { cwd }' 'let root = cwd' cli-read-root-is-the-working-directory tests/shell/file_boundary_test.wj
@@ -263,6 +263,15 @@ run_mutant src/encoding/prescan.wj "        if bytes[j] <= 32 { return \"\" }
 run_mutant tools/private_names_gate.wj "if tracker_at(c, i) {
                 return line_no" "if false && tracker_at(c, i) {
                 return line_no" tracker-id-check-disabled tools/private_names_gate.wj
+# Selector query memo: not recording the answers makes `html div` over a deep chain quadratic again.
+run_mutant src/style/matcher.wj "    for idx in path { memo.known[j][idx] = mark }" "" query-memo-answers-not-recorded tests/style/query_perf_test.wj
+# Selector query memo: a memo that is never pure sends every query down the quadratic chain walk; the step counts (not the timer) must see it.
+run_mutant src/style/matcher.wj "    let mut pure = cx.rel == COMB_NONE && n >= 2" "    let mut pure = false" query-memo-never-pure tests/style/query_perf_test.wj
+# Markdown: adjacent struck runs must merge, or the output carries a four-tilde run that GFM pairs wrongly.
+run_mutant src/extract/md_writer.wj 'self.strike_end == self.cur.len() as int && self.cur.ends_with("~~")' 'false' markdown-adjacent-strikes-not-merged tests/extract/markdown_test.wj
+# Tilde oracle: skipping `<...>` link destinations only to the first `)` flags a tilde run inside a correct destination.
+run_mutant src/fuzz/oracle_text.wj "if j < n && cs[j] == '<' {" "if false && j < n && cs[j] == '<' {" tilde-oracle-angle-destination-not-skipped tests/fuzz/oracle_test.wj
+run_mutant src/fuzz/oracle_text.wj "if j < n && cs[j] == '<' {" "if false && j < n && cs[j] == '<' {" tilde-oracle-angle-destination-not-skipped-roundtrip tests/extract/markdown_test.wj
 # Fuzz known list: a line for an unmeasured kind must be refused, or it exempts the whole oracle.
 run_mutant src/fuzz/known.wj '    if !is_measured_kind(head[1]) { return None }
 ' '' known-line-for-unmeasured-kind-accepted tests/fuzz/budget_test.wj
@@ -275,6 +284,8 @@ run_mutant src/font/ttf.wj "if u16_at(d, end_codes + mid * 2) < cp { lo = mid + 
 # Fonts: contour ends must strictly increase and the shared component budget must hold.
 run_mutant src/font/outline.wj "if ends[c2] <= ends[c2 - 1] { return }" "if ends[c2] < ends[c2 - 1] { return }" font-contour-ends-not-strict tests/font/hostile_test.wj
 run_mutant src/font/outline.wj "if budget[0] > MAX_COMPONENTS {" "if budget[0] > 100000000 {" font-component-budget-unbounded tests/font/hostile_test.wj
+# Fonts: the total point count across components is capped, not only each glyph.
+run_mutant src/font/outline.wj "    if budget[1] > MAX_POINTS {" "    if false {" font-total-points-uncapped tests/font/hostile_test.wj
 # Image decoding: the Paeth tie-break, the Adam7 pass origins and the sample scaling must each turn the independent PNG fixtures red.
 run_mutant src/paint/png.wj "if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }" "if pa <= pb && pa < pc { a } else if pb <= pc { b } else { c }" png-paeth-left-corner-tie tests/paint/png_decode_test.wj
 run_mutant src/paint/png.wj "fn adam7_x0() -> Vec<int> { [0, 4, 0, 2, 0, 1, 0] }" "fn adam7_x0() -> Vec<int> { [0, 4, 0, 2, 0, 0, 0] }" png-adam7-pass-origin tests/paint/png_decode_test.wj

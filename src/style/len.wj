@@ -1,0 +1,106 @@
+// A computed <length-percentage> (CSS Values 4, section 10, "Mathematical Expressions"). Lengths are absolute
+// (px) at computed-value time, but a percentage stays a percentage until layout supplies its basis, so the value is
+// a small expression tree: a linear form `px + pct% of basis`, and the nodes that cannot fold into one when a
+// percentage is involved (sum, scale, min, max). clamp(lo, v, hi) is max(lo, min(v, hi)).
+use crate::style::num::fmt_num
+
+pub struct Len {
+    // "lin", "sum", "scale", "min" or "max".
+    pub op: string,
+    pub px: float,
+    pub pct: float,
+    pub k: float,
+    pub args: Vec<Len>,
+}
+
+pub fn lin(px: float, pct: float) -> Len { Len { op: "lin", px: px, pct: pct, k: 1.0, args: [] } }
+pub fn px_len(px: float) -> Len { lin(px, 0.0) }
+pub fn pct_len(pct: float) -> Len { lin(0.0, pct) }
+
+impl Len {
+    pub fn is_linear(self) -> bool { self.op == "lin" }
+
+    // The length in px once the percentage basis is known.
+    pub fn resolve(self, basis: float) -> float {
+        if self.op == "lin" { return self.px + self.pct / 100.0 * basis }
+        if self.op == "scale" { return self.k * self.args[0].resolve(basis) }
+        if self.op == "sum" { return self.args[0].resolve(basis) + self.args[1].resolve(basis) }
+        let mut best = self.args[0].resolve(basis)
+        let mut i = 1
+        while i < self.args.len() as int {
+            let v = self.args[i].resolve(basis)
+            if self.op == "min" { if v < best { best = v } } else { if v > best { best = v } }
+            i += 1
+        }
+        best
+    }
+
+    // True when the value is a plain px length with no percentage.
+    pub fn is_px(self) -> bool { self.op == "lin" && self.pct == 0.0 }
+
+    pub fn has_percent(self) -> bool {
+        if self.op == "lin" { return self.pct != 0.0 }
+        for a in self.args { if a.has_percent() { return true } }
+        false
+    }
+
+    pub fn scale(self, k: float) -> Len {
+        if self.op == "lin" { return lin(self.px * k, self.pct * k) }
+        Len { op: "scale", px: 0.0, pct: 0.0, k: k, args: [self] }
+    }
+
+    // self + sign * other, folded when both are linear.
+    pub fn add(self, other: Len, sign: float) -> Len {
+        let o = other.scale(sign)
+        if self.op == "lin" && o.op == "lin" { return lin(self.px + o.px, self.pct + o.pct) }
+        Len { op: "sum", px: 0.0, pct: 0.0, k: 1.0, args: [self, o] }
+    }
+
+    // CSS-style text that parses back to the same value.
+    pub fn serialize(self) -> string {
+        if self.op == "lin" {
+            if self.pct == 0.0 { return "${fmt_num(self.px)}px" }
+            if self.px == 0.0 { return "${fmt_num(self.pct)}%" }
+        }
+        if self.op == "min" || self.op == "max" { return self.inner() }
+        "calc(${self.inner()})"
+    }
+
+    fn inner(self) -> string {
+        if self.op == "lin" {
+            if self.pct == 0.0 { return "${fmt_num(self.px)}px" }
+            if self.px == 0.0 { return "${fmt_num(self.pct)}%" }
+            return "(${fmt_num(self.px)}px + ${fmt_num(self.pct)}%)"
+        }
+        if self.op == "scale" { return "(${fmt_num(self.k)} * ${self.args[0].inner()})" }
+        if self.op == "sum" { return "(${self.args[0].inner()} + ${self.args[1].inner()})" }
+        let mut parts: Vec<string> = []
+        for a in self.args { parts.push(a.inner()) }
+        "${self.op}(${parts.join(", ")})"
+    }
+}
+
+// min() or max() of the arguments. Folds to one linear value when the comparison does not depend on the basis:
+// every argument a plain px length, or every argument a pure percentage.
+pub fn min_max(op: string, args: Vec<Len>) -> Len {
+    let mut all_px = true
+    let mut all_pct = true
+    for a in args {
+        if !(a.op == "lin" && a.pct == 0.0) { all_px = false }
+        if !(a.op == "lin" && a.px == 0.0) { all_pct = false }
+    }
+    if !all_px && !all_pct { return Len { op: op, px: 0.0, pct: 0.0, k: 1.0, args: args } }
+    let mut best = args[0]
+    let mut i = 1
+    while i < args.len() as int {
+        let v = if all_px { args[i].px } else { args[i].pct }
+        let b = if all_px { best.px } else { best.pct }
+        if (op == "min" && v < b) || (op == "max" && v > b) { best = args[i] }
+        i += 1
+    }
+    best
+}
+
+pub fn clamp_len(lo: Len, v: Len, hi: Len) -> Len {
+    min_max("max", [lo, min_max("min", [v, hi])])
+}

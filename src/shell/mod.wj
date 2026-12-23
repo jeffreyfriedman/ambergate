@@ -4,6 +4,7 @@
 pub mod cli
 pub mod file_fetcher
 pub mod extract_cmd
+pub mod layout_cmd
 pub mod render_cmd
 pub use cli::CliOutcome
 pub use cli::run_cli

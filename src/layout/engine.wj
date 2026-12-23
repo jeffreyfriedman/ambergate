@@ -1,0 +1,20 @@
+// The layout entry point: box generation, then block layout of the root box against the initial containing block (a
+// viewport of the given size, CSS 2.1, 10.1).
+use crate::dom::document::Document
+use crate::dom::node::NodeId
+use crate::layout::block::layout_block
+use crate::layout::boxes::BoxTree
+use crate::layout::build::build_tree
+use crate::layout::flow::new_flow
+use crate::style::specified::StyleMap
+
+pub fn layout_document(doc: Document, start: NodeId, map: StyleMap, vw: float, vh: float) -> BoxTree {
+    let mut t = build_tree(doc, start, map)
+    if t.len() > 0 {
+        let mut st = new_flow(t.len(), 0.0)
+        let mut w = vw
+        let mut h = vh
+        layout_block(t, 0, 0.0, w, h, st)
+    }
+    t
+}
