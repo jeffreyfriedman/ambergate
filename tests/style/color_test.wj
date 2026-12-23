@@ -1,0 +1,96 @@
+// Colors resolved to RGBA (CSS Color 4): hex (4.2), named and system (6), rgb() (5.1), hsl() (7), hwb() (8).
+use crate::style::color_names::table
+use crate::style::testkit::color_text
+
+fn c(t: string) -> string { color_text(t) }
+
+@test
+fn hex_notations() {
+    assert_eq(c("#f00"), "rgb(255, 0, 0)")
+    assert_eq(c("#F00"), "rgb(255, 0, 0)")
+    assert_eq(c("#ff8000"), "rgb(255, 128, 0)")
+    assert_eq(c("#0000"), "rgba(0, 0, 0, 0)")
+    assert_eq(c("#11223380"), "rgba(17, 34, 51, 0.501961)")
+    assert_eq(c("#12"), "INVALID")
+    assert_eq(c("#12345"), "INVALID")
+    assert_eq(c("#ggg"), "INVALID")
+}
+
+@test
+fn named_and_system_colors() {
+    assert_eq(c("red"), "rgb(255, 0, 0)")
+    assert_eq(c("ReD"), "rgb(255, 0, 0)")
+    assert_eq(c("rebeccapurple"), "rgb(102, 51, 153)")
+    assert_eq(c("transparent"), "rgba(0, 0, 0, 0)")
+    assert_eq(c("canvastext"), "rgb(0, 0, 0)")
+    assert_eq(c("grey"), c("gray"))
+    assert_eq(c("notacolor"), "INVALID")
+    assert_eq(c("currentcolor"), "INVALID")
+}
+
+@test
+fn the_table_has_the_148_color_keywords_and_the_system_colors() {
+    // CSS Color 4, 6.1 lists 148 extended color keywords (including both spellings of grey); 15 system colors follow.
+    let lines = table().split("\n").collect()
+    assert_eq(lines.len() as int, 148 + 15)
+    for line in lines {
+        assert_eq(line.split("=").collect().len() as int, 2)
+    }
+}
+
+@test
+fn rgb_function() {
+    assert_eq(c("rgb(255, 0, 128)"), "rgb(255, 0, 128)")
+    assert_eq(c("rgb(255 0 128)"), "rgb(255, 0, 128)")
+    assert_eq(c("rgb(100%, 0%, 50%)"), "rgb(255, 0, 128)")
+    assert_eq(c("rgba(0, 0, 0, 0.5)"), "rgba(0, 0, 0, 0.5)")
+    assert_eq(c("rgb(0 0 0 / 50%)"), "rgba(0, 0, 0, 0.5)")
+    assert_eq(c("RGB(1,2,3)"), "rgb(1, 2, 3)")
+    // Out of range channels clamp; fractional ones round.
+    assert_eq(c("rgb(300, -5, 127.5)"), "rgb(255, 0, 128)")
+    assert_eq(c("rgb(0 0 0 / 2)"), "rgb(0, 0, 0)")
+    // The legacy syntax cannot mix numbers and percentages or use `none`; the modern one can.
+    assert_eq(c("rgb(10%, 20, 30)"), "INVALID")
+    assert_eq(c("rgb(10% 20 30)"), "rgb(26, 20, 30)")
+    assert_eq(c("rgb(none 0 0)"), "rgb(0, 0, 0)")
+    assert_eq(c("rgb(1, 2, none)"), "INVALID")
+    // Malformed argument lists.
+    assert_eq(c("rgb(1, 2)"), "INVALID")
+    assert_eq(c("rgb(1 2, 3)"), "INVALID")
+    assert_eq(c("rgb(1, 2, 3,)"), "INVALID")
+    assert_eq(c("rgb(1 2 3 / )"), "INVALID")
+    assert_eq(c("rgb(1, 2, 3 / 0.5)"), "INVALID")
+    assert_eq(c("rgb()"), "INVALID")
+}
+
+@test
+fn hsl_function() {
+    assert_eq(c("hsl(0, 100%, 50%)"), "rgb(255, 0, 0)")
+    assert_eq(c("hsl(120, 100%, 50%)"), "rgb(0, 255, 0)")
+    assert_eq(c("hsl(240deg 100% 50%)"), "rgb(0, 0, 255)")
+    assert_eq(c("hsl(0.5turn, 100%, 50%)"), "rgb(0, 255, 255)")
+    assert_eq(c("hsl(-120, 100%, 50%)"), "rgb(0, 0, 255)")
+    assert_eq(c("hsl(480, 100%, 50%)"), "rgb(0, 255, 0)")
+    assert_eq(c("hsla(60, 100%, 50%, 0.25)"), "rgba(255, 255, 0, 0.25)")
+    assert_eq(c("hsl(0 0% 50%)"), "rgb(128, 128, 128)")
+    assert_eq(c("hsl(30, 100%, 25%)"), "rgb(128, 64, 0)")
+    assert_eq(c("hsl(0, 100, 50)"), "INVALID")
+}
+
+@test
+fn hwb_function() {
+    assert_eq(c("hwb(0 0% 0%)"), "rgb(255, 0, 0)")
+    assert_eq(c("hwb(120 0% 50%)"), "rgb(0, 128, 0)")
+    assert_eq(c("hwb(0 100% 0%)"), "rgb(255, 255, 255)")
+    // Whiteness plus blackness of 100% or more is a grey.
+    assert_eq(c("hwb(0 50% 50%)"), "rgb(128, 128, 128)")
+    assert_eq(c("hwb(0, 0%, 0%)"), "INVALID")
+}
+
+@test
+fn rejects_non_colors() {
+    assert_eq(c("1px"), "INVALID")
+    assert_eq(c("red blue"), "INVALID")
+    assert_eq(c("foo(1, 2, 3)"), "INVALID")
+    assert_eq(c(""), "INVALID")
+}

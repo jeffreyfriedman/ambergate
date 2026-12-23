@@ -1,12 +1,18 @@
-//! Style resolution (cascade and specified values are in; computed values, var(), calc() and @layer are not): selector matching against the DOM, the cascade (origins, layers, specificity, order),
+//! Style resolution (cascade, specified and computed values, var() and calc() are in; @layer is not): selector matching against the DOM, the cascade (origins, layers, specificity, order),
 //! inheritance, custom properties and computed values. Output is one computed style per DOM node, kept in a side
 //! table keyed by node id. Selector matching is in place: `matcher` (right-to-left, iterative), `dom_state` (states
 //! read from the DOM), `state` (the provider for dynamic states) and `query` (querySelector, matches, closest), `testkit` (shared test fixtures) and `sel_conformance` (the WPT
 //! dom/nodes selectors.js runner: invalid, document, element and matches groups, 580 of 580, plus the 4 matches() asserts of the :has() nesting page).
 
+pub mod calc
 pub mod cascade
+pub mod color
+pub mod color_names
+pub mod computed
 pub mod dom_state
+pub mod len
 pub mod matcher
+pub mod num
 pub mod properties
 pub mod query
 pub mod sheet
@@ -15,8 +21,15 @@ pub mod specified
 pub mod state
 pub mod testkit
 pub mod ua_sheet
+pub mod units
+pub mod vars
 
 // The cascade (Cascading and Inheritance 4): `sheet` compiles style sheets and `style` attributes into rules with
 // specificity, `ua_sheet` is the user-agent origin as data, `properties` is the registry (name, inherited, initial),
 // `cascade` ranks declarations (origin and importance, style attribute, specificity, order) and resolves the
 // CSS-wide keywords, and `specified` walks the tree top-down without recursion into a `StyleMap`.
+//
+// Computed values: `computed` turns each specified value into a typed `CVal` (lengths in px with a symbolic
+// percentage, `Rgba` colors, resolved font sizes and weights); `units` resolves em, rem and the viewport units,
+// `calc` evaluates calc(), min(), max() and clamp() into a `len::Len`, `color` and `color_names` parse colors, `vars`
+// resolves custom properties and var() (cycles, fallbacks, an expansion cap) and `num` formats numbers.

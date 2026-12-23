@@ -1,6 +1,6 @@
 // Compiled style sheets: a sheet's qualified rules as selector lists with precomputed specificity plus their
 // declarations (name, value text, importance). Also the declarations of a `style` attribute. At-rules (@media,
-// @layer, @import, ...) and nested rules are skipped for now. Custom properties (`--x`) are skipped until var().
+// @layer, @import, ...) and nested rules are skipped for now.
 use crate::css::chars::ascii_lower
 use crate::css::cv::Item
 use crate::css::parse::{parse_block_contents_of, parse_declaration_list, parse_stylesheet}
@@ -36,9 +36,9 @@ pub fn decls_of(items: Vec<Item>) -> Vec<Decl> {
     for it in items {
         match it {
             Item::Declaration { name, value, important } => {
-                if !name.starts_with("--") {
-                    out.push(Decl { name: ascii_lower(name), value: serialize_values(value).trim(), important: important })
-                }
+                // Custom property names are case-sensitive; every other name is lowercased.
+                let key = if name.starts_with("--") { name } else { ascii_lower(name) }
+                out.push(Decl { name: key, value: serialize_values(value).trim(), important: important })
             },
             _ => {},
         }
