@@ -263,6 +263,12 @@ run_mutant src/encoding/prescan.wj "        if bytes[j] <= 32 { return \"\" }
 run_mutant tools/private_names_gate.wj "if tracker_at(c, i) {
                 return line_no" "if false && tracker_at(c, i) {
                 return line_no" tracker-id-check-disabled tools/private_names_gate.wj
+# README examples: matching only a marker at column 0 lets an indented or prose example go unchecked.
+run_mutant tests/shell/readme_test.wj 'if !line.contains(marker) { continue }' 'if !line.starts_with(marker) { continue }' readme-indented-example-not-checked tests/shell/readme_test.wj
+# README examples: a prose example must end at its closing backtick, or the words after it become arguments.
+run_mutant tests/shell/readme_test.wj 'tail.split("`").collect::<Vec<string>>()[0]' 'tail' readme-prose-example-runs-past-backtick tests/shell/readme_test.wj
+# Outside-the-project refusal: the message must name the project directory, so an alias spelling can be told apart.
+run_mutant src/shell/extract_cmd.wj 'the project directory ${root})' 'the project directory)' outside-message-omits-project-directory tests/shell/file_boundary_test.wj
 # Selector query memo: not recording the answers makes `html div` over a deep chain quadratic again.
 run_mutant src/style/matcher.wj "    for idx in path { memo.known[j][idx] = mark }" "" query-memo-answers-not-recorded tests/style/query_perf_test.wj
 # Selector query memo: a memo that is never pure sends every query down the quadratic chain walk; the step counts (not the timer) must see it.

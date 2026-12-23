@@ -243,3 +243,13 @@ fn test_windows_verbatim_prefixes_are_removed_from_resolved_paths() {
     assert_eq(plain_path("\\\\?\\UNC\\h\\s\\f.html"), "\\\\h\\s\\f.html")
     assert_eq(plain_path("/a/b"), "/a/b")
 }
+
+// A file outside the project is refused with a message that names the project directory as the program spells it, so a
+// symbolic-link alias of that directory (the macOS /tmp for /private/tmp) can be told apart from a real outside path.
+@test
+fn test_outside_the_project_message_names_the_project_directory() {
+    let out = run_cli_in(["extract", "/elsewhere/page.html"], file_fetcher_within(["file:///proj/"]), "/proj", "/proj", decode_utf8)
+    assert_eq(out.status, 1)
+    assert(out.stderr.contains("the project directory /proj)"), out.stderr)
+    assert(out.stderr.contains("/private/tmp"), out.stderr)
+}
