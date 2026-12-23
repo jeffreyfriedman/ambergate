@@ -1,0 +1,14 @@
+// PLACEHOLDER text measure. Real text needs fonts (a later change in milestone M1): until then the width of a run is
+// its character count times a fixed factor of the font size, and a line is a fixed multiple of it tall. Everything
+// that measures text goes through these two functions, so replacing them is the whole font integration for block
+// layout; the inline formatting context will take them from a `TextMeasure` port.
+
+// The advance of one character, as a fraction of the font size.
+pub const CHAR_WIDTH_FACTOR: float = 0.5
+
+// The line height of `line-height: normal`, as a multiple of the font size.
+pub const NORMAL_LINE_HEIGHT: float = 1.2
+
+pub fn char_width(font_px: float) -> float { font_px * CHAR_WIDTH_FACTOR }
+
+pub fn text_width(chars: int, font_px: float) -> float { chars as float * char_width(font_px) }

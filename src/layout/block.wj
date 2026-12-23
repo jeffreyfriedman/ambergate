@@ -1,0 +1,176 @@
+// Block formatting context layout (CSS 2.1, chapters 8 and 10). A block-level box in normal flow takes its width and
+// horizontal margins from 10.3.3, constrained by min-width and max-width (10.4); its height is the specified one
+// or, when auto, the extent of its content (10.6.3), constrained by min-height and max-height (10.7); vertical
+// margins collapse as in 8.3.1 (see `flow`). Geometry is the border box in page coordinates.
+//
+// Not here yet: floats and absolutely positioned boxes (they keep an empty box at their static position), relative
+// positioning, `clear`, replaced elements and inline-block (it lays out as an inline box), and RTL.
+use crate::layout::boxes::*
+use crate::layout::flow::Flow
+use crate::layout::inline_run::layout_line
+use crate::style::len::Len
+
+struct Used {
+    w: float,
+    ml: float,
+    mr: float,
+}
+
+// The used content width and horizontal margins for a width that is `spec` (None: auto), per 10.3.3: the margins
+// and width must add up to the containing block width; auto margins take what remains, and when nothing is auto
+// the right margin gives way.
+fn solve_width(spec: float?, cbw: float, edges: float, ml0: float, mr0: float, ml_auto: bool, mr_auto: bool) -> Used {
+    match spec {
+        None => {
+            let ml = if ml_auto { 0.0 } else { ml0 }
+            let mr = if mr_auto { 0.0 } else { mr0 }
+            let w = cbw - ml - mr - edges
+            Used { w: if w < 0.0 { 0.0 } else { w }, ml: ml, mr: mr }
+        },
+        Some(w) => {
+            let l = if ml_auto { 0.0 } else { ml0 }
+            let r = if mr_auto { 0.0 } else { mr0 }
+            let rest = cbw - w - edges - l - r
+            if ml_auto && mr_auto {
+                if rest >= 0.0 { Used { w: w, ml: rest / 2.0, mr: rest / 2.0 } } else { Used { w: w, ml: 0.0, mr: rest } }
+            } else if ml_auto {
+                Used { w: w, ml: rest, mr: r }
+            } else if mr_auto {
+                Used { w: w, ml: l, mr: rest }
+            } else {
+                Used { w: w, ml: l, mr: cbw - w - edges - l }
+            }
+        },
+    }
+}
+
+fn content_of(l: Len, basis: float, border_box: bool, edges: float) -> float {
+    let v = l.resolve(basis)
+    let c = if border_box { v - edges } else { v }
+    if c < 0.0 { 0.0 } else { c }
+}
+
+// 10.3.3 with the 10.4 constraints: the tentative width, then the max-width and min-width tries in that order.
+fn used_width(t: BoxTree, b: int, cbw: float, edges: float, ml0: float, mr0: float) -> Used {
+    let mut s = t.styles[b]
+    let spec = if s.width_auto { None } else { Some(content_of(s.width, cbw, s.border_box, edges)) }
+    let mut u = solve_width(spec, cbw, edges, ml0, mr0, s.margin_auto[3], s.margin_auto[1])
+    if !s.max_width_none {
+        let mx = content_of(s.max_width, cbw, s.border_box, edges)
+        if u.w > mx { u = solve_width(Some(mx), cbw, edges, ml0, mr0, s.margin_auto[3], s.margin_auto[1]) }
+    }
+    let mn = content_of(s.min_width, cbw, s.border_box, edges)
+    if u.w < mn { u = solve_width(Some(mn), cbw, edges, ml0, mr0, s.margin_auto[3], s.margin_auto[1]) }
+    u
+}
+
+// The specified content height, or None for auto. A percentage resolves against a definite containing block height
+// only (10.5); otherwise it behaves as auto.
+fn specified_height(t: BoxTree, b: int, cbh: float, edges: float) -> float? {
+    let mut s = t.styles[b]
+    if s.height_auto || (s.height.has_percent() && cbh < 0.0) { return None }
+    Some(content_of(s.height, cbh, s.border_box, edges))
+}
+
+// Applies min-height and max-height (10.7) to a content height.
+fn constrain_height(t: BoxTree, b: int, h: float, cbh: float, edges: float) -> float {
+    let mut s = t.styles[b]
+    let mut out = h
+    if !s.max_height_none && !(s.max_height.has_percent() && cbh < 0.0) {
+        let mx = content_of(s.max_height, cbh, s.border_box, edges)
+        if out > mx { out = mx }
+    }
+    if !(s.min_height.has_percent() && cbh < 0.0) {
+        let mn = content_of(s.min_height, cbh, s.border_box, edges)
+        if out < mn { out = mn }
+    }
+    out
+}
+
+fn first_flow_child_is_block(t: BoxTree, b: int) -> bool {
+    let kids = t.flow_kids(b)
+    kids.len() > 0 && t.is_block_level(kids[0])
+}
+
+fn has_inline_kids(t: BoxTree, b: int) -> bool {
+    for k in t.flow_kids(b) { if t.is_inline_level(k) { return true } }
+    false
+}
+
+// An out-of-flow box keeps an empty box at its static position.
+fn park(t: BoxTree, k: int, x: float, y: float) {
+    t.geo[k] = Geo { x: x, y: y, w: 0.0, h: 0.0 }
+}
+
+// The children of a box whose margins collapse through it are empty boxes too; they still get their geometry.
+fn lay_out_empty_kids(t: BoxTree, b: int, x: float, w: float, st: Flow) {
+    for k in t.flow_kids(b) { layout_block(t, k, x, w, -1.0, st) }
+}
+
+// Lays out block-level box `b` whose containing block has content-box left edge `x`, width `cbw` and height `cbh`
+// (-1 when it depends on content), in the formatting context `st`.
+pub fn layout_block(t: BoxTree, b: int, x: float, cbw: float, cbh: float, st: Flow) {
+    let s = t.styles[b]
+    let pl = s.padding[3].resolve(cbw)
+    let pr = s.padding[1].resolve(cbw)
+    let pt = s.padding[0].resolve(cbw)
+    let pb = s.padding[2].resolve(cbw)
+    let bt = s.border[0]
+    let bb = s.border[2]
+    let edges = pl + pr + s.border[3] + s.border[1]
+    let mut u = used_width(t, b, cbw, edges, s.margin[3].resolve(cbw), s.margin[1].resolve(cbw))
+    let mt = if s.margin_auto[0] { 0.0 } else { s.margin[0].resolve(cbw) }
+    let mb = if s.margin_auto[2] { 0.0 } else { s.margin[2].resolve(cbw) }
+    t.margin[b] = Edges { t: mt, r: u.mr, b: mb, l: u.ml }
+    t.border[b] = Edges { t: bt, r: s.border[1], b: bb, l: s.border[3] }
+    t.padding[b] = Edges { t: pt, r: pr, b: pb, l: pl }
+    t.geo[b].x = x + u.ml
+    t.geo[b].w = u.w + edges
+
+    st.add_margin(mt)
+    if st.collapses_through(t, b) {
+        st.open.push(b)
+        lay_out_empty_kids(t, b, x + u.ml + s.border[3] + pl, u.w, st)
+        t.geo[b].h = 0.0
+        st.add_margin(mb)
+        return
+    }
+    let top_open = !s.bfc && bt == 0.0 && pt == 0.0 && first_flow_child_is_block(t, b)
+    if top_open {
+        st.open.push(b)
+    } else {
+        let y = st.resolve(t)
+        t.geo[b].y = y
+        st.cursor = y + bt + pt
+    }
+    let mut content_w = u.w
+    let content_x = x + u.ml + s.border[3] + pl
+    let vedges = bt + bb + pt + pb
+    let spec_h = specified_height(t, b, cbh, vedges)
+    let child_cbh = match spec_h { Some(h) => constrain_height(t, b, h, cbh, vedges), None => -1.0 }
+    if has_inline_kids(t, b) {
+        let top = st.cursor
+        let lh = layout_line(t, b, content_x, top, content_w)
+        st.cursor = top + lh
+    } else {
+        for k in t.flow_kids(b) { layout_block(t, k, content_x, content_w, child_cbh, st) }
+    }
+    for k in t.kids[b] { if t.styles[k].out_of_flow { park(t, k, content_x, st.cursor) } }
+
+    let auto_h = spec_h.is_none()
+    let bottom_open = !s.bfc && auto_h && bb == 0.0 && pb == 0.0 && t.styles[b].min_height.resolve(cbh) == 0.0 && !has_inline_kids(t, b)
+    if bottom_open {
+        // The last child's bottom margin stays in the set and collapses with this box's own (8.3.1).
+        let h = constrain_height(t, b, st.cursor - t.geo[b].y, cbh, vedges)
+        t.geo[b].h = h
+        st.cursor = t.geo[b].y + h
+    } else {
+        st.resolve(t)
+        let content_top = t.geo[b].y + bt + pt
+        let natural = st.cursor - content_top
+        let ch = match spec_h { Some(h) => constrain_height(t, b, h, cbh, vedges), None => constrain_height(t, b, natural, cbh, vedges) }
+        t.geo[b].h = ch + vedges
+        st.cursor = t.geo[b].y + t.geo[b].h
+    }
+    st.add_margin(mb)
+}

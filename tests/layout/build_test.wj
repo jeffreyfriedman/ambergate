@@ -1,0 +1,67 @@
+// Box generation (CSS 2.1 9.2 and 9.2.1.1), checked through the box tree dump.
+use crate::layout::testkit::dump
+
+const RESET: string = "html, body { margin: 0 } p, div { margin: 0 } "
+
+// 9.2.1.1: inline-level content beside block-level siblings goes into an anonymous block box.
+@test
+fn inline_run_beside_a_block_gets_an_anonymous_block() {
+    let out = dump("<div id=d>one<p>two</p>three</div>", RESET)
+    assert_eq(out, "html x=0 y=0 w=800 h=57.6\n  body x=0 y=0 w=800 h=57.6\n    div#d x=0 y=0 w=800 h=57.6\n      #anonymous x=0 y=0 w=800 h=19.2\n        \"one\" x=0 y=0 w=24 h=19.2\n      p x=0 y=19.2 w=800 h=19.2\n        \"two\" x=0 y=19.2 w=24 h=19.2\n      #anonymous x=0 y=38.4 w=800 h=19.2\n        \"three\" x=0 y=38.4 w=40 h=19.2\n")
+}
+
+// 9.2.1.1: a block whose children are all inline needs no anonymous box.
+@test
+fn all_inline_children_stay_direct() {
+    let out = dump("<div id=d>a<span>b</span>c</div>", RESET)
+    assert_eq(out, "html x=0 y=0 w=800 h=19.2\n  body x=0 y=0 w=800 h=19.2\n    div#d x=0 y=0 w=800 h=19.2\n      \"a\" x=0 y=0 w=8 h=19.2\n      span (inline) x=8 y=0 w=8 h=19.2\n        \"b\" x=8 y=0 w=8 h=19.2\n      \"c\" x=16 y=0 w=8 h=19.2\n")
+}
+
+// 9.2.1.1: white space alone between blocks makes no anonymous box.
+@test
+fn blank_runs_between_blocks_are_dropped() {
+    let out = dump("<div id=d>\n  <p>x</p>\n  <p>y</p>\n</div>", RESET)
+    assert_eq(out.contains("#anonymous"), false)
+}
+
+// 9.2.1.1: a block inside an inline splits the inline; the pieces and the block become siblings.
+@test
+fn block_in_inline_splits_the_inline() {
+    let out = dump("<div id=d><span>a<p>b</p>c</span></div>", RESET)
+    assert_eq(out.contains("#anonymous"), true)
+    assert_eq(out.matches("span (inline)").count() as int, 2)
+}
+
+// 9.2.4: display none removes the element and its subtree.
+@test
+fn display_none_subtree_has_no_boxes() {
+    let out = dump("<div id=d><div id=x style='display:none'><p id=gone>no</p></div><p id=kept>yes</p></div>", RESET)
+    assert_eq(out.contains("gone"), false)
+    assert_eq(out.contains("p#kept"), true)
+}
+
+// 9.7: a blockified inline (display: block on a span) is block-level.
+@test
+fn display_block_span_is_a_block() {
+    let out = dump("<div id=d><span id=s style='display:block'>x</span></div>", RESET)
+    assert_eq(out.contains("span#s x=0 y=0 w=800"), true)
+}
+
+// CSS Text 3 4.1.1: runs of white space collapse to one space; a trailing space at the line end is removed.
+@test
+fn white_space_collapses_and_trims() {
+    let out = dump("<p id=p>  a   b  </p>", RESET)
+    assert_eq(out.contains("\"a b\" x=0 y=0 w=24 h=19.2"), true)
+}
+
+// Deep nesting: 200 nested blocks lay out (generation and dump are iterative; layout recursion is
+// bounded by the stack).
+@test
+fn nesting_of_200_levels_builds() {
+    let mut html = ""
+    let mut i = 0
+    while i < 200 { html += "<div>"; i += 1 }
+    html += "x"
+    let out = dump(html, RESET)
+    assert_eq(out.contains("\"x\""), true)
+}

@@ -1,7 +1,7 @@
 // The property registry: one row per supported property (name, whether it inherits, initial value). Adding a
 // property is adding one row to `rows`. Values are kept as the text of the specified value; parsing them into typed
-// values is the job of the computed-values stage (`computed.wj`), which dispatches on `kind`. Shorthands are not rows: they need the parser to
-// expand them into longhands first, which it does not do yet.
+// values is the job of the computed-values stage (`computed.wj`), which dispatches on `kind`. Shorthands are not rows: `shorthand.wj` expands
+// them into longhand declarations when a sheet is compiled.
 
 // How a property's specified value becomes its computed value (see computed.wj).
 pub const K_KEYWORD: int = 0
@@ -15,6 +15,7 @@ pub const K_LINE_HEIGHT: int = 7
 pub const K_FONT_WEIGHT: int = 8
 pub const K_NUMBER01: int = 9
 pub const K_TEXT: int = 10
+pub const K_MAX_SIZE: int = 11
 
 pub struct Prop {
     pub name: string,
@@ -48,6 +49,10 @@ pub fn rows() -> Vec<Prop> {
         row("cursor", true, "auto", K_KEYWORD),
         row("width", false, "auto", K_SIZE),
         row("height", false, "auto", K_SIZE),
+        row("min-width", false, "0", K_PADDING),
+        row("min-height", false, "0", K_PADDING),
+        row("max-width", false, "none", K_MAX_SIZE),
+        row("max-height", false, "none", K_MAX_SIZE),
         row("margin-top", false, "0", K_MARGIN),
         row("margin-right", false, "0", K_MARGIN),
         row("margin-bottom", false, "0", K_MARGIN),

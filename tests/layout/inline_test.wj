@@ -1,0 +1,39 @@
+// The inline run placeholder: fixed-width text, inline box edges, line height (CSS 2.1 9.4.2, 10.8.1).
+use crate::layout::testkit::dump
+
+const RESET: string = "html, body { margin: 0 } p { margin: 0 } "
+
+// PLACEHOLDER measure: every character is half the font size wide (16px font, 8px per character).
+@test
+fn text_width_is_chars_times_half_the_font_size() {
+    assert_eq(dump("<p>abcd</p>", RESET).contains("\"abcd\" x=0 y=0 w=32 h=19.2"), true)
+    assert_eq(dump("<p style='font-size:10px'>abcd</p>", RESET).contains("\"abcd\" x=0 y=0 w=20 h=12"), true)
+}
+
+// 10.8.1: a normal line height is 1.2 times the font size; a number scales the font size; a length is used as is.
+@test
+fn line_height_values() {
+    assert_eq(dump("<p>a</p>", RESET).contains("p x=0 y=0 w=800 h=19.2"), true)
+    assert_eq(dump("<p style='line-height:2'>a</p>", RESET).contains("p x=0 y=0 w=800 h=32"), true)
+    assert_eq(dump("<p style='line-height:30px'>a</p>", RESET).contains("p x=0 y=0 w=800 h=30"), true)
+}
+
+// 9.4.2: a line with no text has no height.
+@test
+fn empty_line_has_no_height() {
+    assert_eq(dump("<p>   </p>", RESET).contains("p x=0 y=0 w=800 h=0"), true)
+}
+
+// 10.3.1: horizontal margin, border and padding of an inline box add to the line and move its content.
+@test
+fn inline_edges_advance_the_line() {
+    let out = dump("<p>a<span style='margin:0 3px;padding:0 2px;border:1px solid'>b</span>c</p>", RESET)
+    assert_eq(out.contains("span (inline) x=11 y=0 w=14 h=19.2"), true)
+    assert_eq(out.contains("\"c\" x=28"), true)
+}
+
+// The tallest inline sets the line height.
+@test
+fn tallest_inline_sets_line_height() {
+    assert_eq(dump("<p>a<span style='font-size:40px'>b</span></p>", RESET).contains("p x=0 y=0 w=800 h=48"), true)
+}

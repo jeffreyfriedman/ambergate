@@ -1,0 +1,71 @@
+// The state of one block formatting context while its boxes are laid out top to bottom (CSS 2.1, 8.3.1 "Collapsing
+// margins"). `cursor` is the y of the bottom border edge of the last box placed (or the top of the content before
+// the first one). Margins that touch collect in a set: the largest positive and the most negative member; their sum
+// is the collapsed margin. A box whose top edge waits for that sum is `open`: the box itself and any ancestor or
+// empty box whose top margin touches the set. Resolving the set fixes where all of them sit.
+use crate::layout::boxes::BoxTree
+use crate::layout::inline_run::has_content
+use crate::style::len::Len
+
+pub struct Flow {
+    pub cursor: float,
+    pub pos: float,
+    pub neg: float,
+    pub open: Vec<int>,
+    // Per box: 1 when its margins collapse through it, 0 when not, -1 when not computed yet.
+    pub through: Vec<int>,
+}
+
+pub fn new_flow(boxes: int, cursor: float) -> Flow {
+    let mut through: Vec<int> = []
+    let mut i = 0
+    while i < boxes { through.push(-1); i += 1 }
+    let open: Vec<int> = []
+    Flow { cursor: cursor, pos: 0.0, neg: 0.0, open: open, through: through }
+}
+
+fn is_zero(l: Len) -> bool { l.resolve(0.0) == 0.0 && l.resolve(100.0) == 0.0 }
+
+impl Flow {
+    // Adds a margin to the touching set.
+    pub fn add_margin(self, m: float) {
+        if m > self.pos { self.pos = m }
+        if m < self.neg { self.neg = m }
+    }
+
+    // Fixes the top edge of every open box at the collapsed margin below the cursor, empties the set, and returns
+    // that y.
+    pub fn resolve(self, t: BoxTree) -> float {
+        let y = self.cursor + self.pos + self.neg
+        for b in self.open { t.geo[b].y = y }
+        self.open = []
+        self.pos = 0.0
+        self.neg = 0.0
+        self.cursor = y
+        y
+    }
+
+    // True when the top and bottom margins of box `b` touch each other (8.3.1): it is not a new formatting context,
+    // has no vertical padding or border, no content or line boxes, a zero or auto height and min-height, and every
+    // in-flow child is itself such a box.
+    pub fn collapses_through(self, t: BoxTree, b: int) -> bool {
+        if self.through[b] >= 0 { return self.through[b] == 1 }
+        let ok = self.compute_through(t, b)
+        self.through[b] = if ok { 1 } else { 0 }
+        ok
+    }
+
+    fn compute_through(self, t: BoxTree, b: int) -> bool {
+        let mut s = t.styles[b]
+        if s.bfc { return false }
+        if !is_zero(s.padding[0]) || !is_zero(s.padding[2]) || s.border[0] != 0.0 || s.border[2] != 0.0 { return false }
+        if !s.height_auto && !is_zero(s.height) { return false }
+        if !is_zero(s.min_height) { return false }
+        let kids = t.flow_kids(b)
+        for k in kids {
+            if t.is_inline_level(k) { return has_content(t, b) == false }
+            if !self.collapses_through(t, k) { return false }
+        }
+        true
+    }
+}
