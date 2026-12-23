@@ -93,3 +93,41 @@ fn expansion_is_bounded() {
     assert_eq(custom_of(page(), css, "a", "--v7"), "INVALID")
     assert_eq(custom_of(page(), css, "a", "--v1").starts_with("1px 1px"), true)
 }
+
+@test
+fn cycle_members_reached_through_finished_nodes_are_invalid() {
+    // 2.3: --a -> --c -> --b -> --a is one cycle, so --c is invalid and its fallback is not used, in either order.
+    let one = "#a { --a: var(--c) var(--b); --b: var(--a); --c: var(--b, 5px) }"
+    assert_eq(custom_of(page(), one, "a", "--a"), "INVALID")
+    assert_eq(custom_of(page(), one, "a", "--b"), "INVALID")
+    assert_eq(custom_of(page(), one, "a", "--c"), "INVALID")
+    let two = "#a { --a: var(--b) var(--c); --b: var(--a); --c: var(--b, 5px) }"
+    assert_eq(custom_of(page(), two, "a", "--a"), "INVALID")
+    assert_eq(custom_of(page(), two, "a", "--b"), "INVALID")
+    assert_eq(custom_of(page(), two, "a", "--c"), "INVALID")
+    // The same graph declared in reverse text order.
+    let rev = "#a { --c: var(--b, 5px); --b: var(--a); --a: var(--c) var(--b) }"
+    assert_eq(custom_of(page(), rev, "a", "--c"), "INVALID")
+    // A non-member that only depends on the cycle still takes its own fallback.
+    let dep = "#a { --a: var(--c) var(--b); --b: var(--a); --c: var(--b, 5px); --d: var(--c, 7px) }"
+    assert_eq(custom_of(page(), dep, "a", "--d"), "7px")
+}
+
+@test
+fn expansion_cap_counts_functions_and_blocks() {
+    // 3.3: the cap counts every component value; eight f() per level, six levels deep is 262,144 functions.
+    let kinds = ["f()", "[]"]
+    for k in kinds {
+        let mut css = "#a { --v0: ${k}${k}${k}${k}${k}${k}${k}${k}; "
+        let mut i = 1
+        while i < 6 {
+            let p = i - 1
+            css = "${css}--v${i}: var(--v${p})var(--v${p})var(--v${p})var(--v${p})var(--v${p})var(--v${p})var(--v${p})var(--v${p}); "
+            i += 1
+        }
+        css = "${css}}"
+        assert_eq(custom_of(page(), css, "a", "--v5"), "INVALID")
+        assert_eq(custom_of(page(), css, "a", "--v2").len() > 0, true)
+        assert_eq(custom_of(page(), css, "a", "--v2"), custom_of(page(), css, "a", "--v2").trim())
+    }
+}
