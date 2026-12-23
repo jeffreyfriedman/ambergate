@@ -117,3 +117,22 @@ fn deep_inputs_stay_within_every_step_budget() {
         }
     }
 }
+
+// Review follow-up on the parser fuzzing PR: a known line for a kind without a measurement exempted its whole oracle
+// (`url url-round-trip <= 0` turned three real findings into KNOWN). Only measured kinds can be listed.
+@test
+fn a_known_line_for_an_unmeasured_kind_is_refused() {
+    assert(known::parse_line("url url-round-trip <= 0  # probe").is_none())
+    assert(known::parse_line("tree-document dom-links <= 100  # probe").is_none())
+    assert(known::parse_line("extract markdown-fences <= 0  # probe").is_none())
+    assert(known::parse_line("css css-token-serialize-stable <= 5  # probe").is_none())
+    assert_eq(known::malformed("url url-round-trip <= 0  # probe\n").len() as int, 1)
+}
+
+@test
+fn measured_kinds_can_still_be_listed() {
+    assert(known::parse_line("tree-document tree-steps-stack-in-scope <= 300  # a deep stack").is_some())
+    assert(known::parse_line("tree-document tree-steps-total <= 300  # a deep stack").is_some())
+    assert(known::parse_line("css time-budget <= 5000  # a slow stylesheet").is_some())
+    assert(known::parse_line("css time-budgets <= 5000  # not a kind").is_none())
+}

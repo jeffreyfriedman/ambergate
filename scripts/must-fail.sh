@@ -263,5 +263,8 @@ run_mutant src/encoding/prescan.wj "        if bytes[j] <= 32 { return \"\" }
 run_mutant tools/private_names_gate.wj "if tracker_at(c, i) {
                 return line_no" "if false && tracker_at(c, i) {
                 return line_no" tracker-id-check-disabled tools/private_names_gate.wj
+# Fuzz known list: a line for an unmeasured kind must be refused, or it exempts the whole oracle.
+run_mutant src/fuzz/known.wj '    if !is_measured_kind(head[1]) { return None }
+' '' known-line-for-unmeasured-kind-accepted tests/fuzz/budget_test.wj
 if [ "$FAIL" -ne 0 ]; then echo "must-fail gate: FAILED"; exit 1; fi
 echo "must-fail gate: ok"
