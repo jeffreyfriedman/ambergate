@@ -10,6 +10,9 @@ ambergate = { path = "../.." }
 fs.read = true
 fs.write = ["../../.wj-cache/**"]
 
-# The engine reads conformance data and nothing else; only this program writes, and only into the cache.
+# The engine reads conformance data. Its one writer is the render command (src/shell/render_cmd.wj), which this program
+# never calls but which is linked into the library, so the effect check sees it. The grant is the same narrow scope this
+# program already writes to, the cache directory, so a fuzz run can never write anywhere else.
 [capabilities.dependencies.ambergate]
 fs.read = true
+fs.write = ["../../.wj-cache/**"]
