@@ -267,6 +267,11 @@ run_mutant tools/private_names_gate.wj "if tracker_at(c, i) {
 run_mutant tests/shell/readme_test.wj 'if !line.contains(marker) { continue }' 'if !line.starts_with(marker) { continue }' readme-indented-example-not-checked tests/shell/readme_test.wj
 # Outside-the-project refusal: the message must name the project directory, so an alias spelling can be told apart.
 run_mutant src/shell/extract_cmd.wj 'the project directory ${root})' 'the project directory)' outside-message-omits-project-directory tests/shell/file_boundary_test.wj
+# Markdown: adjacent struck runs must merge, or the output carries a four-tilde run that GFM pairs wrongly.
+run_mutant src/extract/md_writer.wj 'self.strike_end == self.cur.len() as int && self.cur.ends_with("~~")' 'false' markdown-adjacent-strikes-not-merged tests/extract/markdown_test.wj
+# Tilde oracle: skipping `<...>` link destinations only to the first `)` flags a tilde run inside a correct destination.
+run_mutant src/fuzz/oracle_text.wj "if j < n && cs[j] == '<' {" "if false && j < n && cs[j] == '<' {" tilde-oracle-angle-destination-not-skipped tests/fuzz/oracle_test.wj
+run_mutant src/fuzz/oracle_text.wj "if j < n && cs[j] == '<' {" "if false && j < n && cs[j] == '<' {" tilde-oracle-angle-destination-not-skipped-roundtrip tests/extract/markdown_test.wj
 # Fuzz known list: a line for an unmeasured kind must be refused, or it exempts the whole oracle.
 run_mutant src/fuzz/known.wj '    if !is_measured_kind(head[1]) { return None }
 ' '' known-line-for-unmeasured-kind-accepted tests/fuzz/budget_test.wj
