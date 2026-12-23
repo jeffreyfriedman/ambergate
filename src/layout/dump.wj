@@ -1,0 +1,52 @@
+// The box tree as text, one box per line, indented by depth: a label, then the border box as x, y, w and h in px.
+//   html x=0 y=0 w=800 h=34
+//     body x=8 y=8 w=784 h=18
+//       #anonymous x=8 y=8 w=784 h=18
+//         "Hello" x=8 y=8 w=40 h=18
+use crate::dom::attrs
+use crate::dom::document::Document
+use crate::layout::boxes::*
+use crate::style::num::fmt_num
+
+fn label(doc: Document, t: BoxTree, i: int) -> string {
+    let k = t.kinds[i]
+    if k == BK_ANON { return "#anonymous" }
+    if k == BK_TEXT { return "\"${t.texts[i]}\"" }
+    let el = t.nodes[i]
+    let mut out = doc.local_name(el)
+    match attrs::get_attribute_ns(doc, el, "", "id") {
+        Some(v) => { if v != "" { out = "${out}#${v}" } },
+        None => {},
+    }
+    if k == BK_INLINE { out = "${out} (inline)" }
+    out
+}
+
+fn line(doc: Document, t: BoxTree, i: int, depth: int) -> string {
+    let g = t.geo[i]
+    let mut pad = ""
+    let mut d = 0
+    while d < depth { pad += "  "; d += 1 }
+    "${pad}${label(doc, t, i)} x=${fmt_num(g.x)} y=${fmt_num(g.y)} w=${fmt_num(g.w)} h=${fmt_num(g.h)}"
+}
+
+// The whole tree from box 0, one line per box, each ending in a line feed.
+pub fn dump_tree(doc: Document, t: BoxTree) -> string {
+    if t.len() == 0 { return "" }
+    let mut out = ""
+    let mut stack: Vec<int> = [0]
+    let mut depths: Vec<int> = [0]
+    while stack.len() > 0 {
+        let i = stack.pop() ?? 0
+        let d = depths.pop() ?? 0
+        out += "${line(doc, t, i, d)}\n"
+        let kids = t.kids[i]
+        let mut j = kids.len() as int - 1
+        while j >= 0 {
+            stack.push(kids[j])
+            depths.push(d + 1)
+            j -= 1
+        }
+    }
+    out
+}

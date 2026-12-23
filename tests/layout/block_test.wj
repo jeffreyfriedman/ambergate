@@ -1,0 +1,164 @@
+// Block layout against CSS 2.1 chapters 8 and 10. Each test names the rule it checks. Boxes are read from the dump
+// as `label x= y= w= h=` with the border box in page coordinates; `body` margin is zeroed unless noted.
+use crate::layout::testkit::{box_of, laid}
+
+const RESET: string = "html, body { margin: 0 } "
+
+fn geo(html: string, css: string, id: string) -> string {
+    let l = laid(html, RESET + css, 800.0, 600.0)
+    let i = box_of(l, id)
+    if i < 0 { return "missing" }
+    let g = l.tree.geo[i]
+    "${g.x},${g.y},${g.w},${g.h}"
+}
+
+// 10.3.3: an auto width fills the containing block minus margins, borders and padding.
+@test
+fn auto_width_fills_the_containing_block() {
+    assert_eq(geo("<div id=a></div>", "#a { margin: 0 10px 0 30px; padding: 0 5px; border: 2px solid }", "a"), "30,0,760,4")
+}
+
+// 10.3.3: with every value specified the right margin is over-constrained and gives way (no visible change here).
+@test
+fn specified_width_keeps_left_margin() {
+    assert_eq(geo("<div id=a></div>", "#a { width: 100px; margin-left: 20px; margin-right: 5px }", "a"), "20,0,100,0")
+}
+
+// 10.3.3: both margins auto center the box.
+@test
+fn auto_margins_center() {
+    assert_eq(geo("<div id=a></div>", "#a { width: 200px; margin: 0 auto }", "a"), "300,0,200,0")
+}
+
+// 10.3.3: one auto margin takes the rest.
+@test
+fn one_auto_margin_takes_the_rest() {
+    assert_eq(geo("<div id=a></div>", "#a { width: 200px; margin-left: auto }", "a"), "600,0,200,0")
+}
+
+// CSS Sizing: box-sizing border-box makes width and height include padding and border.
+@test
+fn border_box_sizing() {
+    assert_eq(geo("<div id=a></div>", "#a { box-sizing: border-box; width: 100px; height: 50px; padding: 10px; border: 5px solid }", "a"), "0,0,100,50")
+}
+
+// 10.4: max-width then min-width constrain the used width; min wins.
+@test
+fn min_and_max_width() {
+    assert_eq(geo("<div id=a></div>", "#a { width: 500px; max-width: 300px }", "a"), "0,0,300,0")
+    assert_eq(geo("<div id=a></div>", "#a { width: 100px; min-width: 250px }", "a"), "0,0,250,0")
+    assert_eq(geo("<div id=a></div>", "#a { width: 500px; max-width: 100px; min-width: 200px }", "a"), "0,0,200,0")
+}
+
+// 10.2: a percentage width is against the containing block width.
+@test
+fn percent_width() {
+    assert_eq(geo("<div id=o style='width:400px'><div id=a></div></div>", "#a { width: 25% }", "a"), "0,0,100,0")
+}
+
+// 10.5: a percentage height resolves only against a definite containing block height.
+@test
+fn percent_height_needs_definite_parent() {
+    assert_eq(geo("<div id=o style='height:200px'><div id=a></div></div>", "#a { height: 50% }", "a"), "0,0,800,100")
+    assert_eq(geo("<div id=o><div id=a></div></div>", "#a { height: 50% }", "a"), "0,0,800,0")
+}
+
+// 10.6.3: an auto height is the bottom edge of the last in-flow child, so children stack.
+@test
+fn auto_height_wraps_children() {
+    let h = "<div id=o><div style='height:30px'></div><div style='height:20px'></div></div>"
+    assert_eq(geo(h, "", "o"), "0,0,800,50")
+}
+
+// 10.6.3: padding and border of the parent add to its height and offset the children.
+@test
+fn padding_and_border_offset_children() {
+    let h = "<div id=o><div id=a style='height:30px'></div></div>"
+    assert_eq(geo(h, "#o { padding: 10px; border: 2px solid }", "a"), "12,12,776,30")
+    assert_eq(geo(h, "#o { padding: 10px; border: 2px solid }", "o"), "0,0,800,54")
+}
+
+// 10.7: min-height and max-height constrain the used height.
+@test
+fn min_and_max_height() {
+    assert_eq(geo("<div id=a></div>", "#a { min-height: 40px }", "a"), "0,0,800,40")
+    assert_eq(geo("<div id=a></div>", "#a { height: 100px; max-height: 60px }", "a"), "0,0,800,60")
+}
+
+// 8.3.1: adjoining sibling vertical margins collapse to the larger one.
+@test
+fn sibling_margins_collapse_to_the_larger() {
+    let h = "<div style='height:10px;margin-bottom:30px'></div><div id=b style='height:10px;margin-top:20px'></div>"
+    assert_eq(geo(h, "", "b"), "0,40,800,10")
+}
+
+// 8.3.1: negative margins add to the most positive; with only negatives, the most negative wins.
+@test
+fn negative_margins() {
+    let h = "<div style='height:10px;margin-bottom:30px'></div><div id=b style='height:10px;margin-top:-10px'></div>"
+    assert_eq(geo(h, "", "b"), "0,30,800,10")
+    let n = "<div style='height:10px;margin-bottom:-5px'></div><div id=b style='height:10px;margin-top:-20px'></div>"
+    assert_eq(geo(n, "", "b"), "0,-10,800,10")
+}
+
+// 8.3.1: a parent's top margin collapses with its first child's when nothing separates them.
+@test
+fn parent_and_first_child_margins_collapse() {
+    let h = "<div id=p><div id=c style='height:10px;margin-top:25px'></div></div>"
+    assert_eq(geo(h, "#p { margin-top: 10px }", "p"), "0,25,800,10")
+    assert_eq(geo(h, "#p { margin-top: 10px }", "c"), "0,25,800,10")
+}
+
+// 8.3.1: padding or a border between them stops the collapse.
+@test
+fn padding_or_border_stops_parent_child_collapse() {
+    let h = "<div id=p><div id=c style='height:10px;margin-top:25px'></div></div>"
+    assert_eq(geo(h, "#p { margin-top: 10px; padding-top: 1px }", "c"), "0,36,800,10")
+    assert_eq(geo(h, "#p { margin-top: 10px; border-top: 1px solid }", "c"), "0,36,800,10")
+}
+
+// 8.3.1: a parent's bottom margin collapses with its last child's when its height is auto.
+@test
+fn parent_and_last_child_bottom_margins_collapse() {
+    let h = "<div id=p><div style='height:10px;margin-bottom:25px'></div></div><div id=n style='height:5px'></div>"
+    assert_eq(geo(h, "#p { margin-bottom: 10px }", "p"), "0,0,800,10")
+    assert_eq(geo(h, "#p { margin-bottom: 10px }", "n"), "0,35,800,5")
+}
+
+// 8.3.1: a specified height keeps the last child's bottom margin inside.
+@test
+fn specified_height_keeps_child_margin_inside() {
+    let h = "<div id=p><div style='height:10px;margin-bottom:25px'></div></div><div id=n style='height:5px'></div>"
+    assert_eq(geo(h, "#p { height: 20px }", "n"), "0,20,800,5")
+}
+
+// 8.3.1: margins of an empty box collapse through it, so the neighbors see one margin.
+@test
+fn empty_box_margins_collapse_through() {
+    let h = "<div style='height:10px;margin-bottom:10px'></div><div style='margin-top:20px;margin-bottom:30px'></div><div id=n style='height:5px;margin-top:15px'></div>"
+    assert_eq(geo(h, "", "n"), "0,40,800,5")
+}
+
+// 9.4.1: a new block formatting context (overflow other than visible) does not collapse with its children.
+@test
+fn bfc_does_not_collapse_with_children() {
+    let h = "<div id=p><div id=c style='height:10px;margin-top:25px'></div></div>"
+    assert_eq(geo(h, "#p { overflow: hidden }", "c"), "0,25,800,10")
+    assert_eq(geo(h, "#p { overflow: hidden }", "p"), "0,0,800,35")
+}
+
+// 9.2.4: display none generates no box and takes no space.
+@test
+fn display_none_takes_no_space() {
+    let h = "<div id=a style='display:none;height:99px'></div><div id=b style='height:5px'></div>"
+    assert_eq(geo(h, "", "a"), "missing")
+    assert_eq(geo(h, "", "b"), "0,0,800,5")
+}
+
+// The user agent body margin of 8px applies and the root fills the viewport width.
+@test
+fn ua_body_margin() {
+    let l = laid("<div id=a style='height:10px'></div>", "", 800.0, 600.0)
+    let g = l.tree.geo[box_of(l, "a")]
+    assert_eq("${g.x},${g.y},${g.w}", "8,8,784")
+}

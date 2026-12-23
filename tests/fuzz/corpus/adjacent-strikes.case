@@ -1,0 +1,8 @@
+target: extract
+kind: markdown-tildes
+context: 
+base: 
+scripting: false
+detail: two adjacent struck runs wrote a four-tilde run in the middle
+---
+<p><s>a</s><s>b</s></p>

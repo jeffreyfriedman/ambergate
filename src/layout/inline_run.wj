@@ -1,0 +1,127 @@
+// The inline-level content of a block container as one unbroken line. PLACEHOLDER: there is no line breaking, no
+// alignment and no baseline model yet; the inline formatting context replaces this. Text is measured by
+// `text_measure` (a fixed width per character). What is real here already: white space collapsing across inline
+// boxes and at the line ends (CSS Text 3, 4.1.1 and 4.1.2), inline box edges (CSS 2.1, 10.3.1), and the rule that a
+// line with no content has no height (9.4.2).
+use crate::layout::boxes::*
+use crate::layout::text_measure::{char_width, text_width}
+use crate::style::len::Len
+use crate::url::codepoints::to_cps
+
+fn nonzero(l: Len) -> bool { l.resolve(0.0) != 0.0 || l.resolve(100.0) != 0.0 }
+
+fn has_edges(t: BoxTree, i: int) -> bool {
+    let mut s = t.styles[i]
+    let mut k = 0
+    while k < 4 {
+        if nonzero(s.margin[k]) || nonzero(s.padding[k]) || s.border[k] != 0.0 { return true }
+        k += 1
+    }
+    false
+}
+
+fn has_non_space(text: string) -> bool {
+    for c in to_cps(text) { if c != 32 && c != 9 && c != 10 && c != 12 && c != 13 { return true } }
+    false
+}
+
+// True when the inline-level children of block `b` make a line that has height: text other than collapsible white
+// space, or an inline box with non-zero margins, padding or borders.
+pub fn has_content(t: BoxTree, b: int) -> bool {
+    let mut stack: Vec<int> = []
+    for k in t.flow_kids(b) { stack.push(k) }
+    while stack.len() > 0 {
+        let i = stack.pop() ?? 0
+        if t.kinds[i] == BK_TEXT {
+            if !t.styles[i].collapse || has_non_space(t.texts[i]) { return true }
+        } else if t.kinds[i] == BK_INLINE {
+            if has_edges(t, i) { return true }
+            for k in t.flow_kids(i) { stack.push(k) }
+        }
+    }
+    false
+}
+
+struct Line {
+    x: float,
+    y: float,
+    height: float,
+    // The last character placed was a collapsible space, or nothing has been placed (a space here is dropped).
+    after_space: bool,
+    last_text: int,
+    width: float,
+}
+
+fn resolved_edges(t: BoxTree, i: int, cbw: float) {
+    let s = t.styles[i]
+    let mut k = 0
+    while k < 4 {
+        let m = if s.margin_auto[k] { 0.0 } else { s.margin[k].resolve(cbw) }
+        let p = s.padding[k].resolve(cbw)
+        if k == 0 { t.margin[i].t = m; t.padding[i].t = p; t.border[i].t = s.border[0] }
+        if k == 1 { t.margin[i].r = m; t.padding[i].r = p; t.border[i].r = s.border[1] }
+        if k == 2 { t.margin[i].b = m; t.padding[i].b = p; t.border[i].b = s.border[2] }
+        if k == 3 { t.margin[i].l = m; t.padding[i].l = p; t.border[i].l = s.border[3] }
+        k += 1
+    }
+}
+
+fn place_text(t: BoxTree, i: int, ln: Line) {
+    let s = t.styles[i]
+    let mut text = t.texts[i]
+    if s.collapse && ln.after_space && text.starts_with(" ") { text = text[1..text.len() as int] }
+    t.texts[i] = text
+    let w = text_width(to_cps(text).len() as int, s.font_px)
+    t.geo[i] = Geo { x: ln.x, y: ln.y, w: w, h: s.line_px }
+    ln.x += w
+    if s.line_px > ln.height { ln.height = s.line_px }
+    if text != "" {
+        ln.after_space = s.collapse && text.ends_with(" ")
+        ln.last_text = i
+    }
+}
+
+fn place_inline(t: BoxTree, i: int, ln: Line, cbw: float) {
+    let s = t.styles[i]
+    resolved_edges(t, i, cbw)
+    let m = t.margin[i]
+    let b = t.border[i]
+    let p = t.padding[i]
+    ln.x += m.l
+    let start = ln.x
+    ln.x += b.l + p.l
+    for k in t.flow_kids(i) { place_node(t, k, ln, cbw) }
+    ln.x += p.r + b.r
+    t.geo[i] = Geo { x: start, y: ln.y, w: ln.x - start, h: s.line_px }
+    ln.x += m.r
+    if s.line_px > ln.height { ln.height = s.line_px }
+}
+
+fn place_node(t: BoxTree, i: int, ln: Line, cbw: float) {
+    if t.kinds[i] == BK_TEXT { place_text(t, i, ln) } else if t.kinds[i] == BK_INLINE { place_inline(t, i, ln, cbw) }
+}
+
+// A trailing collapsible space at the end of the line is removed (CSS Text 3, 4.1.2).
+fn trim_end(t: BoxTree, ln: Line) {
+    let i = ln.last_text
+    if i < 0 || !ln.after_space { return }
+    let text = t.texts[i]
+    t.texts[i] = text[0..text.len() as int - 1]
+    let cw = char_width(t.styles[i].font_px)
+    t.geo[i].w -= cw
+    ln.x -= cw
+    let mut p = t.parents[i]
+    while p >= 0 && t.kinds[p] == BK_INLINE {
+        t.geo[p].w -= cw
+        p = t.parents[p]
+    }
+}
+
+// Lays out the inline-level children of block `b` on one line starting at (x, y) and returns the line's height: the
+// tallest line height among the strut of `b` and its inline boxes, or 0 when the line has no content.
+pub fn layout_line(t: BoxTree, b: int, x: float, y: float, cbw: float) -> float {
+    let mut ln = Line { x: x, y: y, height: t.styles[b].line_px, after_space: true, last_text: -1, width: 0.0 }
+    for k in t.flow_kids(b) { place_node(t, k, ln, cbw) }
+    trim_end(t, ln)
+    if has_content(t, b) { ln.height } else { 0.0 }
+}

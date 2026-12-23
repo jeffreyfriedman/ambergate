@@ -1,0 +1,50 @@
+// Absolute and relative length units (CSS Values 4, section 6) resolved against the computed-value context.
+use crate::css::chars::ascii_lower
+
+// What a length needs to become pixels: the viewport (for vw, vh, vmin, vmax), the element's own font size (em, ex,
+// ch) and the root element's font size (rem).
+pub struct Ctx {
+    pub vw: float,
+    pub vh: float,
+    pub font_px: float,
+    pub root_px: float,
+}
+
+// The initial containing block's size and the initial `medium` font size, for callers with no viewport of their own.
+pub fn default_ctx() -> Ctx { Ctx { vw: 800.0, vh: 600.0, font_px: 16.0, root_px: 16.0 } }
+
+// Pixels per one `unit` (case-insensitive), or None when it is not a length unit. Without font metrics yet, `ex` and
+// `ch` are half an em, the fallback Values 4 allows when no font data is available.
+pub fn unit_px(unit: string, c: Ctx) -> Option<float> {
+    let u = ascii_lower(unit)
+    if u == "px" { return Some(1.0) }
+    if u == "in" { return Some(96.0) }
+    if u == "cm" { return Some(96.0 / 2.54) }
+    if u == "mm" { return Some(96.0 / 25.4) }
+    if u == "q" { return Some(96.0 / 101.6) }
+    if u == "pt" { return Some(96.0 / 72.0) }
+    if u == "pc" { return Some(16.0) }
+    if u == "em" { return Some(c.font_px) }
+    if u == "rem" { return Some(c.root_px) }
+    if u == "ex" || u == "ch" { return Some(c.font_px / 2.0) }
+    // The viewport units; the small, large and dynamic variants coincide for a viewport with no browser chrome.
+    let v = viewport_unit(u)
+    if v == "w" { return Some(c.vw / 100.0) }
+    if v == "h" { return Some(c.vh / 100.0) }
+    if v == "min" { return Some(min_f(c.vw, c.vh) / 100.0) }
+    if v == "max" { return Some(max_f(c.vw, c.vh) / 100.0) }
+    None
+}
+
+fn min_f(a: float, b: float) -> float { if a < b { a } else { b } }
+fn max_f(a: float, b: float) -> float { if a > b { a } else { b } }
+
+// "w", "h", "min" or "max" for vw, svh, dvmin, vi, ..., else "".
+fn viewport_unit(u: string) -> string {
+    let mut rest = u
+    if rest.starts_with("sv") || rest.starts_with("lv") || rest.starts_with("dv") { rest = rest.substring(2, rest.len() as int) } else if rest.starts_with("v") { rest = rest.substring(1, rest.len() as int) } else { return "" }
+    if rest == "w" || rest == "i" { return "w" }
+    if rest == "h" || rest == "b" { return "h" }
+    if rest == "min" || rest == "max" { return rest }
+    ""
+}

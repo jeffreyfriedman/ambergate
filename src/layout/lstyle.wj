@@ -1,0 +1,159 @@
+// The computed values block layout reads, gathered once per box. Lengths stay `Len` (a percentage resolves against
+// the containing block when the box is laid out). Sides are indexed top, right, bottom, left.
+use crate::dom::node::NodeId
+use crate::layout::text_measure::NORMAL_LINE_HEIGHT
+use crate::style::computed::CVal
+use crate::style::len::{Len, px_len}
+use crate::style::specified::StyleMap
+
+pub struct LStyle {
+    pub display: string,
+    pub out_of_flow: bool,
+    // True when the box establishes a new block formatting context for its contents (8.3.1: margins do not collapse
+    // between it and its children): the root, a float or absolutely positioned box, `overflow` other than visible,
+    // and the flow-root displays.
+    pub bfc: bool,
+    pub border_box: bool,
+    pub width: Len,
+    pub width_auto: bool,
+    pub height: Len,
+    pub height_auto: bool,
+    pub min_width: Len,
+    pub min_height: Len,
+    pub max_width: Len,
+    pub max_width_none: bool,
+    pub max_height: Len,
+    pub max_height_none: bool,
+    pub margin: Vec<Len>,
+    pub margin_auto: Vec<bool>,
+    pub padding: Vec<Len>,
+    pub border: Vec<float>,
+    pub font_px: float,
+    pub line_px: float,
+    // White space collapses (`white-space` normal, nowrap or pre-line).
+    pub collapse: bool,
+}
+
+fn side_names(prefix: string, suffix: string) -> Vec<string> {
+    let mut out: Vec<string> = []
+    for s in ["top", "right", "bottom", "left"] {
+        out.push(if suffix == "" { "${prefix}-${s}" } else { "${prefix}-${s}-${suffix}" })
+    }
+    out
+}
+
+fn len_of(map: StyleMap, el: NodeId, name: string) -> Len {
+    match map.computed(el, name) {
+        Some(v) => match v { CVal::Length(l) => l, _ => px_len(0.0) },
+        None => px_len(0.0),
+    }
+}
+
+fn is_kw(map: StyleMap, el: NodeId, name: string, word: string) -> bool {
+    match map.computed(el, name) { Some(v) => v.is_kw(word), None => false }
+}
+
+fn line_height_px(map: StyleMap, el: NodeId, font_px: float) -> float {
+    match map.computed(el, "line-height") {
+        Some(v) => match v {
+            CVal::Num(n) => n * font_px,
+            CVal::Length(l) => l.resolve(font_px),
+            _ => font_px * NORMAL_LINE_HEIGHT,
+        },
+        None => font_px * NORMAL_LINE_HEIGHT,
+    }
+}
+
+// The layout style of the element `el`. `is_root` makes it establish a block formatting context.
+pub fn style_of(map: StyleMap, el: NodeId, is_root: bool) -> LStyle {
+    let display = map.computed_text(el, "display")
+    let float_side = map.computed_text(el, "float")
+    let pos = map.computed_text(el, "position")
+    let oof = (float_side != "none" && float_side != "") || pos == "absolute" || pos == "fixed"
+    let overflow = map.computed_text(el, "overflow")
+    let bfc = is_root || oof || (overflow != "visible" && overflow != "") || display == "flow-root"
+    let mut margin: Vec<Len> = []
+    let mut margin_auto: Vec<bool> = []
+    for n in side_names("margin", "") {
+        margin.push(len_of(map, el, n))
+        margin_auto.push(is_kw(map, el, n, "auto"))
+    }
+    let mut padding: Vec<Len> = []
+    for n in side_names("padding", "") { padding.push(len_of(map, el, n)) }
+    let mut border: Vec<float> = []
+    for n in side_names("border", "width") { border.push(map.px(el, n, 0.0)) }
+    let mut font_px = map.px(el, "font-size", 0.0)
+    let ws = map.computed_text(el, "white-space")
+    LStyle {
+        display: display,
+        out_of_flow: oof,
+        bfc: bfc,
+        border_box: map.computed_text(el, "box-sizing") == "border-box",
+        width: len_of(map, el, "width"),
+        width_auto: is_kw(map, el, "width", "auto"),
+        height: len_of(map, el, "height"),
+        height_auto: is_kw(map, el, "height", "auto"),
+        min_width: len_of(map, el, "min-width"),
+        min_height: len_of(map, el, "min-height"),
+        max_width: len_of(map, el, "max-width"),
+        max_width_none: is_kw(map, el, "max-width", "none"),
+        max_height: len_of(map, el, "max-height"),
+        max_height_none: is_kw(map, el, "max-height", "none"),
+        margin: margin,
+        margin_auto: margin_auto,
+        padding: padding,
+        border: border,
+        font_px: font_px,
+        line_px: line_height_px(map, el, font_px),
+        collapse: ws == "normal" || ws == "nowrap" || ws == "pre-line",
+    }
+}
+
+fn zero_sides() -> Vec<Len> { [px_len(0.0), px_len(0.0), px_len(0.0), px_len(0.0)] }
+
+// The style of an anonymous box inside a box styled `parent`: inherited properties follow the parent and every box
+// property is its initial value (CSS 2.1, 9.2.1.1).
+pub fn anonymous_of(parent: LStyle) -> LStyle {
+    LStyle {
+        display: "block",
+        out_of_flow: false,
+        bfc: false,
+        border_box: false,
+        width: px_len(0.0),
+        width_auto: true,
+        height: px_len(0.0),
+        height_auto: true,
+        min_width: px_len(0.0),
+        min_height: px_len(0.0),
+        max_width: px_len(0.0),
+        max_width_none: true,
+        max_height: px_len(0.0),
+        max_height_none: true,
+        margin: zero_sides(),
+        margin_auto: [false, false, false, false],
+        padding: zero_sides(),
+        border: [0.0, 0.0, 0.0, 0.0],
+        font_px: parent.font_px,
+        line_px: parent.line_px,
+        collapse: parent.collapse,
+    }
+}
+
+// The style of a text box: the parent's, with no box edges.
+pub fn text_of(parent: LStyle) -> LStyle {
+    let mut s = anonymous_of(parent)
+    s.display = "inline"
+    s
+}
+
+// A copy of an inline box's style for one piece of a split inline: the edges at a break are dropped (9.2.1.1: no
+// margin, border or padding at the cut).
+pub fn piece_of(s: LStyle, keep_left: bool, keep_right: bool) -> LStyle {
+    let mut out = anonymous_of(s)
+    out.display = s.display
+    out.margin = [s.margin[0], if keep_right { s.margin[1] } else { px_len(0.0) }, s.margin[2], if keep_left { s.margin[3] } else { px_len(0.0) }]
+    out.margin_auto = s.margin_auto
+    out.padding = [s.padding[0], if keep_right { s.padding[1] } else { px_len(0.0) }, s.padding[2], if keep_left { s.padding[3] } else { px_len(0.0) }]
+    out.border = [s.border[0], if keep_right { s.border[1] } else { 0.0 }, s.border[2], if keep_left { s.border[3] } else { 0.0 }]
+    out
+}
