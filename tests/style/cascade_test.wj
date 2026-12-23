@@ -1,0 +1,235 @@
+// The cascade and specified values: origin order, importance reversal, specificity, order, the style attribute, the
+// CSS-wide keywords, inheritance, the property registry, and a deep tree.
+use crate::dom::attrs
+use crate::dom::document::Document
+use crate::dom::node::*
+use crate::html::parse
+use crate::style::properties::{index_of, rows}
+use crate::style::query
+use crate::style::sheet::*
+use crate::style::specified::{StyleMap, compute_styles, compute_styles_with}
+use crate::style::testkit::deep_chain
+
+// Style of the element with id `id` in `html` under one author sheet (plus the UA sheet), property `prop`.
+fn author(html: string, css: string, id: string, prop: string) -> string {
+    let r = parse::parse_document(html)
+    let m = compute_styles(r.dom, r.root, [compile_sheet(css, ORIGIN_AUTHOR)])
+    let el = match query::query_selector(r.dom, r.root, "#" + id) { Ok(n) => n, Err(e) => NodeId::none() }
+    m.value(el, prop)
+}
+
+fn page() -> string { "<!DOCTYPE html><html><body><div id=a class=k><p id=p class=k>x</p></div></body></html>" }
+
+@test
+fn author_beats_user_agent() {
+    // The UA sheet makes div display:block; the author sheet wins.
+    assert_eq(author(page(), "", "a", "display"), "block")
+    assert_eq(author(page(), "div { display: flex }", "a", "display"), "flex")
+}
+
+@test
+fn origin_order_for_normal_declarations() {
+    let r = parse::parse_document(page())
+    let ua = compile_sheet("div { color: red }", ORIGIN_UA)
+    let user = compile_sheet("div { color: green }", ORIGIN_USER)
+    let au = compile_sheet("div { color: blue }", ORIGIN_AUTHOR)
+    let el = match query::query_selector(r.dom, r.root, "#a") { Ok(n) => n, Err(e) => NodeId::none() }
+    // Appearance order is the reverse of precedence, so origin alone decides.
+    let m = compute_styles_with(r.dom, r.root, [au, user, ua])
+    assert_eq(m.value(el, "color"), "blue")
+    let m2 = compute_styles_with(r.dom, r.root, [compile_sheet("div { color: blue }", ORIGIN_AUTHOR), compile_sheet("div { color: green }", ORIGIN_USER)])
+    assert_eq(m2.value(el, "color"), "blue")
+    let m3 = compute_styles_with(r.dom, r.root, [compile_sheet("div { color: green }", ORIGIN_USER), compile_sheet("div { color: red }", ORIGIN_UA)])
+    assert_eq(m3.value(el, "color"), "green")
+}
+
+@test
+fn important_reverses_the_origins() {
+    let r = parse::parse_document(page())
+    let el = match query::query_selector(r.dom, r.root, "#a") { Ok(n) => n, Err(e) => NodeId::none() }
+    let ua = compile_sheet("div { color: red !important }", ORIGIN_UA)
+    let user = compile_sheet("div { color: green !important }", ORIGIN_USER)
+    let au = compile_sheet("div { color: blue !important }", ORIGIN_AUTHOR)
+    assert_eq(compute_styles_with(r.dom, r.root, [ua, user, au]).value(el, "color"), "red")
+    let user2 = compile_sheet("div { color: green !important }", ORIGIN_USER)
+    let au2 = compile_sheet("div { color: blue !important }", ORIGIN_AUTHOR)
+    assert_eq(compute_styles_with(r.dom, r.root, [user2, au2]).value(el, "color"), "green")
+    // Important author beats normal user and normal UA, whatever the order.
+    let u3 = compile_sheet("div { color: green }", ORIGIN_USER)
+    let a3 = compile_sheet("div { color: blue !important }", ORIGIN_AUTHOR)
+    assert_eq(compute_styles_with(r.dom, r.root, [a3, u3]).value(el, "color"), "blue")
+}
+
+@test
+fn important_beats_a_more_specific_normal_rule() {
+    assert_eq(author(page(), "div { color: red !important } #a.k { color: blue }", "a", "color"), "red")
+}
+
+@test
+fn higher_specificity_wins_over_order() {
+    assert_eq(author(page(), "#a { color: red } div.k { color: blue } div { color: green }", "a", "color"), "red")
+    assert_eq(author(page(), ".k { color: blue } div { color: green }", "a", "color"), "blue")
+}
+
+@test
+fn equal_specificity_is_broken_by_order() {
+    assert_eq(author(page(), ".k { color: red } .k { color: blue }", "a", "color"), "blue")
+    // The later declaration inside one rule wins as well.
+    assert_eq(author(page(), "div { color: red; color: green }", "a", "color"), "green")
+    // Order runs across sheets.
+    let r = parse::parse_document(page())
+    let el = match query::query_selector(r.dom, r.root, "#a") { Ok(n) => n, Err(e) => NodeId::none() }
+    let m = compute_styles(r.dom, r.root, [compile_sheet(".k { color: red }", ORIGIN_AUTHOR), compile_sheet(".k { color: blue }", ORIGIN_AUTHOR)])
+    assert_eq(m.value(el, "color"), "blue")
+}
+
+@test
+fn selector_list_uses_the_matching_complex_specificity() {
+    // `#nope, div` matches through `div` only (0,0,1), so the class rule (0,1,0) wins even though #nope is higher.
+    assert_eq(author(page(), "#nope, div { color: red } .k { color: blue }", "a", "color"), "blue")
+    assert_eq(author(page(), "#a, div { color: red } .k { color: blue }", "a", "color"), "red")
+}
+
+@test
+fn inline_style_outranks_selectors() {
+    let h = "<!DOCTYPE html><div id=a style='color: red'></div>"
+    assert_eq(author(h, "#a { color: blue }", "a", "color"), "red")
+    // Important in a sheet beats a normal inline declaration; important inline beats both.
+    assert_eq(author(h, "#a { color: blue !important }", "a", "color"), "blue")
+    let h2 = "<!DOCTYPE html><div id=a style='color: red !important'></div>"
+    assert_eq(author(h2, "#a { color: blue !important }", "a", "color"), "red")
+}
+
+@test
+fn inline_style_loses_to_important_user_agent_and_user() {
+    let r = parse::parse_document("<!DOCTYPE html><div id=a style='color: red !important'></div>")
+    let el = match query::query_selector(r.dom, r.root, "#a") { Ok(n) => n, Err(e) => NodeId::none() }
+    let user = compile_sheet("div { color: green !important }", ORIGIN_USER)
+    assert_eq(compute_styles(r.dom, r.root, [user]).value(el, "color"), "green")
+}
+
+@test
+fn inherit_keyword_takes_the_parent_value() {
+    let css = "div { background-color: red } p { background-color: inherit }"
+    assert_eq(author(page(), css, "p", "background-color"), "red")
+    // On the root, inherit gives the initial value.
+    assert_eq(author(page(), "html { background-color: inherit }", "a", "background-color"), "transparent")
+}
+
+@test
+fn initial_keyword_takes_the_initial_value() {
+    assert_eq(author(page(), "div { color: red } p { color: initial }", "p", "color"), "canvastext")
+    // `initial` is case-insensitive.
+    assert_eq(author(page(), "div { color: red } p { color: INITIAL }", "p", "color"), "canvastext")
+}
+
+@test
+fn unset_inherits_inherited_properties_and_resets_the_others() {
+    let css = "div { color: red; background-color: blue } p { color: unset; background-color: unset }"
+    assert_eq(author(page(), css, "p", "color"), "red")
+    assert_eq(author(page(), css, "p", "background-color"), "transparent")
+}
+
+@test
+fn revert_rolls_back_to_the_user_agent_value() {
+    // Author `revert` on a div drops the author rule and falls to the UA value (display:block).
+    assert_eq(author(page(), "div { display: revert }", "a", "display"), "block")
+    // The UA sheet gives h1 bold; revert on the author side restores it.
+    let h = "<!DOCTYPE html><h1 id=h>t</h1>"
+    assert_eq(author(h, "h1 { font-weight: normal }", "h", "font-weight"), "normal")
+    assert_eq(author(h, "h1 { font-weight: revert }", "h", "font-weight"), "bold")
+}
+
+@test
+fn revert_with_nothing_below_acts_as_unset() {
+    // No UA or user declaration for color: revert behaves as unset, so color inherits.
+    let css = "div { color: red } p { color: revert }"
+    assert_eq(author(page(), css, "p", "color"), "red")
+    assert_eq(author(page(), "div { background-color: red } div { background-color: revert }", "a", "background-color"), "transparent")
+}
+
+@test
+fn revert_falls_through_the_user_origin_before_the_ua() {
+    let r = parse::parse_document(page())
+    let el = match query::query_selector(r.dom, r.root, "#a") { Ok(n) => n, Err(e) => NodeId::none() }
+    let user = compile_sheet("div { display: inline-block }", ORIGIN_USER)
+    let au = compile_sheet("div { display: revert }", ORIGIN_AUTHOR)
+    assert_eq(compute_styles(r.dom, r.root, [user, au]).value(el, "display"), "inline-block")
+    let user_rev = compile_sheet("div { display: revert }", ORIGIN_USER)
+    assert_eq(compute_styles(r.dom, r.root, [user_rev, compile_sheet("div { display: revert }", ORIGIN_AUTHOR)]).value(el, "display"), "block")
+}
+
+@test
+fn inherited_properties_pass_down_and_others_do_not() {
+    let css = "div { color: red; font-size: 20px; margin-top: 5px; background-color: blue }"
+    assert_eq(author(page(), css, "p", "color"), "red")
+    assert_eq(author(page(), css, "p", "font-size"), "20px")
+    // margin-top: the UA gives p a 1em margin, the author's div margin does not reach it.
+    assert_eq(author(page(), css, "p", "margin-top"), "1em")
+    assert_eq(author(page(), css, "p", "background-color"), "transparent")
+    assert_eq(author("<!DOCTYPE html><div id=a><span id=s></span></div>", "div { margin-top: 5px }", "s", "margin-top"), "0")
+}
+
+@test
+fn initial_values_apply_without_declarations() {
+    let r = parse::parse_document("<!DOCTYPE html><span id=s></span>")
+    let m = compute_styles_with(r.dom, r.root, [])
+    let el = match query::query_selector(r.dom, r.root, "#s") { Ok(n) => n, Err(e) => NodeId::none() }
+    assert_eq(m.value(el, "display"), "inline")
+    assert_eq(m.value(el, "visibility"), "visible")
+    assert_eq(m.value(el, "width"), "auto")
+    assert(!m.is_declared(el, "display"))
+}
+
+@test
+fn declared_flag_and_unknown_properties() {
+    let r = parse::parse_document("<!DOCTYPE html><div id=a></div>")
+    let m = compute_styles(r.dom, r.root, [compile_sheet("div { width: 3px; frobnicate: 1; --x: 2 }", ORIGIN_AUTHOR)])
+    let el = match query::query_selector(r.dom, r.root, "#a") { Ok(n) => n, Err(e) => NodeId::none() }
+    assert(m.is_declared(el, "width"))
+    assert(!m.is_declared(el, "height"))
+    assert(m.get(el, "frobnicate").is_none())
+    // A text node has no style.
+    assert(!m.has_style(NodeId::none()))
+}
+
+@test
+fn registry_covers_the_required_properties() {
+    let props = rows()
+    let want = ["display", "color", "background-color", "font-size", "font-family", "font-weight", "margin-top", "margin-right",
+        "margin-bottom", "margin-left", "padding-top", "padding-right", "padding-bottom", "padding-left", "border-top-width",
+        "border-right-width", "border-bottom-width", "border-left-width", "width", "height", "visibility"]
+    for w in want { assert(index_of(props, w) >= 0) }
+    assert(props[index_of(props, "color")].inherited)
+    assert(!props[index_of(props, "display")].inherited)
+    assert(props[index_of(props, "visibility")].inherited)
+}
+
+@test
+fn invalid_selectors_and_at_rules_are_skipped() {
+    let css = "div!! { color: red } @media print { div { color: green } } div { color: blue }"
+    assert_eq(author(page(), css, "a", "color"), "blue")
+}
+
+@test
+fn ua_sheet_defaults() {
+    let h = "<!DOCTYPE html><html><head><title>t</title></head><body><h2 id=h>x</h2><span id=s>y</span></body></html>"
+    assert_eq(author(h, "", "h", "display"), "block")
+    assert_eq(author(h, "", "h", "font-weight"), "bold")
+    assert_eq(author(h, "", "s", "display"), "inline")
+    assert_eq(author(h, "", "s", "font-weight"), "normal")
+    assert_eq(author(h, "", "h", "font-size"), "1.5em")
+}
+
+@test
+fn deep_tree_finishes_and_inherits_to_the_leaf() {
+    let mut d = Document::new()
+    let t = deep_chain(d, 2000)
+    let root = t[1]
+    let leaf = t[2]
+    let m = compute_styles(d, t[0], [compile_sheet("html { color: red } div:not(.q) { cursor: pointer }", ORIGIN_AUTHOR)])
+    assert_eq(m.value(leaf, "color"), "red")
+    assert_eq(m.value(leaf, "cursor"), "pointer")
+    assert_eq(m.value(leaf, "display"), "block")
+    assert_eq(m.value(root, "color"), "red")
+}

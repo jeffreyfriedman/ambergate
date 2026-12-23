@@ -245,8 +245,10 @@ pub fn matches_list_memo(ctx: MatchCtx, list: Vec<Complex>, el: NodeId, memos: V
         let cx = list[i]
         if memos[i].pure {
             if prefix_matches(ctx, cx, cx.compounds.len() as int - 1, el, memos[i]) { return true }
-        } else if match_chain(ctx, cx, el, NodeId::none()) {
-            return true
+        } else {
+            let r = chain_run(ctx, cx, el, NodeId::none())
+            memos[i].evals += r.1
+            if r.0 { return true }
         }
         i += 1
     }

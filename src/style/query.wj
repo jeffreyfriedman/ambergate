@@ -26,6 +26,11 @@ pub fn first_match(doc: Document, root: NodeId, list: Vec<Complex>, states: Box<
 }
 
 pub fn all_matches(doc: Document, root: NodeId, list: Vec<Complex>, states: Box<dyn StateProvider>) -> Vec<NodeId> {
+    all_matches_counted(doc, root, list, states).0
+}
+
+// all_matches plus the compound evaluations the query spent (a deterministic cost measure for tests).
+pub fn all_matches_counted(doc: Document, root: NodeId, list: Vec<Complex>, states: Box<dyn StateProvider>) -> (Vec<NodeId>, int) {
     let ctx = ctx_for(doc, root, states)
     let mut memos = new_memos(doc, list)
     let mut out: Vec<NodeId> = []
@@ -34,7 +39,9 @@ pub fn all_matches(doc: Document, root: NodeId, list: Vec<Complex>, states: Box<
         if doc.is_element(n) && matches_list_memo(ctx, list, n, memos) { out.push(n) }
         n = traverse::following(doc, n, root)
     }
-    out
+    let mut evals = 0
+    for m in memos { evals += m.evals }
+    (out, evals)
 }
 
 pub fn query_selector_with(doc: Document, root: NodeId, selectors: string, states: Box<dyn StateProvider>) -> Result<NodeId, DomError> {
