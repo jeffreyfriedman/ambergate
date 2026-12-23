@@ -22,7 +22,8 @@ use crate::ports::fetcher::guarded
 // The file boundary: symbolic links, file URL hosts and whole-disk grants. The links under tests/shell/fixtures are
 // committed symlinks: link_out.html (to wj.toml, inside the project but outside the fixtures directory),
 // link_in.html (to page.html next to it), link_dangling.html, link_loop_a.html and link_loop_b.html (a loop),
-// link_outside_project.html (to /etc/hosts) and dirlink (a directory link to .github).
+// and dirlink (a directory link to .github). A link to a file outside the project is not committed: it would make the
+// test depend on the host, and the runtime's own fs.read gate stops such a link before the program sees it (README).
 
 fn cwd() -> string {
     match env.current_dir() { Ok(d) => d, Err(_) => "/" }
