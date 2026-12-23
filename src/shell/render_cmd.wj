@@ -3,7 +3,8 @@
 // `fs.read` and `fs.write` grants in wj.toml).
 use std::fs
 use crate::paint::display_text::parse_display_list
-use crate::paint::raster::paint
+use crate::paint::raster::paint_with_fonts
+use crate::font::ttf::{Font, parse_font}
 use crate::paint::png::{encode_png, default_options}
 
 pub struct RenderResult {
@@ -12,7 +13,7 @@ pub struct RenderResult {
     pub status: int,
 }
 
-pub const RENDER_USAGE: string = "usage: ambergate render --display-list <file> --out <file.png>"
+pub const RENDER_USAGE: string = "usage: ambergate render --display-list <file> --out <file.png> [--font <file.ttf>]..."
 
 /// The largest canvas the command will allocate: 8192 by 8192 pixels.
 pub const MAX_PIXELS: int = 67108864
@@ -35,11 +36,12 @@ fn safe_output_path(path: string) -> string {
 pub fn run_render(args: Vec<string>) -> RenderResult {
     let mut input = ""
     let mut output = ""
+    let mut font_paths: Vec<string> = []
     let mut i = 0
     while i < args.len() as int {
         let a = args[i]
-        if (a == "--display-list" || a == "--out") && i + 1 < args.len() as int {
-            if a == "--out" { output = args[i + 1] } else { input = args[i + 1] }
+        if (a == "--display-list" || a == "--out" || a == "--font") && i + 1 < args.len() as int {
+            if a == "--out" { output = args[i + 1] } else if a == "--font" { font_paths.push(args[i + 1]) } else { input = args[i + 1] }
             i += 2
         } else {
             return failure(RENDER_USAGE, 2)
@@ -63,7 +65,23 @@ pub fn run_render(args: Vec<string>) -> RenderResult {
     if parsed.list.width * parsed.list.height > MAX_PIXELS {
         return failure("ambergate: ${input}: canvas larger than ${MAX_PIXELS} pixels", 1)
     }
-    let fb = paint(parsed.list)
+    let mut fonts: Vec<Font> = []
+    for path in font_paths {
+        let data = match fs.read_bytes(path) {
+            Ok(b) => b,
+            Err(e) => return failure("ambergate: cannot read ${path}: ${e}", 1),
+        }
+        let mut ints: Vec<int> = []
+        for b in data {
+            ints.push(b as int)
+        }
+        let loaded = parse_font(ints)
+        if loaded.error != "" {
+            return failure("ambergate: ${path}: ${loaded.error}", 1)
+        }
+        fonts.push(loaded.font)
+    }
+    let fb = paint_with_fonts(parsed.list, fonts)
     let png = encode_png(fb.width, fb.height, fb.pixels, default_options())
     let mut bytes: Vec<u8> = []
     for b in png {

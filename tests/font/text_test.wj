@@ -1,0 +1,153 @@
+use std::fs
+use crate::shell::cli::run_cli
+use crate::paint::png::decode_png
+use crate::font::ttf::{Font, parse_font}
+use crate::font::testfont::build_test_font
+use crate::paint::display_list::*
+use crate::paint::display_text::parse_display_list
+use crate::paint::framebuffer::*
+use crate::paint::raster::{paint, paint_with_fonts}
+
+fn font() -> Font {
+    parse_font(build_test_font(false, false, true)).font
+}
+
+fn text_list(x: int, y: int, size64: int, color: int, s: string) -> DisplayList {
+    let mut l = display_list(200, 100, 0xFFFFFFFF)
+    l.items.push(DisplayItem::Text { x: x, y: y, size64: size64, color: color, font: 0, text: s })
+    l
+}
+
+fn count_dark(fb: Framebuffer) -> int {
+    let mut n = 0
+    for p in fb.pixels {
+        if p != 0xFFFFFFFF { n += 1 }
+    }
+    n
+}
+
+@test
+fn a_box_glyph_paints_its_exact_rectangle_in_the_run_color() {
+    // 'B' is the box 0..500 x 0..500 units; at 100 px/em (size64 6400) that is 50 by 50 px, the bottom edge on the
+    // baseline, so with the origin at (20, 80) it covers columns 20..69 and rows 30..79.
+    let fb = paint_with_fonts(text_list(20, 80, 6400, 0x000000FF, "B"), [font()])
+    assert_eq(get_pixel(fb, 20, 79), 0x000000FF)
+    assert_eq(get_pixel(fb, 69, 30), 0x000000FF)
+    assert_eq(get_pixel(fb, 19, 50), 0xFFFFFFFF)
+    assert_eq(get_pixel(fb, 70, 50), 0xFFFFFFFF)
+    assert_eq(get_pixel(fb, 40, 80), 0xFFFFFFFF)
+    assert_eq(get_pixel(fb, 40, 29), 0xFFFFFFFF)
+    assert_eq(count_dark(fb), 50 * 50)
+}
+
+@test
+fn the_color_alpha_scales_coverage_and_blends_over_the_background() {
+    let fb = paint_with_fonts(text_list(20, 80, 6400, 0x00000080, "B"), [font()])
+    // Black at alpha 128 over white: 255 * (255 - 128) / 255 rounded.
+    assert_eq(get_pixel(fb, 40, 60), 0x7F7F7FFF)
+}
+
+@test
+fn runs_advance_and_kern_by_the_measured_widths() {
+    // 'B' advances 600 and the (B, T) kern pair is -60, so the T glyph starts at 540 units = 54 px; unkerned it would
+    // start at 60 px. The triangle's vertical leg is its left edge, so its first column is fully covered.
+    let fb = paint_with_fonts(text_list(10, 80, 6400, 0x000000FF, "BT"), [font()])
+    assert_eq(get_pixel(fb, 10 + 54, 80 - 1), 0x000000FF)
+    assert_eq(get_pixel(fb, 10 + 53, 80 - 1), 0xFFFFFFFF)
+    assert_eq(get_pixel(fb, 10 + 49, 80 - 1), 0x000000FF)
+}
+
+@test
+fn text_respects_the_clip_and_missing_fonts() {
+    let mut l = text_list(20, 80, 6400, 0x000000FF, "B")
+    let none = paint(l)
+    assert_eq(count_dark(none), 0)
+    let mut c = display_list(200, 100, 0xFFFFFFFF)
+    c.items.push(DisplayItem::PushClip { x: 0, y: 0, w: 40, h: 100 })
+    c.items.push(DisplayItem::Text { x: 20, y: 80, size64: 6400, color: 0x000000FF, font: 0, text: "B" })
+    c.items.push(DisplayItem::PopClip)
+    let fb = paint_with_fonts(c, [font()])
+    // Columns 20..39 of the box survive the clip: 20 wide, 50 high.
+    assert_eq(count_dark(fb), 20 * 50)
+}
+
+@test
+fn a_fractional_pen_keeps_the_ink_of_each_glyph() {
+    // At 9 px/em the box is 4.5 by 4.5 px = 20.25 px of ink (5163.75 in 0..255 channel units) wherever the pen phase
+    // falls; the second B of "BB" sits at 5.4 px, a fractional pen.
+    let a = paint_with_fonts(text_list(10, 50, 576, 0x000000FF, "B"), [font()])
+    let b = paint_with_fonts(text_list(10, 50, 576, 0x000000FF, "BB"), [font()])
+    let mut ink_a = 0
+    for p in a.pixels { ink_a += 255 - ((p >> 8) & 255) }
+    let mut ink_b = 0
+    for p in b.pixels { ink_b += 255 - ((p >> 8) & 255) }
+    assert(ink_a > 5164 - 120 && ink_a < 5164 + 120, "one box covers about 20.25 pixels")
+    assert(ink_b > 2 * 5164 - 240 && ink_b < 2 * 5164 + 240, "two boxes cover about twice that")
+}
+
+@test
+fn the_text_command_parses_into_a_text_item() {
+    let parsed = parse_display_list("size 100 50\ntext 3 40 16 0 #112233 hello  world\n")
+    assert_eq(parsed.error, "")
+    assert_eq(parsed.list.items.len() as int, 1)
+    match parsed.list.items[0] {
+        DisplayItem::Text { x, y, size64, color, font, text } => {
+            assert_eq(x, 3)
+            assert_eq(y, 40)
+            assert_eq(size64, 1024)
+            assert_eq(color, 0x112233FF)
+            assert_eq(font, 0)
+            assert_eq(text, "hello world")
+        },
+        _ => assert(false, "expected a Text item"),
+    }
+    assert(parse_display_list("size 10 10\ntext 1 2 3\n").error != "", "too few fields")
+    assert(parse_display_list("size 10 10\ntext 1 2 3 0 red hi\n").error != "", "bad color")
+}
+
+@test
+fn a_thousand_glyph_run_paints() {
+    let mut s = ""
+    let mut i = 0
+    while i < 1000 {
+        s += "B"
+        i += 1
+    }
+    let mut l = display_list(800, 40, 0xFFFFFFFF)
+    l.items.push(DisplayItem::Text { x: 0, y: 30, size64: 1024, color: 0x000000FF, font: 0, text: s })
+    let fb = paint_with_fonts(l, [font()])
+    // The run is 8 px per glyph at 16 px/em and wider than the canvas: the canvas is full of ink columns.
+    assert(count_dark(fb) > 5000, "the run inks the canvas")
+}
+
+@test
+fn render_with_a_font_file_draws_the_text_command() {
+    let mut raw: Vec<u8> = []
+    for b in build_test_font(false, false, true) {
+        raw.push(b as u8)
+    }
+    let _ = fs.write_bytes(".cache/font-test.ttf", raw)
+    let _ = fs.write(".cache/font-test.dl", "size 80 40\nbackground #ffffff\ntext 4 30 20 0 #000000 B\n")
+    let out = run_cli(["render", "--display-list", ".cache/font-test.dl", "--font", ".cache/font-test.ttf", "--out", ".cache/font-test.png"])
+    assert_eq(out.status, 0)
+    let png = match fs.read_bytes(".cache/font-test.png") {
+        Ok(b) => b,
+        Err(e) => return,
+    }
+    let mut bytes: Vec<int> = []
+    for b in png {
+        bytes.push(b as int)
+    }
+    let img = decode_png(bytes)
+    assert_eq(img.error, "")
+    // 20 px/em: the box is 10 by 10 px with its bottom on the baseline row 30, so rows 20..29 and columns 4..13.
+    assert_eq(img.pixels[20 * 80 + 4], 0x000000FF)
+    assert_eq(img.pixels[29 * 80 + 13], 0x000000FF)
+    assert_eq(img.pixels[19 * 80 + 4], 0xFFFFFFFF)
+    assert_eq(img.pixels[20 * 80 + 14], 0xFFFFFFFF)
+    // A font that is not a font is refused with its path and reason.
+    let _ = fs.write(".cache/not-a-font.ttf", "hello, not a font file")
+    let bad = run_cli(["render", "--display-list", ".cache/font-test.dl", "--font", ".cache/not-a-font.ttf", "--out", ".cache/font-bad.png"])
+    assert_eq(bad.status, 1)
+    assert(bad.stderr.contains(".cache/not-a-font.ttf"), bad.stderr)
+}

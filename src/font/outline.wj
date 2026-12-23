@@ -1,0 +1,190 @@
+// Glyph outlines from the `glyf` table (OpenType spec, "glyf - Glyph Data"): simple glyphs (flags with repeats, short
+// and delta coordinates) and composite glyphs (components with an offset and an optional scale or 2x2 transform).
+// Coordinates stay in font units. Points are quadratic-curve control points: `on` is 1 for an on-curve point.
+use crate::font::bytes::{u8_at, u16_at, i16_at, i8_at, round_div}
+use crate::font::ttf::{Font, glyph_range}
+
+pub struct Outline {
+    pub xs: Vec<int>,
+    pub ys: Vec<int>,
+    pub on: Vec<int>,
+    /// Index of the last point of each contour.
+    pub ends: Vec<int>,
+}
+
+pub fn empty_outline() -> Outline {
+    Outline { xs: [], ys: [], on: [], ends: [] }
+}
+
+/// Composite nesting deeper than this is treated as a cycle and dropped.
+pub const MAX_DEPTH: int = 8
+/// The most points one glyph may hold (the `maxp` limit is 65535).
+pub const MAX_POINTS: int = 65535
+
+pub fn glyph_outline(f: Font, gid: int) -> Outline {
+    let mut out = empty_outline()
+    load(f, gid, 0, out)
+    out
+}
+
+fn load(f: Font, gid: int, depth: int, out: Outline) {
+    if depth > MAX_DEPTH { return }
+    let r = glyph_range(f, gid)
+    let start = r[0]
+    let end = r[1]
+    if end <= start { return }
+    let d = f.data
+    let contours = i16_at(d, start)
+    if contours >= 0 {
+        load_simple(d, start, end, contours, out)
+    } else {
+        load_composite(f, start, end, depth, out)
+    }
+}
+
+fn load_simple(d: Vec<int>, start: int, end: int, contours: int, out: Outline) {
+    if contours == 0 { return }
+    let mut p = start + 10
+    let base = out.xs.len() as int
+    let mut ends: Vec<int> = []
+    let mut c = 0
+    while c < contours {
+        ends.push(u16_at(d, p))
+        p += 2
+        c += 1
+    }
+    let n = ends[contours - 1] + 1
+    if n <= 0 || n > MAX_POINTS || p + 2 > end { return }
+    let instr = u16_at(d, p)
+    p += 2 + instr
+    // Flags: bit 0 on-curve, 1 x is one byte, 2 y is one byte, 3 repeat, 4 x same-or-positive, 5 y same-or-positive.
+    let mut flags: Vec<int> = []
+    while (flags.len() as int) < n {
+        if p >= end { return }
+        let fl = u8_at(d, p)
+        p += 1
+        flags.push(fl)
+        if (fl & 8) != 0 {
+            let reps = u8_at(d, p)
+            p += 1
+            let mut k = 0
+            while k < reps && (flags.len() as int) < n {
+                flags.push(fl)
+                k += 1
+            }
+        }
+    }
+    let mut xs: Vec<int> = []
+    let mut v = 0
+    let mut i = 0
+    while i < n {
+        let fl = flags[i]
+        if (fl & 2) != 0 {
+            let dx = u8_at(d, p)
+            p += 1
+            v += if (fl & 16) != 0 { dx } else { -dx }
+        } else if (fl & 16) == 0 {
+            v += i16_at(d, p)
+            p += 2
+        }
+        xs.push(v)
+        i += 1
+    }
+    let mut ys: Vec<int> = []
+    v = 0
+    i = 0
+    while i < n {
+        let fl = flags[i]
+        if (fl & 4) != 0 {
+            let dy = u8_at(d, p)
+            p += 1
+            v += if (fl & 32) != 0 { dy } else { -dy }
+        } else if (fl & 32) == 0 {
+            v += i16_at(d, p)
+            p += 2
+        }
+        ys.push(v)
+        i += 1
+    }
+    i = 0
+    while i < n {
+        out.xs.push(xs[i])
+        out.ys.push(ys[i])
+        out.on.push(flags[i] & 1)
+        i += 1
+    }
+    for e in ends {
+        out.ends.push(base + e)
+    }
+}
+
+/// An F2Dot14 number as a plain int scaled by 16384.
+fn f2dot14(d: Vec<int>, i: int) -> int {
+    i16_at(d, i)
+}
+
+fn load_composite(f: Font, start: int, end: int, depth: int, out: Outline) {
+    let d = f.data
+    let mut p = start + 10
+    let mut more = true
+    let mut count = 0
+    while more && p + 4 <= end && count < 64 {
+        count += 1
+        let flags = u16_at(d, p)
+        let gid = u16_at(d, p + 2)
+        p += 4
+        // Arguments: 16-bit when bit 0 is set, else 8-bit; they are an x/y offset when bit 1 is set (point matching
+        // is not supported, so those components get no offset).
+        let mut a1 = 0
+        let mut a2 = 0
+        if (flags & 1) != 0 {
+            if (flags & 2) != 0 {
+                a1 = i16_at(d, p)
+                a2 = i16_at(d, p + 2)
+            }
+            p += 4
+        } else {
+            if (flags & 2) != 0 {
+                a1 = i8_at(d, p)
+                a2 = i8_at(d, p + 1)
+            }
+            p += 2
+        }
+        // The 2x2 matrix [a b; c d] in F2Dot14: x' = a*x + c*y, y' = b*x + d*y. Default is the identity.
+        let mut ma = 16384
+        let mut mb = 0
+        let mut mc = 0
+        let mut md = 16384
+        if (flags & 8) != 0 {
+            ma = f2dot14(d, p)
+            md = ma
+            p += 2
+        } else if (flags & 64) != 0 {
+            ma = f2dot14(d, p)
+            md = f2dot14(d, p + 2)
+            p += 4
+        } else if (flags & 128) != 0 {
+            ma = f2dot14(d, p)
+            mb = f2dot14(d, p + 2)
+            mc = f2dot14(d, p + 4)
+            md = f2dot14(d, p + 6)
+            p += 8
+        }
+        let mut sub = empty_outline()
+        load(f, gid, depth + 1, sub)
+        let base = out.xs.len() as int
+        let mut i = 0
+        while i < sub.xs.len() as int {
+            let x = sub.xs[i]
+            let y = sub.ys[i]
+            out.xs.push(round_div(ma * x + mc * y, 16384) + a1)
+            out.ys.push(round_div(mb * x + md * y, 16384) + a2)
+            out.on.push(sub.on[i])
+            i += 1
+        }
+        for e in sub.ends {
+            out.ends.push(base + e)
+        }
+        more = (flags & 32) != 0
+    }
+}

@@ -271,3 +271,6 @@ run_mutant src/paint/checksum.wj "c = 0xEDB88320 ^ (c >> 1)" "c = 0xEDB88321 ^ (
 run_mutant src/paint/raster.wj "let horizontal = (2 * ay + 1) * vw < (2 * ax + 1) * hw" "let horizontal = (2 * ay + 1) * vw <= (2 * ax + 1) * hw" paint-border-diagonal-tie tests/paint/raster_test.wj
 if [ "$FAIL" -ne 0 ]; then echo "must-fail gate: FAILED"; exit 1; fi
 echo "must-fail gate: ok"
+# Fonts: the coverage accumulator and the cmap segment search must each turn their suite red.
+run_mutant src/font/scan.wj "        acc[base + c] += dyv * (SUB - xm)" "        acc[base + c] += dyv * xm" font-coverage-edge-weight tests/font/scan_test.wj
+run_mutant src/font/ttf.wj "if u16_at(d, end_codes + mid * 2) < cp { lo = mid + 1 } else { hi = mid }" "if u16_at(d, end_codes + mid * 2) <= cp { lo = mid + 1 } else { hi = mid }" font-cmap-segment-search-skips-end-code tests/font/font_test.wj

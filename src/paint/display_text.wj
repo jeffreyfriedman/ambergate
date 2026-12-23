@@ -8,6 +8,7 @@
 //   border <x> <y> <w> <h> <top> <right> <bottom> <left> <top-color> <right-color> <bottom-color> <left-color>
 //   clip <x> <y> <w> <h>
 //   endclip
+//   text <x> <y> <size-px> <font-index> <color> <text...>   (baseline origin; the font comes from `--font`, in order)
 use crate::paint::display_list::*
 
 pub struct ParsedList {
@@ -62,6 +63,32 @@ pub fn parse_display_list(text: string) -> ParsedList {
         }
         let words: Vec<string> = t.split(" ").filter(|w| w != "").collect()
         let cmd = words[0]
+        if cmd == "text" {
+            // The text is the rest of the line after five fields, kept verbatim (single spaces between words).
+            let at = "line ${line_no}: "
+            if words.len() < 7 {
+                return ParsedList { list: list, error: "${at}cannot read `${t}`" }
+            }
+            let color = parse_color(words[5])
+            if color < 0 { return ParsedList { list: list, error: "${at}bad color `${words[5]}`" } }
+            let mut vals: Vec<int> = []
+            let mut k = 1
+            while k <= 4 {
+                match num(words[k]) {
+                    Some(v) => vals.push(v),
+                    None => return ParsedList { list: list, error: "${at}bad number `${words[k]}`" },
+                }
+                k += 1
+            }
+            let mut body: Vec<string> = []
+            let mut j = 6
+            while j < words.len() as int {
+                body.push(words[j])
+                j += 1
+            }
+            list.items.push(DisplayItem::Text { x: vals[0], y: vals[1], size64: vals[2] * 64, color: color, font: vals[3], text: body.join(" ") })
+            continue
+        }
         let argc = words.len() as int - 1
         let at = "line ${line_no}: "
         let mut nums: Vec<int> = []

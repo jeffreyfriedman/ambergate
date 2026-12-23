@@ -1,0 +1,63 @@
+// The TextMeasure implementation over a parsed font, and the glyph-run walk that drawing shares with it, so measuring
+// and painting can never disagree about where a glyph sits.
+use crate::font::bytes::round_div
+use crate::font::ttf::{Font, glyph_index, advance_units, kern_units}
+use crate::ports::text_measure::{TextMeasure, LineMetrics}
+
+pub struct FontTextMeasure {
+    pub font: Font,
+}
+
+pub fn font_text_measure(font: Font) -> FontTextMeasure {
+    FontTextMeasure { font: font }
+}
+
+/// One positioned glyph of a run.
+pub struct PlacedGlyph {
+    pub gid: int,
+    /// Pen position before this glyph, in font units from the start of the run (advances plus kerning).
+    pub pen_units: int,
+}
+
+/// Lays out `text` on one line: a glyph per code point, with the kern pair adjustment applied between neighbors.
+/// The second value is the total advance in font units.
+pub fn layout_run(f: Font, text: string) -> RunLayout {
+    let mut glyphs: Vec<PlacedGlyph> = []
+    let mut pen = 0
+    let mut prev = -1
+    for ch in text.chars() {
+        let gid = glyph_index(f, ch as int)
+        if prev >= 0 { pen += kern_units(f, prev, gid) }
+        glyphs.push(PlacedGlyph { gid: gid, pen_units: pen })
+        pen += advance_units(f, gid)
+        prev = gid
+    }
+    RunLayout { glyphs: glyphs, total_units: pen }
+}
+
+pub struct RunLayout {
+    pub glyphs: Vec<PlacedGlyph>,
+    pub total_units: int,
+}
+
+/// Font units to 1/64 pixel at `size64`, rounded to nearest.
+pub fn units_to_64(f: Font, units: int, size64: int) -> int {
+    round_div(units * size64, f.units_per_em)
+}
+
+impl TextMeasure for FontTextMeasure {
+    fn measure(self, text: string, size64: int) -> int {
+        units_to_64(self.font, layout_run(self.font, text).total_units, size64)
+    }
+
+    fn char_advance(self, cp: int, size64: int) -> int {
+        units_to_64(self.font, advance_units(self.font, glyph_index(self.font, cp)), size64)
+    }
+
+    fn line_metrics(self, size64: int) -> LineMetrics {
+        let asc = units_to_64(self.font, self.font.ascender, size64)
+        let desc = units_to_64(self.font, -self.font.descender, size64)
+        let gap = units_to_64(self.font, self.font.line_gap, size64)
+        LineMetrics { ascent: asc, descent: desc, line_gap: gap, line_height: asc + desc + gap }
+    }
+}

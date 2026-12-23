@@ -1,0 +1,337 @@
+// A small TrueType font built in memory from our own data, for tests, examples and the render demo. It is written
+// from the OpenType spec by a writer that shares no code with the parser, and it is deliberately awkward: both `loca`
+// formats, both `cmap` formats (4 with an idRangeOffset segment, and 12 with a code point past the BMP), short and
+// word coordinates with repeated flags, a composite glyph with byte and word offsets and a scale, a glyph past
+// `numberOfHMetrics`, and a `kern` table.
+//
+// Units per em 1000, ascender 800, descender -200, line gap 90. Glyphs (advance in font units):
+//   0 .notdef  box 100..900 x 0..700, advance 1000
+//   1 space    no outline, advance 300           (U+0020)
+//   2 box      0..500 square, advance 600        (U+0042 B, and U+1F600 in format 12)
+//   3 tri      right triangle (0,0) (0,500) (500,0), advance 600       (U+0054 T)
+//   4 arch     parabola (0,0) ctrl (250,1000) (500,0), closed by its chord, advance 600   (U+0043 C)
+//   5 ring     box 0..500 with a 100..400 hole, advance 600            (U+004F O)
+//   6 pair     composite: box plus the triangle at (600,0) scaled by 1/2, advance 600 (no metric of its own)  (U+0044 D)
+// Kerning (glyph pairs): box,tri -60; tri,arch -100; arch,box +40.
+use crate::font::bytes::tag_code
+
+fn put16(out: Vec<int>, v: int) {
+    out.push((v >> 8) & 255)
+    out.push(v & 255)
+}
+
+fn put32(out: Vec<int>, v: int) {
+    put16(out, (v >> 16) & 65535)
+    put16(out, v & 65535)
+}
+
+fn put_tag(out: Vec<int>, tag: string) {
+    put32(out, tag_code(tag))
+}
+
+fn pad4(out: Vec<int>) {
+    while (out.len() as int) % 4 != 0 {
+        out.push(0)
+    }
+}
+
+/// A contour is a flat list of (x, y, on) triples.
+fn simple_glyph(contours: Vec<Vec<int>>) -> Vec<int> {
+    let mut xs: Vec<int> = []
+    let mut ys: Vec<int> = []
+    let mut on: Vec<int> = []
+    let mut ends: Vec<int> = []
+    for c in contours {
+        let mut i = 0
+        while i < c.len() as int {
+            xs.push(c[i])
+            ys.push(c[i + 1])
+            on.push(c[i + 2])
+            i += 3
+        }
+        ends.push((xs.len() as int) - 1)
+    }
+    let mut out: Vec<int> = []
+    put16(out, contours.len() as int)
+    let mut x0 = xs[0]
+    let mut x1 = xs[0]
+    let mut y0 = ys[0]
+    let mut y1 = ys[0]
+    for v in xs.clone() {
+        if v < x0 { x0 = v }
+        if v > x1 { x1 = v }
+    }
+    for v in ys.clone() {
+        if v < y0 { y0 = v }
+        if v > y1 { y1 = v }
+    }
+    put16(out, x0 & 65535)
+    put16(out, y0 & 65535)
+    put16(out, x1 & 65535)
+    put16(out, y1 & 65535)
+    for e in ends {
+        put16(out, e)
+    }
+    put16(out, 0)
+    // Flags: bit 0 on-curve; per axis a short flag (value in one byte, sign bit says positive) or the "same as before"
+    // bit for a zero delta, else a signed word. Identical neighbors fold into a repeat count.
+    let n = xs.len() as int
+    let mut flags: Vec<int> = []
+    let mut xdata: Vec<int> = []
+    let mut ydata: Vec<int> = []
+    let mut px = 0
+    let mut py = 0
+    let mut i = 0
+    while i < n {
+        let mut fl = on[i]
+        let dx = xs[i] - px
+        let dy = ys[i] - py
+        if dx == 0 {
+            fl += 16
+        } else if dx > -256 && dx < 256 {
+            fl += 2
+            if dx > 0 { fl += 16 }
+            xdata.push(if dx > 0 { dx } else { -dx })
+        } else {
+            put16(xdata, dx & 65535)
+        }
+        if dy == 0 {
+            fl += 32
+        } else if dy > -256 && dy < 256 {
+            fl += 4
+            if dy > 0 { fl += 32 }
+            ydata.push(if dy > 0 { dy } else { -dy })
+        } else {
+            put16(ydata, dy & 65535)
+        }
+        flags.push(fl)
+        px = xs[i]
+        py = ys[i]
+        i += 1
+    }
+    i = 0
+    while i < n {
+        let mut run = 1
+        while i + run < n && flags[i + run] == flags[i] && run < 256 { run += 1 }
+        if run >= 2 {
+            out.push(flags[i] + 8)
+            out.push(run - 1)
+        } else {
+            out.push(flags[i])
+        }
+        i += run
+    }
+    for b in xdata { out.push(b) }
+    for b in ydata { out.push(b) }
+    out
+}
+
+fn rect(x0: int, y0: int, x1: int, y1: int) -> Vec<int> {
+    // Clockwise in a y-up system: the outer contour direction of TrueType.
+    [x0, y0, 1, x0, y1, 1, x1, y1, 1, x1, y0, 1]
+}
+
+fn rect_hole(x0: int, y0: int, x1: int, y1: int) -> Vec<int> {
+    [x0, y0, 1, x1, y0, 1, x1, y1, 1, x0, y1, 1]
+}
+
+fn composite_glyph() -> Vec<int> {
+    let mut out: Vec<int> = []
+    put16(out, 65535)
+    put16(out, 0)
+    put16(out, 0)
+    put16(out, 850)
+    put16(out, 500)
+    // Component 1: the box, byte offset (0, 0), more follows. Flags: ARGS_ARE_XY_VALUES (2) | MORE_COMPONENTS (32).
+    put16(out, 34)
+    put16(out, 2)
+    out.push(0)
+    out.push(0)
+    // Component 2: the triangle, word offset (600, 0), scale 0.5. ARG_1_AND_2_ARE_WORDS (1) | XY (2) | WE_HAVE_A_SCALE (8).
+    put16(out, 11)
+    put16(out, 3)
+    put16(out, 600)
+    put16(out, 0)
+    put16(out, 8192)
+    out
+}
+
+fn glyph_table() -> Vec<Vec<int>> {
+    let mut g: Vec<Vec<int>> = []
+    g.push(simple_glyph([rect(100, 0, 900, 700)]))
+    g.push([])
+    g.push(simple_glyph([rect(0, 0, 500, 500)]))
+    g.push(simple_glyph([[0, 0, 1, 0, 500, 1, 500, 0, 1]]))
+    g.push(simple_glyph([[0, 0, 1, 250, 1000, 0, 500, 0, 1]]))
+    g.push(simple_glyph([rect(0, 0, 500, 500), rect_hole(100, 100, 400, 400)]))
+    g.push(composite_glyph())
+    g
+}
+
+fn cmap_format4() -> Vec<int> {
+    // Segments: U+0020 (delta), U+0042..U+0044 via the glyph id array, U+004F, U+0054, and the closing 0xFFFF.
+    let starts = [32, 66, 79, 84, 65535]
+    let ends = [32, 68, 79, 84, 65535]
+    let deltas = [65536 - 32 + 1, 0, 65536 - 79 + 5, 65536 - 84 + 3, 1]
+    let segs = 5
+    let mut out: Vec<int> = []
+    put16(out, 4)
+    put16(out, 16 + segs * 8 + 6)
+    put16(out, 0)
+    put16(out, segs * 2)
+    put16(out, 8)
+    put16(out, 2)
+    put16(out, 2)
+    for e in ends { put16(out, e) }
+    put16(out, 0)
+    for s in starts { put16(out, s) }
+    for d in deltas { put16(out, d & 65535) }
+    // idRangeOffset: the second segment points at the glyph id array that follows the offsets. That array starts
+    // segs*2 bytes after the first offset slot, and this segment's slot is index 1, so the distance is (segs - 1)*2.
+    let mut r = 0
+    while r < segs {
+        if r == 1 { put16(out, (segs - 1) * 2) } else { put16(out, 0) }
+        r += 1
+    }
+    put16(out, 2)
+    put16(out, 4)
+    put16(out, 6)
+    out
+}
+
+fn cmap_format12() -> Vec<int> {
+    let mut out: Vec<int> = []
+    put16(out, 12)
+    put16(out, 0)
+    put32(out, 16 + 7 * 12)
+    put32(out, 0)
+    put32(out, 7)
+    // (start, end, first glyph)
+    let groups = [[32, 32, 1], [66, 66, 2], [67, 67, 4], [68, 68, 6], [79, 79, 5], [84, 84, 3], [128512, 128512, 2]]
+    for g in groups {
+        put32(out, g[0])
+        put32(out, g[1])
+        put32(out, g[2])
+    }
+    out
+}
+
+fn kern_table() -> Vec<int> {
+    let mut out: Vec<int> = []
+    put16(out, 0)
+    put16(out, 1)
+    put16(out, 0)
+    put16(out, 14 + 3 * 6)
+    put16(out, 1)
+    put16(out, 3)
+    put16(out, 12)
+    put16(out, 1)
+    put16(out, 6)
+    let pairs = [[2, 3, -60], [3, 4, -100], [4, 2, 40]]
+    for p in pairs {
+        put16(out, p[0])
+        put16(out, p[1])
+        put16(out, p[2] & 65535)
+    }
+    out
+}
+
+/// Builds the font. `long_loca` picks the 32-bit `loca` format; `unicode_full` picks the format 12 `cmap` (which also
+/// maps U+1F600 to the box) over format 4; `with_kern` adds the `kern` table.
+pub fn build_test_font(long_loca: bool, unicode_full: bool, with_kern: bool) -> Vec<int> {
+    let glyphs = glyph_table()
+    let mut glyf: Vec<int> = []
+    let mut loca: Vec<int> = []
+    for g in glyphs {
+        if long_loca { put32(loca, glyf.len() as int) } else { put16(loca, (glyf.len() as int) / 2) }
+        for b in g { glyf.push(b) }
+        pad4(glyf)
+    }
+    if long_loca { put32(loca, glyf.len() as int) } else { put16(loca, (glyf.len() as int) / 2) }
+    let mut head: Vec<int> = []
+    put32(head, 65536)
+    put32(head, 65536)
+    put32(head, 0)
+    put32(head, 1594834165)
+    put16(head, 0)
+    put16(head, 1000)
+    put32(head, 0)
+    put32(head, 0)
+    put32(head, 0)
+    put32(head, 0)
+    put16(head, 0)
+    put16(head, 0)
+    put16(head, 1000)
+    put16(head, 1000)
+    put16(head, 0)
+    put16(head, 8)
+    put16(head, 2)
+    put16(head, if long_loca { 1 } else { 0 })
+    put16(head, 0)
+    let mut hhea: Vec<int> = []
+    put32(hhea, 65536)
+    put16(hhea, 800)
+    put16(hhea, (0 - 200) & 65535)
+    put16(hhea, 90)
+    put16(hhea, 1000)
+    let mut k = 0
+    while k < 11 {
+        put16(hhea, 0)
+        k += 1
+    }
+    put16(hhea, 6)
+    let mut maxp: Vec<int> = []
+    put32(maxp, 20480)
+    put16(maxp, 7)
+    let mut hmtx: Vec<int> = []
+    let advances = [1000, 300, 600, 600, 600, 600]
+    for a in advances {
+        put16(hmtx, a)
+        put16(hmtx, 0)
+    }
+    put16(hmtx, 0)
+    let mut cmap: Vec<int> = []
+    put16(cmap, 0)
+    put16(cmap, 1)
+    put16(cmap, 3)
+    put16(cmap, if unicode_full { 10 } else { 1 })
+    put32(cmap, 12)
+    let sub = if unicode_full { cmap_format12() } else { cmap_format4() }
+    for b in sub { cmap.push(b) }
+    // Tables in tag order, as the directory must be sorted.
+    let mut tags: Vec<string> = ["cmap", "glyf", "head", "hhea", "hmtx"]
+    if with_kern { tags.push("kern") }
+    tags.push("loca")
+    tags.push("maxp")
+    let mut bodies: Vec<Vec<int>> = [cmap, glyf, head, hhea, hmtx]
+    if with_kern { bodies.push(kern_table()) }
+    bodies.push(loca)
+    bodies.push(maxp)
+    let count = tags.len() as int
+    let mut out: Vec<int> = []
+    put32(out, 65536)
+    put16(out, count)
+    put16(out, 64)
+    put16(out, 2)
+    put16(out, count * 16 - 64)
+    let mut offset = 12 + count * 16
+    let mut t = 0
+    while t < count {
+        let mut body = bodies[t]
+        let len = body.len() as int
+        put_tag(out, tags[t])
+        put32(out, 0)
+        put32(out, offset)
+        put32(out, len)
+        offset += len + ((4 - len % 4) % 4)
+        t += 1
+    }
+    t = 0
+    while t < count {
+        let mut body = bodies[t]
+        for b in body { out.push(b) }
+        pad4(out)
+        t += 1
+    }
+    out
+}
