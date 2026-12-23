@@ -263,6 +263,10 @@ run_mutant src/encoding/prescan.wj "        if bytes[j] <= 32 { return \"\" }
 run_mutant tools/private_names_gate.wj "if tracker_at(c, i) {
                 return line_no" "if false && tracker_at(c, i) {
                 return line_no" tracker-id-check-disabled tools/private_names_gate.wj
+# Selector query memo: not recording the answers makes `html div` over a deep chain quadratic again.
+run_mutant src/style/matcher.wj "    for idx in path { memo.known[j][idx] = mark }" "" query-memo-answers-not-recorded tests/style/query_perf_test.wj
+# Selector query memo: a memo that is never pure sends every query down the quadratic chain walk; the step counts (not the timer) must see it.
+run_mutant src/style/matcher.wj "    let mut pure = cx.rel == COMB_NONE && n >= 2" "    let mut pure = false" query-memo-never-pure tests/style/query_perf_test.wj
 # Markdown: adjacent struck runs must merge, or the output carries a four-tilde run that GFM pairs wrongly.
 run_mutant src/extract/md_writer.wj 'self.strike_end == self.cur.len() as int && self.cur.ends_with("~~")' 'false' markdown-adjacent-strikes-not-merged tests/extract/markdown_test.wj
 # Tilde oracle: skipping `<...>` link destinations only to the first `)` flags a tilde run inside a correct destination.
