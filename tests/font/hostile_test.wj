@@ -56,9 +56,14 @@ fn simple_with_ends(e0: int, e1: int) -> Vec<int> {
 }
 
 fn font_with(extra: Vec<Vec<int>>) -> Font {
+    font_with_loca(false, extra)
+}
+
+/// `long_loca` picks the 32-bit loca format, which glyph data past 128 KB needs.
+fn font_with_loca(long_loca: bool, extra: Vec<Vec<int>>) -> Font {
     let mut glyphs = glyph_table()
     for g in extra { glyphs.push(g) }
-    let r = parse_font(build_font_with_glyphs(false, false, true, glyphs))
+    let r = parse_font(build_font_with_glyphs(long_loca, false, true, glyphs))
     assert_eq(r.error, "")
     r.font
 }
@@ -120,4 +125,14 @@ fn contour_ends_must_strictly_increase() {
     let ok = glyph_outline(f, 9)
     assert_eq(ok.xs.len() as int, 6)
     assert_eq(ok.ends.len() as int, 2)
+}
+
+@test
+fn the_total_point_count_is_capped_across_components() {
+    // Glyph 7 is a single 40000-point glyph, within the 65535 limit of one glyph. Glyph 8 lists it twice: 80000 points
+    // in total, above the cap, so the composite has no outline. Without the total check it would load all of them.
+    let f = font_with_loca(true, [simple_with_ends(1, 39999), composite_of([7, 7])])
+    assert_eq(glyph_outline(f, 7).xs.len() as int, 40000)
+    assert_eq(glyph_outline(f, 8).xs.len() as int, 0)
+    assert_eq(rasterize_glyph(f, 8, 6400, 0, 0).width, 0)
 }

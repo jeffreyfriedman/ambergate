@@ -284,5 +284,7 @@ run_mutant src/font/ttf.wj "if u16_at(d, end_codes + mid * 2) < cp { lo = mid + 
 # Fonts: contour ends must strictly increase and the shared component budget must hold.
 run_mutant src/font/outline.wj "if ends[c2] <= ends[c2 - 1] { return }" "if ends[c2] < ends[c2 - 1] { return }" font-contour-ends-not-strict tests/font/hostile_test.wj
 run_mutant src/font/outline.wj "if budget[0] > MAX_COMPONENTS {" "if budget[0] > 100000000 {" font-component-budget-unbounded tests/font/hostile_test.wj
+# Fonts: the total point count across components is capped, not only each glyph.
+run_mutant src/font/outline.wj "    if budget[1] > MAX_POINTS {" "    if false {" font-total-points-uncapped tests/font/hostile_test.wj
 if [ "$FAIL" -ne 0 ]; then echo "must-fail gate: FAILED"; exit 1; fi
 echo "must-fail gate: ok"
