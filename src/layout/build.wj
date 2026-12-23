@@ -1,0 +1,200 @@
+// Box generation from the styled DOM (CSS 2.1, section 9.2): an element with `display: none` generates no box and
+// neither do its descendants; `display: contents` generates none for itself; every other element generates a block
+// box or an inline box, and every text node an inline text box. Then two repairs make each block container hold
+// either only block-level or only inline-level boxes (9.2.1.1): an inline box that contains a block box is split
+// around it, and each run of inline-level boxes beside a block-level sibling gets an anonymous block box.
+//
+// Display values this stage does not lay out yet (flex, grid, table, inline-block) become block or inline boxes.
+// Out-of-flow boxes (floats, absolutely positioned) are kept in the tree and skipped by flow layout.
+use crate::dom::document::Document
+use crate::dom::node::NodeId
+use crate::dom::traverse::document_element
+use crate::layout::boxes::*
+use crate::layout::lstyle::{anonymous_of, piece_of, style_of, text_of}
+use crate::style::specified::StyleMap
+use crate::url::codepoints::{cp_str, to_cps}
+
+fn is_space(c: int) -> bool { c == 32 || c == 9 || c == 10 || c == 12 || c == 13 }
+
+// White space processing for `white-space: normal` (CSS Text 3, 4.1.1): every run of spaces, tabs and line feeds
+// becomes one space.
+pub fn collapse_spaces(s: string) -> string {
+    let mut out = ""
+    let mut prev_space = false
+    for c in to_cps(s) {
+        if is_space(c) {
+            if !prev_space { out += " " }
+            prev_space = true
+        } else {
+            out += cp_str(c)
+            prev_space = false
+        }
+    }
+    out
+}
+
+// Boxes for the tree at `start` (a document or an element). The root element's box is box 0; an empty tree results
+// when there is nothing to show.
+pub fn build_tree(doc: Document, start: NodeId, map: StyleMap) -> BoxTree {
+    let mut t = new_tree()
+    let top = if doc.is_document(start) { document_element(doc, start) } else { start }
+    if top.is_none() { return t }
+    let mut nodes: Vec<NodeId> = [top]
+    let mut parents: Vec<int> = [-1]
+    while nodes.len() > 0 {
+        let node = nodes.pop() ?? NodeId::none()
+        let parent = parents.pop() ?? -1
+        let owner = generate(doc, map, t, node, parent)
+        if owner != -2 {
+            let kids = doc.children(node)
+            let mut i = kids.len() as int - 1
+            while i >= 0 {
+                nodes.push(kids[i])
+                parents.push(owner)
+                i -= 1
+            }
+        }
+    }
+    split_inlines(t)
+    wrap_runs(t)
+    t
+}
+
+// Generates the box for one DOM node under box `parent`. Returns the box index its children attach to, `parent` for
+// a node that generates no box of its own but passes its children on (`display: contents`), or -2 when the node and
+// its subtree generate nothing.
+fn generate(doc: Document, map: StyleMap, t: BoxTree, node: NodeId, parent: int) -> int {
+    if doc.is_text(node) {
+        if parent < 0 { return -2 }
+        let style = text_of(t.styles[parent])
+        let data = if style.collapse { collapse_spaces(doc.data(node)) } else { doc.data(node) }
+        if data != "" { t.add(BK_TEXT, node, data, style, parent) }
+        return -2
+    }
+    if !doc.is_element(node) || !map.has_style(node) { return -2 }
+    let display = map.computed_text(node, "display")
+    if display == "none" { return -2 }
+    if display == "contents" && parent >= 0 { return parent }
+    let style = style_of(map, node, parent < 0)
+    let inline = display.starts_with("inline") && parent >= 0
+    t.add(if inline { BK_INLINE } else { BK_BLOCK }, node, "", style, parent)
+}
+
+fn is_flow_block(t: BoxTree, i: int) -> bool { t.is_block_level(i) && !t.styles[i].out_of_flow }
+
+fn has_flow_block_kid(t: BoxTree, i: int) -> bool {
+    for k in t.kids[i] { if is_flow_block(t, k) { return true } }
+    false
+}
+
+// Splits every inline box that has a block-level child (9.2.1.1, "block-in-inline"). Children are visited before
+// their parents (the arena holds parents first), so a split that moves blocks up a level is seen by the parent.
+fn split_inlines(t: BoxTree) {
+    let n = t.len()
+    let mut i = n - 1
+    while i >= 0 {
+        if t.kinds[i] == BK_INLINE && has_flow_block_kid(t, i) { split_inline(t, i) }
+        i -= 1
+    }
+}
+
+// Replaces inline box `x` in its parent by: an inline piece for each run of its inline children, and each block-level
+// child between them. The first piece keeps the left edges and the last the right edges.
+fn split_inline(t: BoxTree, x: int) {
+    let parent = t.parents[x]
+    let mut runs: Vec<Vec<int>> = []
+    let mut is_block: Vec<bool> = []
+    for k in t.kids[x] {
+        let blk = is_flow_block(t, k)
+        let open = runs.len() > 0 && !is_block[runs.len() as int - 1]
+        if blk || !open {
+            runs.push([k])
+            is_block.push(blk)
+        } else {
+            runs[runs.len() as int - 1].push(k)
+        }
+    }
+    let mut inline_runs = 0
+    for b in is_block { if !b { inline_runs += 1 } }
+    let style = t.styles[x]
+    let mut seq: Vec<int> = []
+    let mut piece = 0
+    let mut j = 0
+    while j < runs.len() as int {
+        if is_block[j] {
+            let blk = runs[j][0]
+            t.parents[blk] = parent
+            seq.push(blk)
+        } else {
+            let keep_left = piece == 0
+            let keep_right = piece == inline_runs - 1
+            let s = piece_of(style, keep_left, keep_right)
+            let mut id = x
+            if piece == 0 {
+                t.styles[x] = s
+            } else {
+                id = t.add(BK_INLINE, t.nodes[x], "", s, -1)
+                t.parents[id] = parent
+            }
+            t.kids[id] = runs[j]
+            for k in runs[j] { t.parents[k] = id }
+            seq.push(id)
+            piece += 1
+        }
+        j += 1
+    }
+    let mut out: Vec<int> = []
+    for k in t.kids[parent] {
+        if k == x { for s in seq { out.push(s) } } else { out.push(k) }
+    }
+    t.kids[parent] = out
+}
+
+fn is_blank_text(t: BoxTree, i: int) -> bool {
+    t.kinds[i] == BK_TEXT && t.styles[i].collapse && t.texts[i] == " "
+}
+
+fn is_blank_run(t: BoxTree, run: Vec<int>) -> bool {
+    for k in run { if !is_blank_text(t, k) && !t.styles[k].out_of_flow { return false } }
+    true
+}
+
+// Gives every run of inline-level children of a block box that also has block-level children an anonymous block
+// box, unless the run is only collapsible white space, which generates nothing (CSS 2.1, 9.2.2.1).
+fn wrap_runs(t: BoxTree) {
+    let mut i = 0
+    while i < t.len() {
+        if t.is_block_level(i) && has_flow_block_kid(t, i) { wrap_kids(t, i) }
+        i += 1
+    }
+}
+
+fn wrap_kids(t: BoxTree, p: int) {
+    let mut out: Vec<int> = []
+    let mut run: Vec<int> = []
+    for k in t.kids[p] {
+        if is_flow_block(t, k) {
+            flush_run(t, p, out, run)
+            run = []
+            out.push(k)
+        } else {
+            run.push(k)
+        }
+    }
+    flush_run(t, p, out, run)
+    t.kids[p] = out
+}
+
+fn flush_run(t: BoxTree, p: int, out: Vec<int>, run: Vec<int>) {
+    if run.len() == 0 { return }
+    if is_blank_run(t, run) {
+        // Out-of-flow boxes in a blank run stay where they are, as direct children.
+        for k in run { if t.styles[k].out_of_flow { out.push(k) } }
+        return
+    }
+    let a = t.add(BK_ANON, NodeId::none(), "", anonymous_of(t.styles[p]), -1)
+    t.parents[a] = p
+    t.kids[a] = run
+    for k in run { t.parents[k] = a }
+    out.push(a)
+}

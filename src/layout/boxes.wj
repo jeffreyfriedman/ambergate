@@ -1,0 +1,77 @@
+// The box tree: an arena of boxes in parallel vectors, addressed by index (box 0 is the root element's box). Each
+// box has a kind, the DOM node it came from (anonymous boxes carry none), its children, its text (text boxes), its
+// layout style, and, after layout, its geometry: the border box in page coordinates plus the used margin, border and
+// padding edges.
+use crate::dom::node::NodeId
+use crate::layout::lstyle::LStyle
+
+pub const BK_BLOCK: int = 0
+pub const BK_ANON: int = 1
+pub const BK_INLINE: int = 2
+pub const BK_TEXT: int = 3
+
+pub struct Edges {
+    pub t: float,
+    pub r: float,
+    pub b: float,
+    pub l: float,
+}
+
+pub fn no_edges() -> Edges { Edges { t: 0.0, r: 0.0, b: 0.0, l: 0.0 } }
+
+// The border box in page coordinates.
+pub struct Geo {
+    pub x: float,
+    pub y: float,
+    pub w: float,
+    pub h: float,
+}
+
+pub struct BoxTree {
+    pub kinds: Vec<int>,
+    pub nodes: Vec<NodeId>,
+    pub parents: Vec<int>,
+    pub kids: Vec<Vec<int>>,
+    pub texts: Vec<string>,
+    pub styles: Vec<LStyle>,
+    pub geo: Vec<Geo>,
+    pub margin: Vec<Edges>,
+    pub border: Vec<Edges>,
+    pub padding: Vec<Edges>,
+}
+
+pub fn new_tree() -> BoxTree {
+    BoxTree { kinds: [], nodes: [], parents: [], kids: [], texts: [], styles: [], geo: [], margin: [], border: [], padding: [] }
+}
+
+impl BoxTree {
+    pub fn len(self) -> int { self.kinds.len() as int }
+
+    // A new box with no children, attached to `parent` (-1 for the root).
+    pub fn add(self, kind: int, node: NodeId, text: string, style: LStyle, parent: int) -> int {
+        let i = self.kinds.len() as int
+        self.kinds.push(kind)
+        self.nodes.push(node)
+        self.parents.push(parent)
+        let none: Vec<int> = []
+        self.kids.push(none)
+        self.texts.push(text)
+        self.styles.push(style)
+        self.geo.push(Geo { x: 0.0, y: 0.0, w: 0.0, h: 0.0 })
+        self.margin.push(no_edges())
+        self.border.push(no_edges())
+        self.padding.push(no_edges())
+        if parent >= 0 { self.kids[parent].push(i) }
+        i
+    }
+
+    pub fn is_block_level(self, i: int) -> bool { self.kinds[i] == BK_BLOCK || self.kinds[i] == BK_ANON }
+    pub fn is_inline_level(self, i: int) -> bool { self.kinds[i] == BK_INLINE || self.kinds[i] == BK_TEXT }
+
+    // The in-flow children of a box: everything except floats and absolutely positioned boxes.
+    pub fn flow_kids(self, i: int) -> Vec<int> {
+        let mut out: Vec<int> = []
+        for k in self.kids[i] { if !self.styles[k].out_of_flow { out.push(k) } }
+        out
+    }
+}

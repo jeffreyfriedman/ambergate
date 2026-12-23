@@ -1,59 +1,78 @@
 // The property registry: one row per supported property (name, whether it inherits, initial value). Adding a
 // property is adding one row to `rows`. Values are kept as the text of the specified value; parsing them into typed
-// values is the job of the computed-values stage (a later change). Shorthands are not rows: they need the parser to
-// expand them into longhands first, which it does not do yet.
+// values is the job of the computed-values stage (`computed.wj`), which dispatches on `kind`. Shorthands are not rows: `shorthand.wj` expands
+// them into longhand declarations when a sheet is compiled.
+
+// How a property's specified value becomes its computed value (see computed.wj).
+pub const K_KEYWORD: int = 0
+pub const K_MARGIN: int = 1
+pub const K_SIZE: int = 2
+pub const K_PADDING: int = 3
+pub const K_BORDER_WIDTH: int = 4
+pub const K_COLOR: int = 5
+pub const K_FONT_SIZE: int = 6
+pub const K_LINE_HEIGHT: int = 7
+pub const K_FONT_WEIGHT: int = 8
+pub const K_NUMBER01: int = 9
+pub const K_TEXT: int = 10
+pub const K_MAX_SIZE: int = 11
 
 pub struct Prop {
     pub name: string,
     pub inherited: bool,
     pub initial: string,
+    pub kind: int,
 }
 
-fn row(name: string, inherited: bool, initial: string) -> Prop {
-    Prop { name: name, inherited: inherited, initial: initial }
+fn row(name: string, inherited: bool, initial: string, kind: int) -> Prop {
+    Prop { name: name, inherited: inherited, initial: initial, kind: kind }
 }
 
 pub fn rows() -> Vec<Prop> {
     [
-        row("display", false, "inline"),
-        row("position", false, "static"),
-        row("float", false, "none"),
-        row("visibility", true, "visible"),
-        row("opacity", false, "1"),
-        row("overflow", false, "visible"),
-        row("box-sizing", false, "content-box"),
-        row("color", true, "canvastext"),
-        row("background-color", false, "transparent"),
-        row("font-size", true, "medium"),
-        row("font-family", true, "serif"),
-        row("font-weight", true, "normal"),
-        row("font-style", true, "normal"),
-        row("line-height", true, "normal"),
-        row("text-align", true, "start"),
-        row("white-space", true, "normal"),
-        row("cursor", true, "auto"),
-        row("width", false, "auto"),
-        row("height", false, "auto"),
-        row("margin-top", false, "0"),
-        row("margin-right", false, "0"),
-        row("margin-bottom", false, "0"),
-        row("margin-left", false, "0"),
-        row("padding-top", false, "0"),
-        row("padding-right", false, "0"),
-        row("padding-bottom", false, "0"),
-        row("padding-left", false, "0"),
-        row("border-top-width", false, "medium"),
-        row("border-right-width", false, "medium"),
-        row("border-bottom-width", false, "medium"),
-        row("border-left-width", false, "medium"),
-        row("border-top-style", false, "none"),
-        row("border-right-style", false, "none"),
-        row("border-bottom-style", false, "none"),
-        row("border-left-style", false, "none"),
-        row("border-top-color", false, "currentcolor"),
-        row("border-right-color", false, "currentcolor"),
-        row("border-bottom-color", false, "currentcolor"),
-        row("border-left-color", false, "currentcolor"),
+        row("display", false, "inline", K_KEYWORD),
+        row("position", false, "static", K_KEYWORD),
+        row("float", false, "none", K_KEYWORD),
+        row("visibility", true, "visible", K_KEYWORD),
+        row("opacity", false, "1", K_NUMBER01),
+        row("overflow", false, "visible", K_KEYWORD),
+        row("box-sizing", false, "content-box", K_KEYWORD),
+        row("color", true, "canvastext", K_COLOR),
+        row("background-color", false, "transparent", K_COLOR),
+        row("font-size", true, "medium", K_FONT_SIZE),
+        row("font-family", true, "serif", K_TEXT),
+        row("font-weight", true, "normal", K_FONT_WEIGHT),
+        row("font-style", true, "normal", K_KEYWORD),
+        row("line-height", true, "normal", K_LINE_HEIGHT),
+        row("text-align", true, "start", K_KEYWORD),
+        row("white-space", true, "normal", K_KEYWORD),
+        row("cursor", true, "auto", K_KEYWORD),
+        row("width", false, "auto", K_SIZE),
+        row("height", false, "auto", K_SIZE),
+        row("min-width", false, "0", K_PADDING),
+        row("min-height", false, "0", K_PADDING),
+        row("max-width", false, "none", K_MAX_SIZE),
+        row("max-height", false, "none", K_MAX_SIZE),
+        row("margin-top", false, "0", K_MARGIN),
+        row("margin-right", false, "0", K_MARGIN),
+        row("margin-bottom", false, "0", K_MARGIN),
+        row("margin-left", false, "0", K_MARGIN),
+        row("padding-top", false, "0", K_PADDING),
+        row("padding-right", false, "0", K_PADDING),
+        row("padding-bottom", false, "0", K_PADDING),
+        row("padding-left", false, "0", K_PADDING),
+        row("border-top-width", false, "medium", K_BORDER_WIDTH),
+        row("border-right-width", false, "medium", K_BORDER_WIDTH),
+        row("border-bottom-width", false, "medium", K_BORDER_WIDTH),
+        row("border-left-width", false, "medium", K_BORDER_WIDTH),
+        row("border-top-style", false, "none", K_KEYWORD),
+        row("border-right-style", false, "none", K_KEYWORD),
+        row("border-bottom-style", false, "none", K_KEYWORD),
+        row("border-left-style", false, "none", K_KEYWORD),
+        row("border-top-color", false, "currentcolor", K_COLOR),
+        row("border-right-color", false, "currentcolor", K_COLOR),
+        row("border-bottom-color", false, "currentcolor", K_COLOR),
+        row("border-left-color", false, "currentcolor", K_COLOR),
     ]
 }
 

@@ -9,10 +9,13 @@ use crate::dom::node::NodeId
 use crate::style::matcher::{MatchCtx, matches_complex}
 use crate::style::properties::{Prop, index_of}
 use crate::style::sheet::*
+use crate::style::vars::CustomDecl
 
 // One declaration that applies to the element, with everything the ordering needs.
 pub struct Cand {
+    // The property's row in the registry, or -1 for a custom property (matched by `name`).
     pub prop: int,
+    pub name: string,
     pub value: string,
     pub origin: int,
     pub important: bool,
@@ -41,8 +44,8 @@ pub fn beats(x: Cand, y: Cand) -> bool {
 fn push_decls(props: Vec<Prop>, out: Vec<Cand>, decls: Vec<Decl>, origin: int, inline: bool, spec: Specificity) {
     for d in decls {
         let p = index_of(props, d.name)
-        if p >= 0 {
-            out.push(Cand { prop: p, value: d.value, origin: origin, important: d.important, inline: inline, spec: spec, order: out.len() as int })
+        if p >= 0 || d.name.starts_with("--") {
+            out.push(Cand { prop: p, name: d.name, value: d.value, origin: origin, important: d.important, inline: inline, spec: spec, order: out.len() as int })
         }
     }
 }
@@ -70,11 +73,13 @@ pub fn collect(ctx: MatchCtx, props: Vec<Prop>, sheets: Vec<Sheet>, el: NodeId) 
     out
 }
 
-// The winning candidate for property `p` among those of origin `max_origin` or lower; None when there is none.
-fn pick(cands: Vec<Cand>, p: int, max_origin: int) -> Option<Cand> {
+// The winning candidate for property `p` (or, when `p` is -1, the custom property `name`) among those of origin
+// `max_origin` or lower; None when there is none.
+fn pick(cands: Vec<Cand>, p: int, name: string, max_origin: int) -> Option<Cand> {
     let mut best: Option<Cand> = None
     for c in cands {
-        if c.prop == p && c.origin <= max_origin {
+        let same = if p >= 0 { c.prop == p } else { c.name == name }
+        if same && c.origin <= max_origin {
             match best {
                 Some(b) => { if beats(c, b) { best = Some(c) } },
                 None => { best = Some(c) },
@@ -84,31 +89,85 @@ fn pick(cands: Vec<Cand>, p: int, max_origin: int) -> Option<Cand> {
     best
 }
 
+// The specified value of one property on one element. `text` is the value text. `inherit` says the computed value is
+// the parent's computed value (an explicit `inherit`, or `unset` and no declaration on an inherited property): the
+// computed-values stage takes it from the parent's computed value, not from the parent's specified text (Cascade 4,
+// section 7.3 "inherit" and Values 4: inheritance passes the computed value down).
+pub struct Spec {
+    pub text: string,
+    pub declared: bool,
+    pub inherit: bool,
+}
+
+fn spec_of(text: string, declared: bool, inherit: bool) -> Spec { Spec { text: text, declared: declared, inherit: inherit } }
+
 // The specified value of property `p`: the cascaded value with CSS-wide keywords resolved (Cascade 4, section 7).
-// `parent` holds the parent's specified values by property index, or is empty for the root. A property with no
-// declaration inherits when it is an inherited property and takes its initial value otherwise.
-// Returns the value and whether some declaration set it.
-pub fn specified(props: Vec<Prop>, cands: Vec<Cand>, p: int, parent: Vec<string>) -> (string, bool) {
-    let inherited_value = if parent.len() > 0 { parent[p] } else { props[p].initial }
-    let unset_value = if props[p].inherited { inherited_value } else { props[p].initial }
+// `parent` holds the parent's specified texts by property index, or is empty for the root; the text of an inherited
+// value is kept for inspection, while `inherit` carries the real meaning. A property with no declaration inherits when
+// it is an inherited property and takes its initial value otherwise.
+pub fn specified(props: Vec<Prop>, cands: Vec<Cand>, p: int, parent: Vec<string>) -> Spec {
+    let inherited_text = if parent.len() > 0 { parent[p] } else { props[p].initial }
+    let inh = props[p].inherited
+    let unset = spec_of(if inh { inherited_text } else { props[p].initial }, false, inh)
     let mut limit = ORIGIN_AUTHOR
     loop {
-        match pick(cands, p, limit) {
-            None => { return (unset_value, false) },
+        match pick(cands, p, "", limit) {
+            None => { return unset },
             Some(w) => {
                 let kw = ascii_lower(w.value)
-                if kw == "initial" { return (props[p].initial, true) }
-                if kw == "inherit" { return (inherited_value, true) }
-                if kw == "unset" { return (unset_value, true) }
+                if kw == "initial" { return spec_of(props[p].initial, true, false) }
+                if kw == "inherit" { return spec_of(inherited_text, true, true) }
+                if kw == "unset" { return spec_of(unset.text, true, inh) }
                 if kw == "revert" {
                     // Roll back to the origins below the one that set it; nothing there means unset.
                     limit = w.origin - 1
-                    if limit < ORIGIN_UA { return (unset_value, true) }
+                    if limit < ORIGIN_UA { return spec_of(unset.text, true, inh) }
                 } else {
-                    return (w.value, true)
+                    return spec_of(w.value, true, false)
                 }
             },
         }
     }
-    (unset_value, false)
+    unset
+}
+
+// The custom properties set on the element, ready for var() resolution (Variables 1, section 2): the winning text per
+// name, and the names the cascade resets to the guaranteed-invalid value (`initial`). Custom properties inherit, so
+// `inherit`, `unset` and no declaration all leave the parent's value in place.
+pub struct CustomOutcome {
+    pub decls: Vec<CustomDecl>,
+    pub reset: Vec<string>,
+}
+
+pub fn custom_outcome(cands: Vec<Cand>) -> CustomOutcome {
+    let mut out = CustomOutcome { decls: [], reset: [] }
+    let mut seen: Vec<string> = []
+    for c in cands {
+        if c.prop < 0 && !seen.contains(c.name) {
+            seen.push(c.name)
+            custom_winner(cands, c.name, out)
+        }
+    }
+    out
+}
+
+fn custom_winner(cands: Vec<Cand>, name: string, out: CustomOutcome) {
+    let mut limit = ORIGIN_AUTHOR
+    loop {
+        match pick(cands, -1, name, limit) {
+            None => { return },
+            Some(w) => {
+                let kw = ascii_lower(w.value)
+                if kw == "initial" { out.reset.push(name); return }
+                if kw == "inherit" || kw == "unset" { return }
+                if kw == "revert" {
+                    limit = w.origin - 1
+                    if limit < ORIGIN_UA { return }
+                } else {
+                    out.decls.push(CustomDecl { name: name, text: w.value })
+                    return
+                }
+            },
+        }
+    }
 }

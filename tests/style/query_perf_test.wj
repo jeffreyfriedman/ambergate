@@ -1,0 +1,82 @@
+// A whole query over a deep chain is linear in the number of elements, not quadratic: `html div` over 2000 nested divs
+// took about 34 s before the ancestor memo (every div walked its ancestors to the root). The cost is checked two ways:
+// compound evaluations through the memo (deterministic) and a generous wall-clock ceiling (a guard for any other
+// super-linear step, such as a repeated scan in the query loop).
+use std::time
+use crate::css::sel_parse::parse_selector_list
+use crate::dom::document::Document
+use crate::dom::node::*
+use crate::style::matcher::new_memo
+use crate::style::query
+use crate::style::state::no_states
+use crate::style::testkit::deep_chain
+
+// (matches, compound evaluations) of `sel` over every element of a chain of `depth` divs under html, through the
+// real query entry point.
+fn run_chain(depth: int, sel: string) -> (int, int) {
+    let mut d = Document::new()
+    let t = deep_chain(d, depth)
+    let list = parse_selector_list(sel).unwrap_or([])
+    let r = query::all_matches_counted(d, t[0], list, Box::new(no_states()))
+    (r.0.len() as int, r.1)
+}
+
+fn memo_pure(d: Document, sel: string) -> bool {
+    let list = parse_selector_list(sel).unwrap_or([])
+    new_memo(d, list[0]).pure
+}
+
+@test
+fn html_div_uses_the_memo_and_a_sibling_selector_does_not() {
+    let d = Document::new()
+    assert(memo_pure(d, "html div"), "html div must take the memo path")
+    assert(memo_pure(d, "html > div div"), "child and descendant must take the memo path")
+    assert(!memo_pure(d, "a ~ b"), "a sibling selector must stay on chain_run")
+}
+
+@test
+fn html_div_matches_every_div_in_linear_steps() {
+    let r = run_chain(2000, "html div")
+    assert_eq(r.0, 2000)
+    // One evaluation per element plus one for html: not the ~2,000,000 of a walk to the root per element.
+    assert(r.1 >= 2000, "steps ${r.1}: every div is evaluated at least once")
+    assert(r.1 <= 3 * 2002, "steps ${r.1}")
+}
+
+@test
+fn two_descendant_steps_stay_linear() {
+    let a = run_chain(500, "html div div")
+    let b = run_chain(2000, "html div div")
+    assert_eq(a.0, 499)
+    assert_eq(b.0, 1999)
+    assert(a.1 >= 499 && b.1 >= 1999, "steps ${a.1} then ${b.1}")
+    assert(b.1 <= 5 * a.1, "steps ${a.1} then ${b.1}")
+    assert(b.1 <= 8 * 2002, "steps ${b.1}")
+}
+
+@test
+fn a_failing_chain_is_linear_too() {
+    let r = run_chain(2000, "p div div")
+    assert_eq(r.0, 0)
+    assert(r.1 >= 2000, "steps ${r.1}")
+    assert(r.1 <= 8 * 2002, "steps ${r.1}")
+}
+
+@test
+fn child_and_descendant_steps_mix() {
+    let r = run_chain(1000, "html > div div > div")
+    assert_eq(r.0, 998)
+    assert(r.1 >= 1000, "steps ${r.1}")
+    assert(r.1 <= 8 * 1002, "steps ${r.1}")
+}
+
+@test
+fn querying_html_div_at_depth_2000_finishes_in_seconds() {
+    let mut d = Document::new()
+    let t = deep_chain(d, 2000)
+    let start = time::now().timestamp_millis()
+    let found = query::query_selector_all(d, t[0], "html div").unwrap_or([])
+    let spent = time::now().timestamp_millis() - start
+    assert_eq(found.len() as int, 2000)
+    assert(spent < 10000, "took ${spent} ms (was about 34000 ms)")
+}

@@ -1,0 +1,267 @@
+// Custom properties and var() (CSS Custom Properties for Cascading Variables Module Level 1).
+//
+// A custom property is inherited and its computed value is its specified value with every var() replaced (section
+// 2.2, 3). A reference to a property that is missing or guaranteed-invalid takes the fallback after the first comma
+// of var(), or else makes the whole value invalid at computed-value time. Custom properties that reference each
+// other in a cycle are all invalid (section 3.1); the dependency walk is iterative with an explicit stack, so a long
+// chain of references cannot overflow it. Expansion is capped at 65,536 tokens (the limit of section 3.3's
+// "billion laughs" guard) counting every token, function and block, past which the value is invalid.
+use crate::css::chars::ascii_lower
+use crate::css::cv::CV
+use crate::css::parse::parse_component_value_list
+use crate::css::serialize::serialize_values
+use crate::css::token::Token
+
+const MAX_TOKENS: int = 65536
+const MAX_DEPTH: int = 128
+
+// The valid custom properties of one element: name (case-sensitive, with the leading `--`) to computed value text.
+// A property that is absent is the guaranteed-invalid value.
+pub struct Customs {
+    pub names: Vec<string>,
+    pub values: Vec<string>,
+}
+
+pub fn no_customs() -> Customs { Customs { names: [], values: [] } }
+
+impl Customs {
+    pub fn index_of(self, name: string) -> int {
+        let mut i = 0
+        while i < self.names.len() as int {
+            if self.names[i] == name { return i }
+            i += 1
+        }
+        -1
+    }
+
+    pub fn get(self, name: string) -> Option<string> {
+        let i = self.index_of(name)
+        if i < 0 { None } else { Some(self.values[i]) }
+    }
+
+    pub fn set(self, name: string, value: string) {
+        let i = self.index_of(name)
+        if i < 0 { self.names.push(name); self.values.push(value) } else { self.values[i] = value }
+    }
+
+    pub fn remove(self, name: string) {
+        let i = self.index_of(name)
+        if i >= 0 { self.names.remove(i); self.values.remove(i) }
+    }
+}
+
+// A custom property declared (after the cascade) on the element, with its text still holding var() references.
+pub struct CustomDecl {
+    pub name: string,
+    pub text: string,
+}
+
+// True when the text contains a var() call anywhere.
+pub fn has_var(text: string) -> bool { ascii_lower(text).contains("var(") }
+
+fn is_var(name: string) -> bool { ascii_lower(name) == "var" }
+
+// The names a value references through var(), including those only in a fallback.
+pub fn references(cvs: Vec<CV>) -> Vec<string> {
+    let mut out: Vec<string> = []
+    let mut stack: Vec<CV> = []
+    for c in cvs { stack.push(c) }
+    loop {
+        match stack.pop() {
+            None => { break },
+            Some(c) => match c {
+                CV::Func { name, args } => {
+                    if is_var(name) {
+                        let (n, _, _) = split_var(args)
+                        if n != "" { out.push(n) }
+                    }
+                    for a in args { stack.push(a) }
+                },
+                CV::Block { open, items } => { for a in items { stack.push(a) } },
+                CV::Tok(t) => {},
+            },
+        }
+    }
+    out
+}
+
+// var(--name, fallback): the name ("" when malformed) and the fallback component values after the first comma.
+fn split_var(args: Vec<CV>) -> (string, bool, Vec<CV>) {
+    let mut has_fallback = false
+    let mut name = ""
+    let mut i = 0
+    while i < args.len() as int && args[i].is_whitespace() { i += 1 }
+    if i < args.len() as int {
+        match args[i] {
+            CV::Tok(t) => match t {
+                Token::Ident(n) => { if n.starts_with("--") { name = n } },
+                _ => {},
+            },
+            _ => {},
+        }
+    }
+    i += 1
+    let mut fallback: Vec<CV> = []
+    if name != "" {
+        while i < args.len() as int && args[i].is_whitespace() { i += 1 }
+        if i < args.len() as int {
+            let is_comma = match args[i] { CV::Tok(t) => t.is_comma(), _ => false }
+            if is_comma { fallback = args[i + 1..args.len()].to_vec(); has_fallback = true } else { name = "" }
+        }
+    }
+    (name, has_fallback, fallback)
+}
+
+struct Subst {
+    customs: Customs,
+    emitted: int,
+}
+
+// Replaces every var() in `cvs`; None when one is invalid at computed-value time.
+fn subst_list(s: Subst, cvs: Vec<CV>, depth: int) -> Option<Vec<CV>> {
+    if depth > MAX_DEPTH { return None }
+    let mut out: Vec<CV> = []
+    for c in cvs {
+        match c {
+            CV::Func { name, args } => {
+                if !is_var(name) {
+                    // Every function and block counts against the cap, not only plain tokens.
+                    s.emitted += 1
+                    if s.emitted > MAX_TOKENS { return None }
+                }
+                if is_var(name) {
+                    match subst_var(s, args, depth) { Some(v) => { for x in v { out.push(x) } }, None => return None }
+                } else {
+                    match subst_list(s, args, depth + 1) { Some(a) => out.push(CV::Func { name: name, args: a }), None => return None }
+                }
+            },
+            CV::Block { open, items } => {
+                s.emitted += 1
+                if s.emitted > MAX_TOKENS { return None }
+                match subst_list(s, items, depth + 1) { Some(a) => out.push(CV::Block { open: open, items: a }), None => return None }
+            },
+            CV::Tok(t) => {
+                s.emitted += 1
+                if s.emitted > MAX_TOKENS { return None }
+                out.push(CV::Tok(t))
+            },
+        }
+    }
+    Some(out)
+}
+
+fn subst_var(s: Subst, args: Vec<CV>, depth: int) -> Option<Vec<CV>> {
+    let (name, has_fallback, fallback) = split_var(args)
+    if name == "" { return None }
+    match s.customs.get(name) {
+        Some(text) => {
+            let vals = parse_component_value_list(text)
+            // Count the tokens of the splice against the budget before they are walked again.
+            subst_list(s, vals, depth + 1)
+        },
+        None => { if has_fallback { subst_list(s, fallback, depth + 1) } else { None } },
+    }
+}
+
+// `text` with every var() replaced from `customs`, or None when invalid at computed-value time.
+pub fn substitute(text: string, customs: Customs) -> Option<string> {
+    let mut s = Subst { customs: customs, emitted: 0 }
+    match subst_list(s, parse_component_value_list(text), 0) {
+        Some(v) => Some(serialize_values(v).trim()),
+        None => None,
+    }
+}
+
+struct Frame {
+    decl: int,
+    next_edge: int,
+}
+
+// Resolves the custom properties declared on one element against `inherited` (the parent's computed customs).
+// Returns the element's computed customs: the inherited ones, overridden by each declaration that is valid. A
+// declared property that is invalid (a cycle, or a failed var()) removes the inherited value, leaving it
+// guaranteed-invalid.
+//
+// The references form a graph over the declarations. Tarjan's algorithm (iterative, so a long chain cannot overflow
+// the stack) emits its strongly connected components with dependencies first; a component of more than one
+// declaration, or one with a self-edge, is a cycle and every member is guaranteed-invalid (section 2.3), however
+// the declarations are ordered in the text.
+pub fn resolve(decls: Vec<CustomDecl>, inherited: Customs) -> Customs {
+    let n = decls.len() as int
+    let mut by_name: HashMap<string, int> = HashMap::new()
+    let mut i = 0
+    while i < n {
+        by_name.insert(decls[i].name, i)
+        i += 1
+    }
+    let mut edges: Vec<Vec<int>> = []
+    for d in decls {
+        let mut e: Vec<int> = []
+        for r in references(parse_component_value_list(d.text)) {
+            if by_name.contains_key(r) { e.push(by_name[r]) }
+        }
+        edges.push(e)
+    }
+    let mut index: Vec<int> = []
+    let mut low: Vec<int> = []
+    let mut on_stack: Vec<bool> = []
+    for d in decls { index.push(-1); low.push(0); on_stack.push(false) }
+    let mut next_index = 0
+    let mut scc_stack: Vec<int> = []
+    // The element's customs grow as declarations finish; lookups see the inherited ones until then.
+    let mut cur = Customs { names: inherited.names, values: inherited.values }
+    let mut root = 0
+    while root < n {
+        if index[root] < 0 {
+            index[root] = next_index
+            low[root] = next_index
+            next_index += 1
+            scc_stack.push(root)
+            on_stack[root] = true
+            let mut stack: Vec<Frame> = [Frame { decl: root, next_edge: 0 }]
+            while stack.len() > 0 {
+                let top = stack.len() as int - 1
+                let d = stack[top].decl
+                if stack[top].next_edge < edges[d].len() as int {
+                    let target = edges[d][stack[top].next_edge]
+                    stack[top].next_edge += 1
+                    if index[target] < 0 {
+                        index[target] = next_index
+                        low[target] = next_index
+                        next_index += 1
+                        scc_stack.push(target)
+                        on_stack[target] = true
+                        stack.push(Frame { decl: target, next_edge: 0 })
+                    } else if on_stack[target] {
+                        if index[target] < low[d] { low[d] = index[target] }
+                    }
+                } else {
+                    stack.pop()
+                    if stack.len() > 0 {
+                        let parent = stack[stack.len() as int - 1].decl
+                        if low[d] < low[parent] { low[parent] = low[d] }
+                    }
+                    if low[d] == index[d] {
+                        let mut members: Vec<int> = []
+                        loop {
+                            let m = scc_stack.pop() ?? d
+                            on_stack[m] = false
+                            members.push(m)
+                            if m == d { break }
+                        }
+                        let cyclic = members.len() > 1 || edges[d].contains(d)
+                        for m in members {
+                            let v = if cyclic { None } else { substitute(decls[m].text, cur) }
+                            match v {
+                                Some(t) => cur.set(decls[m].name, t),
+                                None => cur.remove(decls[m].name),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        root += 1
+    }
+    cur
+}
