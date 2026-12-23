@@ -8,6 +8,9 @@
 # listed one past its ceiling, fails the run. Work reported by no site is "unattributed" and cannot be listed. A line
 # without a ceiling or without a construct is a usage error.
 #
+# Only measured kinds can be listed: tree-steps-<site> and time-budget. A line for any other kind is a usage error, because
+# such a finding has no value to bound and a line would silence the whole oracle.
+#
 # Only the tree builder is step-counted. The tokenizer, URL and CSS targets have no counter: a quadratic path there is
 # caught only by --time-budget-ms in the long run.
 #
