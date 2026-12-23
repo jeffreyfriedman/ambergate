@@ -274,3 +274,7 @@ echo "must-fail gate: ok"
 # Fonts: the coverage accumulator and the cmap segment search must each turn their suite red.
 run_mutant src/font/scan.wj "        acc[base + c] += dyv * (SUB - xm)" "        acc[base + c] += dyv * xm" font-coverage-edge-weight tests/font/scan_test.wj
 run_mutant src/font/ttf.wj "if u16_at(d, end_codes + mid * 2) < cp { lo = mid + 1 } else { hi = mid }" "if u16_at(d, end_codes + mid * 2) <= cp { lo = mid + 1 } else { hi = mid }" font-cmap-segment-search-skips-end-code tests/font/font_test.wj
+# Image decoding: the Paeth tie-break, the Adam7 pass origins and the sample scaling must each turn the independent PNG fixtures red.
+run_mutant src/paint/png.wj "if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }" "if pa <= pb && pa < pc { a } else if pb <= pc { b } else { c }" png-paeth-left-corner-tie tests/paint/png_decode_test.wj
+run_mutant src/paint/png.wj "fn adam7_x0() -> Vec<int> { [0, 4, 0, 2, 0, 1, 0] }" "fn adam7_x0() -> Vec<int> { [0, 4, 0, 2, 0, 0, 0] }" png-adam7-pass-origin tests/paint/png_decode_test.wj
+run_mutant src/paint/png.wj "(v * 255 + top / 2) / top" "v * 255 / top" png-sample-scaling-truncates tests/paint/png_decode_test.wj

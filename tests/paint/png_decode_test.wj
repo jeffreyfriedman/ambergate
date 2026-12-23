@@ -1,0 +1,149 @@
+// The general PNG decoder against fixtures from an independent encoder (tests/paint/fixtures/png/make_png_fixtures.py:
+// Python's zlib at level 9, its own filter and Adam7 code). Each NAME.png has a NAME.txt with the expected 8-bit RGBA of
+// every pixel computed from the logical samples, not from decoder output. The 9 by 7 images use every filter type and,
+// when interlaced, every Adam7 pass.
+use std::fs
+use crate::paint::png::*
+use crate::paint::checksum::crc_table
+use crate::paint::deflate::zlib_stored
+use crate::paint::display_text::parse_color
+
+fn read_png(name: string) -> Vec<int> {
+    let raw = match fs.read_bytes("tests/paint/fixtures/png/${name}.png") {
+        Ok(b) => b,
+        Err(e) => return [],
+    }
+    let mut out: Vec<int> = []
+    for b in raw {
+        out.push(b as int)
+    }
+    out
+}
+
+fn expected(name: string) -> Vec<int> {
+    let text = match fs.read_to_string("tests/paint/fixtures/png/${name}.txt") {
+        Ok(t) => t,
+        Err(e) => return [],
+    }
+    let mut out: Vec<int> = []
+    for tok in text.split_whitespace() {
+        out.push(parse_color("#${tok}"))
+    }
+    out
+}
+
+fn check(name: string) {
+    let img = decode_png(read_png(name))
+    assert_eq(img.error, "")
+    assert_eq(img.width, 9)
+    assert_eq(img.height, 7)
+    let want = expected(name)
+    assert_eq(want.len() as int, 63)
+    let mut i = 0
+    while i < 63 {
+        if img.pixels[i] != want[i] {
+            assert(false, "${name}: pixel ${i} (x ${i % 9}, y ${i / 9}) is ${img.pixels[i]}, expected ${want[i]}")
+        }
+        i += 1
+    }
+}
+
+@test
+fn gray_images_of_every_bit_depth_decode() {
+    for name in ["gray1", "gray2", "gray4", "gray8", "gray16"] { check(name) }
+}
+
+@test
+fn rgb_and_rgba_images_of_both_depths_decode() {
+    for name in ["rgb8", "rgb16", "rgba8", "rgba16"] { check(name) }
+}
+
+@test
+fn palette_images_of_every_bit_depth_decode() {
+    for name in ["pal1", "pal2", "pal4", "pal8"] { check(name) }
+}
+
+@test
+fn gray_alpha_images_decode() {
+    for name in ["graya8", "graya16"] { check(name) }
+}
+
+@test
+fn adam7_interlaced_images_decode_for_sub_byte_byte_and_sixteen_bit_pixels() {
+    for name in ["gray1-adam7", "rgb8-adam7", "pal4-adam7", "rgba16-adam7"] { check(name) }
+}
+
+@test
+fn transparency_chunks_decode_for_gray_rgb_and_palette() {
+    for name in ["gray8-trns", "gray16-trns", "rgb8-trns", "pal8-trns", "rgb16-trns-adam7"] { check(name) }
+}
+
+fn ihdr(width: int, height: int, depth: int, color_type: int, interlace: int) -> Vec<int> {
+    [0, 0, width / 256, width % 256, 0, 0, height / 256, height % 256, depth, color_type, 0, 0, interlace]
+}
+
+/// A PNG built chunk by chunk, to reach the decoder's refusals with valid CRCs.
+fn build(chunks: Vec<(string, Vec<int>)>) -> Vec<int> {
+    let table = crc_table()
+    let mut out = signature()
+    for c in chunks {
+        put_chunk(table, out, c.0, c.1)
+    }
+    out
+}
+
+@test
+fn damaged_and_unsupported_files_are_refused_with_a_reason() {
+    let good = read_png("rgb8")
+    // The depth byte of IHDR is at offset 24; editing it breaks the chunk CRC, which is checked first.
+    let mut bad = good
+    bad[24] = 3
+    assert_eq(decode_png(bad).error, "chunk CRC mismatch")
+    let mut cut: Vec<int> = []
+    let mut i = 0
+    while i < 60 {
+        cut.push(good[i])
+        i += 1
+    }
+    assert(decode_png(cut).error != "", "a cut-off file is refused")
+    let mut noend: Vec<int> = []
+    i = 0
+    while i < good.len() as int - 12 {
+        noend.push(good[i])
+        i += 1
+    }
+    assert_eq(decode_png(noend).error, "missing IHDR or IEND")
+    let idat = zlib_stored([0, 7])
+    // Depth 3 is not a PNG bit depth; color type 5 does not exist; 16-bit palettes are not allowed.
+    assert_eq(decode_png(build([("IHDR", ihdr(1, 1, 3, 0, 0)), ("IDAT", idat), ("IEND", [])])).error, "unsupported color type or bit depth")
+    assert_eq(decode_png(build([("IHDR", ihdr(1, 1, 8, 5, 0)), ("IDAT", idat), ("IEND", [])])).error, "unsupported color type or bit depth")
+    assert_eq(decode_png(build([("IHDR", ihdr(1, 1, 16, 3, 0)), ("IDAT", idat), ("IEND", [])])).error, "unsupported color type or bit depth")
+    // An unknown critical chunk (upper-case first letter) is an error; an unknown ancillary chunk is skipped.
+    assert_eq(decode_png(build([("IHDR", ihdr(1, 1, 8, 0, 0)), ("ZZZZ", []), ("IDAT", idat), ("IEND", [])])).error, "unknown critical chunk")
+    let ok = decode_png(build([("IHDR", ihdr(1, 1, 8, 0, 0)), ("zzzz", [1, 2]), ("IDAT", idat), ("IEND", [])]))
+    assert_eq(ok.error, "")
+    assert_eq(ok.pixels[0], 0x070707FF)
+    // A palette index past the end of the palette, and a palette image with no palette.
+    let pal = [10, 20, 30]
+    assert_eq(decode_png(build([("IHDR", ihdr(1, 1, 8, 3, 0)), ("PLTE", pal), ("IDAT", idat), ("IEND", [])])).error, "palette index out of range")
+    assert_eq(decode_png(build([("IHDR", ihdr(1, 1, 8, 3, 0)), ("IDAT", idat), ("IEND", [])])).error, "palette image without a PLTE chunk")
+    // Too little or too much pixel data for the declared size.
+    assert_eq(decode_png(build([("IHDR", ihdr(2, 2, 8, 0, 0)), ("IDAT", idat), ("IEND", [])])).error, "decompressed size does not match the image size")
+    assert_eq(decode_png(build([("IHDR", ihdr(1, 1, 8, 0, 0)), ("IDAT", zlib_stored([0, 7, 9])), ("IEND", [])])).error, "decompressed size does not match the image size")
+}
+
+@test
+fn the_paeth_predictor_breaks_a_left_and_corner_tie_toward_the_left_neighbor() {
+    // 2 by 2 gray: row 0 is [2, 1] (filter none); row 1 uses Paeth. For the last pixel the left neighbor is 4, the
+    // pixel above is 1 and the corner is 2: p = 3, so the distances are pa = 1, pb = 2, pc = 1. The specification
+    // picks a on a tie of pa and pc (section 9.4: "pa <= pb and pa <= pc"), so the predictor is 4 and the stored byte
+    // 96 decodes to 100. The first pixel of row 1 has no left or corner, so its predictor is the pixel above, 2:
+    // stored 2 decodes to 4.
+    let data = zlib_stored([0, 2, 1, 4, 2, 96])
+    let img = decode_png(build([("IHDR", ihdr(2, 2, 8, 0, 0)), ("IDAT", data), ("IEND", [])]))
+    assert_eq(img.error, "")
+    assert_eq(img.pixels[0], 0x020202FF)
+    assert_eq(img.pixels[1], 0x010101FF)
+    assert_eq(img.pixels[2], 0x040404FF)
+    assert_eq(img.pixels[3], 0x646464FF)
+}

@@ -4,7 +4,7 @@
 //!
 //! In place so far (independent of layout):
 //! - `checksum` (CRC-32, Adler-32), `bitio`, `inflate` (stored, fixed and dynamic blocks), `deflate` (zlib with
-//!   stored and fixed-Huffman blocks) and `png` (an RGBA8 encoder and a decoder for our own output).
+//!   stored and fixed-Huffman blocks) and `png` (an RGBA8 encoder and a decoder for every color type, bit depth and interlace method).
 //! - `framebuffer` (an RGBA8 pixel store), `display_list` (the drawing commands) and `raster` (exact integer pixel
 //!   coverage: solid fills, solid borders with per-side widths and colors, clip rects), plus `display_text`, the
 //!   text form of a display list that `ambergate render` reads.
