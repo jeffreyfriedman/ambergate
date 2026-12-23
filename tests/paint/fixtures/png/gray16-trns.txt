@@ -1,0 +1,7 @@
+2b2b2bff 232323ff bfbfbfff 7e7e7eff 636363ff 636363ff d4d4d4ff 0a0a0aff efefefff
+000000ff f3f3f3ff 2f2f2fff 0a0a0aff cececeff 929292ff 616161ff 696969ff 8d8d8dff
+282828ff 717171ff 060606ff bfbfbf00 e3e3e3ff cbcbcbff abababff 4c4c4cff 0f0f0fff
+777777ff 414141ff d3d3d3ff 414141ff cacacaff d5d5d5ff d6d6d6ff 464646ff efefefff
+707070ff 858585ff cececeff 1a1a1aff 939393ff 656565ff d8d8d8ff 868686ff 949494ff
+a8a8a8ff dcdcdcff 333333ff 9c9c9cff 4c4c4cff bbbbbbff 616161ff 7b7b7bff f0f0f0ff
+686868ff cacacaff 333333ff 7b7b7bff 535353ff a3a3a3ff 3f3f3fff 6c6c6cff 999999ff

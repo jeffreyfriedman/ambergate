@@ -1,0 +1,7 @@
+555555ff aaaaaaff aaaaaaff aaaaaaff aaaaaaff ffffffff 555555ff 555555ff aaaaaaff
+555555ff aaaaaaff 000000ff aaaaaaff ffffffff 000000ff 555555ff aaaaaaff aaaaaaff
+000000ff 555555ff 555555ff aaaaaaff aaaaaaff 000000ff 000000ff aaaaaaff aaaaaaff
+555555ff ffffffff ffffffff ffffffff 555555ff aaaaaaff aaaaaaff aaaaaaff 000000ff
+000000ff 000000ff ffffffff aaaaaaff ffffffff 000000ff 555555ff aaaaaaff 555555ff
+000000ff aaaaaaff 555555ff aaaaaaff 555555ff 000000ff ffffffff 000000ff ffffffff
+000000ff 000000ff 555555ff aaaaaaff 555555ff ffffffff aaaaaaff 555555ff 555555ff

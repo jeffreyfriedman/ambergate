@@ -92,7 +92,7 @@ fn the_file_structure_follows_the_specification() {
     let idat_len = png[33] * 16777216 + png[34] * 65536 + png[35] * 256 + png[36]
     assert_eq(png[37..41].to_vec(), [73, 68, 65, 84])
     // The IDAT payload is one zlib stream holding the filter byte and the eight RGBA bytes.
-    let z = zlib_decompress(png[41..41 + idat_len].to_vec())
+    let z = zlib_decompress(png[41..41 + idat_len].to_vec(), 16777216)
     assert_eq(z.error, "")
     assert_eq(z.data, [0, 255, 0, 0, 255, 0, 255, 0, 128])
 }

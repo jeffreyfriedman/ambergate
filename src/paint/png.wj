@@ -1,4 +1,4 @@
-// PNG (RFC 2083, the W3C PNG specification): an encoder for 8-bit RGBA images and a decoder for the same shape.
+// PNG (RFC 2083, the W3C PNG specification): an encoder for 8-bit RGBA images and a decoder for every color type, bit depth and interlace method.
 // Pixels are packed `0xRRGGBBAA` ints, one per pixel, row by row. Bytes are `Vec<int>` with elements in 0..=255.
 use crate::paint::checksum::*
 use crate::paint::deflate::{zlib_stored, zlib_fixed}
@@ -214,8 +214,71 @@ fn unfilter_row(ftype: int, data: Vec<int>, src: int, out: Vec<int>, dst: int, h
     true
 }
 
-/// Decodes the PNG files this module writes (8-bit RGBA, no interlace), verifying the signature and every chunk CRC.
-/// Other color types, bit depths and interlacing are reported as errors here.
+/// The Adam7 passes (PNG specification section 8.2): first column, first row, column step, row step.
+fn adam7_x0() -> Vec<int> { [0, 4, 0, 2, 0, 1, 0] }
+fn adam7_y0() -> Vec<int> { [0, 0, 4, 0, 2, 0, 1] }
+fn adam7_dx() -> Vec<int> { [8, 8, 4, 4, 2, 2, 1] }
+fn adam7_dy() -> Vec<int> { [8, 8, 8, 4, 4, 2, 2] }
+
+/// The exact size of the filtered scanline data that an image with these header fields inflates to: one filter byte plus
+/// the packed samples for every row of the image, or of each non-empty Adam7 pass. The decompressor stops at this size, so
+/// a small IDAT cannot be expanded past what the header says the image holds.
+pub fn expected_inflated_size(width: int, height: int, bits_pp: int, interlace: int) -> int {
+    if interlace == 0 {
+        return height * (1 + (width * bits_pp + 7) / 8)
+    }
+    let x0 = adam7_x0()
+    let y0 = adam7_y0()
+    let dx = adam7_dx()
+    let dy = adam7_dy()
+    let mut total = 0
+    let mut p = 0
+    while p < 7 {
+        let pw = (width - x0[p] + dx[p] - 1) / dx[p]
+        let ph = (height - y0[p] + dy[p] - 1) / dy[p]
+        if pw > 0 && ph > 0 {
+            total += ph * (1 + (pw * bits_pp + 7) / 8)
+        }
+        p += 1
+    }
+    total
+}
+
+/// Samples per pixel for a color type, or 0 when the type is not one of 0, 2, 3, 4, 6.
+fn channels_for(color_type: int) -> int {
+    if color_type == 0 || color_type == 3 { 1 } else if color_type == 4 { 2 } else if color_type == 2 { 3 } else if color_type == 6 { 4 } else { 0 }
+}
+
+/// Whether the bit depth is allowed for the color type (PNG specification table 11.1).
+fn depth_allowed(color_type: int, depth: int) -> bool {
+    if color_type == 0 { depth == 1 || depth == 2 || depth == 4 || depth == 8 || depth == 16 }
+    else if color_type == 3 { depth == 1 || depth == 2 || depth == 4 || depth == 8 }
+    else { depth == 8 || depth == 16 }
+}
+
+/// Sample `idx` (0-based) of a scanline starting at `data[off]`, at `depth` bits per sample. Sub-byte samples are packed
+/// from the high bits of each byte first (specification section 7.2); 16-bit samples are big-endian.
+fn sample_at(data: Vec<int>, off: int, idx: int, depth: int) -> int {
+    if depth == 8 { return data[off + idx] }
+    if depth == 16 { return data[off + idx * 2] * 256 + data[off + idx * 2 + 1] }
+    let per = 8 / depth
+    let b = data[off + idx / per]
+    let shift = 8 - depth * (idx % per + 1)
+    (b >> shift) & ((1 << depth) - 1)
+}
+
+/// A sample scaled to 0..=255: 16-bit samples by v * 255 / 65535, sub-byte samples by v * 255 / (2^depth - 1)
+/// (the specification's recommended scaling, section 13.12), both rounded to nearest.
+fn to_byte(v: int, depth: int) -> int {
+    if depth == 8 { return v }
+    let top = (1 << depth) - 1
+    (v * 255 + top / 2) / top
+}
+
+/// Decodes a PNG image: every color type (gray, RGB, palette, gray with alpha, RGBA), bit depths 1, 2, 4, 8 and 16, all
+/// five filters, Adam7 interlacing, PLTE and tRNS. Pixels come out as straight-alpha 8-bit RGBA, samples scaled to 8 bits
+/// as the specification recommends; gamma and color profile chunks are ignored. The signature and every chunk CRC are
+/// verified, and unknown ancillary chunks are skipped (an unknown critical chunk is an error).
 pub fn decode_png(bytes: Vec<int>) -> PngImage {
     let sig = signature()
     if bytes.len() < 8 {
@@ -233,8 +296,13 @@ pub fn decode_png(bytes: Vec<int>) -> PngImage {
     let n = bytes.len() as int
     let mut width = 0
     let mut height = 0
+    let mut depth = 0
+    let mut color_type = 0
+    let mut interlace = 0
     let mut seen_ihdr = false
     let mut idat: Vec<int> = []
+    let mut palette: Vec<int> = []
+    let mut trns: Vec<int> = []
     let mut ended = false
     while pos + 12 <= n && !ended {
         let len = read_u32(bytes, pos)
@@ -258,10 +326,36 @@ pub fn decode_png(bytes: Vec<int>) -> PngImage {
             }
             width = read_u32(bytes, data0)
             height = read_u32(bytes, data0 + 4)
-            if bytes[data0 + 8] != 8 || bytes[data0 + 9] != 6 || bytes[data0 + 12] != 0 {
-                return png_error("only non-interlaced 8-bit RGBA is supported")
+            depth = bytes[data0 + 8]
+            color_type = bytes[data0 + 9]
+            interlace = bytes[data0 + 12]
+            if channels_for(color_type) == 0 || !depth_allowed(color_type, depth) {
+                return png_error("unsupported color type or bit depth")
+            }
+            if bytes[data0 + 10] != 0 || bytes[data0 + 11] != 0 || interlace > 1 {
+                return png_error("unknown compression, filter or interlace method")
+            }
+            if width <= 0 || height <= 0 || width > 2147483647 || height > 2147483647 || width * height > 67108864 {
+                return png_error("bad image size")
             }
             seen_ihdr = true
+        } else if name == tag_code("PLTE") {
+            if len % 3 != 0 || len == 0 || len > 768 {
+                return png_error("bad PLTE length")
+            }
+            palette = []
+            j = 0
+            while j < len {
+                palette.push(bytes[data0 + j])
+                j += 1
+            }
+        } else if name == tag_code("tRNS") {
+            trns = []
+            j = 0
+            while j < len {
+                trns.push(bytes[data0 + j])
+                j += 1
+            }
         } else if name == tag_code("IDAT") {
             j = 0
             while j < len {
@@ -270,40 +364,126 @@ pub fn decode_png(bytes: Vec<int>) -> PngImage {
             }
         } else if name == tag_code("IEND") {
             ended = true
+        } else if (bytes[pos + 4] & 32) == 0 {
+            return png_error("unknown critical chunk")
         }
         pos += 12 + len
     }
     if !seen_ihdr || !ended {
         return png_error("missing IHDR or IEND")
     }
-    let z = zlib_decompress(idat)
+    if color_type == 3 && palette.len() == 0 {
+        return png_error("palette image without a PLTE chunk")
+    }
+    let z = zlib_decompress(idat, expected_inflated_size(width, height, channels_for(color_type) * depth, interlace))
     if z.error != "" {
         return png_error(z.error)
     }
-    let stride = width * 4
-    if z.data.len() as int != height * (stride + 1) {
-        return png_error("decompressed size does not match the image size")
-    }
-    let mut raw: Vec<int> = []
-    let mut t = 0
-    while t < height * stride {
-        raw.push(0)
-        t += 1
-    }
-    let mut y = 0
-    while y < height {
-        let ft = z.data[y * (stride + 1)]
-        if !unfilter_row(ft, z.data, y * (stride + 1) + 1, raw, y * stride, y > 0, (y - 1) * stride, stride, 4) {
-            return png_error("unknown filter type")
-        }
-        y += 1
+    let channels = channels_for(color_type)
+    let bits_pp = channels * depth
+    let fbpp = if bits_pp >= 8 { bits_pp / 8 } else { 1 }
+    // The tRNS color of gray and RGB images, as raw samples (specification section 11.3.2.1).
+    let mut key_r = -1
+    let mut key_g = -1
+    let mut key_b = -1
+    if color_type == 0 && trns.len() >= 2 {
+        key_g = trns[0] * 256 + trns[1]
+    } else if color_type == 2 && trns.len() >= 6 {
+        key_r = trns[0] * 256 + trns[1]
+        key_g = trns[2] * 256 + trns[3]
+        key_b = trns[4] * 256 + trns[5]
     }
     let mut pixels: Vec<int> = []
-    let mut p = 0
-    while p < width * height {
-        let o = p * 4
-        pixels.push(raw[o] * 16777216 + raw[o + 1] * 65536 + raw[o + 2] * 256 + raw[o + 3])
-        p += 1
+    let mut q = 0
+    while q < width * height {
+        pixels.push(0)
+        q += 1
+    }
+    let passes = if interlace == 1 { 7 } else { 1 }
+    let mut zpos = 0
+    let mut pass = 0
+    while pass < passes {
+        let x0 = if interlace == 1 { adam7_x0()[pass] } else { 0 }
+        let y0 = if interlace == 1 { adam7_y0()[pass] } else { 0 }
+        let dx = if interlace == 1 { adam7_dx()[pass] } else { 1 }
+        let dy = if interlace == 1 { adam7_dy()[pass] } else { 1 }
+        let pw = if width > x0 { (width - x0 + dx - 1) / dx } else { 0 }
+        let ph = if height > y0 { (height - y0 + dy - 1) / dy } else { 0 }
+        if pw > 0 && ph > 0 {
+            let stride = (pw * bits_pp + 7) / 8
+            if zpos + ph * (stride + 1) > z.data.len() as int {
+                return png_error("decompressed size does not match the image size")
+            }
+            let mut raw: Vec<int> = []
+            let mut t = 0
+            while t < ph * stride {
+                raw.push(0)
+                t += 1
+            }
+            let mut r = 0
+            while r < ph {
+                let ft = z.data[zpos + r * (stride + 1)]
+                if !unfilter_row(ft, z.data, zpos + r * (stride + 1) + 1, raw, r * stride, r > 0, (r - 1) * stride, stride, fbpp) {
+                    return png_error("unknown filter type")
+                }
+                r += 1
+            }
+            r = 0
+            while r < ph {
+                let mut c = 0
+                while c < pw {
+                    let base = r * stride
+                    let mut red = 0
+                    let mut green = 0
+                    let mut blue = 0
+                    let mut alpha = 255
+                    if color_type == 0 {
+                        let v = sample_at(raw, base, c, depth)
+                        red = to_byte(v, depth)
+                        green = red
+                        blue = red
+                        if v == key_g { alpha = 0 }
+                    } else if color_type == 2 {
+                        let rv = sample_at(raw, base, c * 3, depth)
+                        let gv = sample_at(raw, base, c * 3 + 1, depth)
+                        let bv = sample_at(raw, base, c * 3 + 2, depth)
+                        red = to_byte(rv, depth)
+                        green = to_byte(gv, depth)
+                        blue = to_byte(bv, depth)
+                        if rv == key_r && gv == key_g && bv == key_b { alpha = 0 }
+                    } else if color_type == 3 {
+                        let idx = sample_at(raw, base, c, depth)
+                        if idx * 3 + 2 >= palette.len() as int {
+                            return png_error("palette index out of range")
+                        }
+                        red = palette[idx * 3]
+                        green = palette[idx * 3 + 1]
+                        blue = palette[idx * 3 + 2]
+                        if idx < trns.len() as int { alpha = trns[idx] }
+                    } else if color_type == 4 {
+                        red = to_byte(sample_at(raw, base, c * 2, depth), depth)
+                        green = red
+                        blue = red
+                        alpha = to_byte(sample_at(raw, base, c * 2 + 1, depth), depth)
+                    } else {
+                        red = to_byte(sample_at(raw, base, c * 4, depth), depth)
+                        green = to_byte(sample_at(raw, base, c * 4 + 1, depth), depth)
+                        blue = to_byte(sample_at(raw, base, c * 4 + 2, depth), depth)
+                        alpha = to_byte(sample_at(raw, base, c * 4 + 3, depth), depth)
+                    }
+                    let px = x0 + c * dx
+                    let py = y0 + r * dy
+                    pixels[py * width + px] = red * 16777216 + green * 65536 + blue * 256 + alpha
+                    c += 1
+                }
+                r += 1
+            }
+            zpos += ph * (stride + 1)
+        }
+        pass += 1
+    }
+    if zpos != z.data.len() as int {
+        return png_error("decompressed size does not match the image size")
     }
     PngImage { width: width, height: height, pixels: pixels, error: "" }
 }

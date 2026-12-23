@@ -1,0 +1,73 @@
+// Hostile PNG headers and a DEFLATE bomb. The decoder must refuse them with an error: no integer overflow, and no
+// inflate past the size the header implies.
+use std::fs
+use crate::paint::png::*
+use crate::paint::checksum::crc_table
+use crate::paint::inflate::zlib_decompress
+use crate::paint::deflate::zlib_stored
+
+fn be32(out: Vec<int>, v: int) {
+    out.push((v >> 24) & 255)
+    out.push((v >> 16) & 255)
+    out.push((v >> 8) & 255)
+    out.push(v & 255)
+}
+
+/// A PNG with the given IHDR size fields, 8-bit RGB, and a tiny valid IDAT.
+fn png_with_size(w: int, h: int) -> Vec<int> {
+    let table = crc_table()
+    let mut out = signature()
+    let mut ihdr: Vec<int> = []
+    be32(ihdr, w)
+    be32(ihdr, h)
+    for b in [8, 2, 0, 0, 0] { ihdr.push(b) }
+    put_chunk(table, out, "IHDR", ihdr)
+    put_chunk(table, out, "IDAT", zlib_stored([0, 0, 0, 0]))
+    put_chunk(table, out, "IEND", [])
+    out
+}
+
+@test
+fn dimensions_that_overflow_the_pixel_count_are_refused() {
+    for w in [4294967295, 2147483648, 3037000500] {
+        let img = decode_png(png_with_size(w, 4294967295))
+        assert_eq(img.error, "bad image size")
+    }
+    assert_eq(decode_png(png_with_size(4294967295, 1)).error, "bad image size")
+    assert_eq(decode_png(png_with_size(1, 4294967295)).error, "bad image size")
+}
+
+@test
+fn a_zero_dimension_is_refused() {
+    assert_eq(decode_png(png_with_size(0, 5)).error, "bad image size")
+    assert_eq(decode_png(png_with_size(5, 0)).error, "bad image size")
+}
+
+@test
+fn a_deflate_bomb_is_refused_at_the_size_the_header_implies() {
+    let raw = match fs.read_bytes("tests/paint/fixtures/hostile/bomb.png") {
+        Ok(b) => b,
+        Err(e) => { assert(false, "bomb.png is missing"); return },
+    }
+    let mut bytes: Vec<int> = []
+    for b in raw { bytes.push(b as int) }
+    assert(bytes.len() as int < 5000, "the bomb fixture is a few kilobytes")
+    let img = decode_png(bytes)
+    assert(img.error.contains("larger than the 4 bytes expected"), "got: ${img.error}")
+}
+
+@test
+fn inflate_stops_at_its_output_cap() {
+    let z = zlib_stored([1, 2, 3, 4, 5, 6, 7, 8])
+    assert_eq(zlib_decompress(z, 8).error, "")
+    let capped = zlib_decompress(z, 7)
+    assert(capped.error.contains("larger than the 7 bytes"), "got: ${capped.error}")
+}
+
+@test
+fn the_interlaced_size_is_the_sum_of_the_pass_sizes() {
+    // 9 by 7 RGB8 Adam7: passes are 2x1, 1x1, 3x1, 2x2, 5x2, 4x4, 9x3 -> rows*(1+3*w): 7+4+10+14+32+52+84
+    let want = 203
+    assert_eq(expected_inflated_size(9, 7, 24, 1), want)
+    assert_eq(expected_inflated_size(9, 7, 24, 0), 7 * (1 + 27))
+}

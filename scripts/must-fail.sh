@@ -292,5 +292,12 @@ run_mutant src/font/outline.wj "if ends[c2] <= ends[c2 - 1] { return }" "if ends
 run_mutant src/font/outline.wj "if budget[0] > MAX_COMPONENTS {" "if budget[0] > 100000000 {" font-component-budget-unbounded tests/font/hostile_test.wj
 # Fonts: the total point count across components is capped, not only each glyph.
 run_mutant src/font/outline.wj "    if budget[1] > MAX_POINTS {" "    if false {" font-total-points-uncapped tests/font/hostile_test.wj
+# Image decoding: the Paeth tie-break, the Adam7 pass origins and the sample scaling must each turn the independent PNG fixtures red.
+run_mutant src/paint/png.wj "if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }" "if pa <= pb && pa < pc { a } else if pb <= pc { b } else { c }" png-paeth-left-corner-tie tests/paint/png_decode_test.wj
+run_mutant src/paint/png.wj "fn adam7_x0() -> Vec<int> { [0, 4, 0, 2, 0, 1, 0] }" "fn adam7_x0() -> Vec<int> { [0, 4, 0, 2, 0, 0, 0] }" png-adam7-pass-origin tests/paint/png_decode_test.wj
+run_mutant src/paint/png.wj "(v * 255 + top / 2) / top" "v * 255 / top" png-sample-scaling-truncates tests/paint/png_decode_test.wj
+# Image decoding limits: the per-side size bound and the header-derived inflate cap must each turn the hostile-PNG suite red.
+run_mutant src/paint/png.wj "width > 2147483647 || height > 2147483647 || " "" png-dimension-bound-removed tests/paint/png_hostile_test.wj
+run_mutant src/paint/png.wj "zlib_decompress(idat, expected_inflated_size(width, height, channels_for(color_type) * depth, interlace))" "zlib_decompress(idat, 16777216)" png-inflate-cap-is-fixed tests/paint/png_hostile_test.wj
 if [ "$FAIL" -ne 0 ]; then echo "must-fail gate: FAILED"; exit 1; fi
 echo "must-fail gate: ok"

@@ -1,0 +1,7 @@
+999999ff 222222ff 555555ff 000000ff ccccccff 777777ff ffffffff 999999ff ccccccff
+666666ff ddddddff aaaaaaff 666666ff ccccccff aaaaaaff 000000ff 666666ff 444444ff
+444444ff 666666ff 888888ff ccccccff 555555ff 999999ff 777777ff eeeeeeff 999999ff
+555555ff 000000ff 777777ff eeeeeeff 666666ff ffffffff 333333ff eeeeeeff 888888ff
+000000ff ddddddff 666666ff 666666ff eeeeeeff 222222ff 222222ff ddddddff 666666ff
+eeeeeeff ddddddff 999999ff 444444ff ddddddff 444444ff 555555ff 444444ff aaaaaaff
+333333ff ffffffff 111111ff 222222ff 666666ff 111111ff 888888ff 111111ff 999999ff
