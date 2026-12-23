@@ -125,6 +125,7 @@ pub fn compute_value(pr: Prop, text: string, env: Env) -> Option<CVal> {
     if items.len() != 1 { return None }
     let w = word(items)
     if k == K_MARGIN || k == K_SIZE { return margin_or_size(items[0], w, env.ctx, k == K_SIZE) }
+    if k == K_MAX_SIZE { return if w == "none" { Some(CVal::Kw("none")) } else { wrap_len(len_of(items[0], env.ctx, true)) } }
     if k == K_PADDING { return wrap_len(len_of(items[0], env.ctx, true)) }
     if k == K_BORDER_WIDTH { return border_width(items[0], w, env.ctx) }
     if k == K_COLOR { return color_value(items, w) }

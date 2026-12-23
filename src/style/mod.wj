@@ -1,4 +1,4 @@
-//! Style resolution (cascade, specified and computed values, var() and calc() are in; @layer is not): selector matching against the DOM, the cascade (origins, layers, specificity, order),
+//! Style resolution (cascade, specified and computed values, var(), calc() and margin, padding and border shorthands are in; @layer is not): selector matching against the DOM, the cascade (origins, layers, specificity, order),
 //! inheritance, custom properties and computed values. Output is one computed style per DOM node, kept in a side
 //! table keyed by node id. Selector matching is in place: `matcher` (right-to-left, iterative), `dom_state` (states
 //! read from the DOM), `state` (the provider for dynamic states) and `query` (querySelector, matches, closest), `testkit` (shared test fixtures) and `sel_conformance` (the WPT
@@ -17,6 +17,7 @@ pub mod properties
 pub mod query
 pub mod sheet
 pub mod sel_conformance
+pub mod shorthand
 pub mod specified
 pub mod state
 pub mod testkit

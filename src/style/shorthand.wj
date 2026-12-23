@@ -1,0 +1,151 @@
+// Shorthand expansion at declaration time (CSS 2.1 sections 8.3, 8.4, 8.5; Backgrounds 3 section 4): `margin`,
+// `padding`, `border-width`, `border-style`, `border-color`, `border` and the four `border-<side>` shorthands become
+// longhand declarations, so the cascade only ever sees longhands. A value with `var()` cannot be split before
+// substitution (Variables 1, section 3.3) and is not expanded; it is dropped like any unknown property until the
+// pending-substitution step lands. A shorthand with the wrong number of values is invalid and yields nothing.
+use crate::css::chars::ascii_lower
+use crate::css::cv::CV
+use crate::css::parse::parse_component_value_list
+use crate::css::serialize::serialize_values
+use crate::css::token::Token
+
+pub struct Pair {
+    pub name: string,
+    pub value: string,
+}
+
+fn pair(name: string, value: string) -> Pair { Pair { name: name, value: value } }
+
+fn parts_of(value: string) -> Vec<string> {
+    let mut out: Vec<string> = []
+    for cv in parse_component_value_list(value) {
+        if !cv.is_whitespace() { out.push(serialize_values([cv])) }
+    }
+    out
+}
+
+fn is_wide_keyword(w: string) -> bool {
+    let l = ascii_lower(w)
+    l == "inherit" || l == "initial" || l == "unset" || l == "revert"
+}
+
+fn sides() -> Vec<string> { ["top", "right", "bottom", "left"] }
+
+// The 1 to 4 value pattern (2.1 section 8.3): one value for all sides, two for vertical and horizontal, three for
+// top, horizontal and bottom, four in clockwise order. Output order is top, right, bottom, left.
+fn four(parts: Vec<string>) -> Vec<string> {
+    let n = parts.len() as int
+    if n == 1 { return [parts[0], parts[0], parts[0], parts[0]] }
+    if n == 2 { return [parts[0], parts[1], parts[0], parts[1]] }
+    if n == 3 { return [parts[0], parts[1], parts[2], parts[1]] }
+    if n == 4 { return [parts[0], parts[1], parts[2], parts[3]] }
+    []
+}
+
+fn box_sides(prefix: string, suffix: string, parts: Vec<string>) -> Vec<Pair> {
+    let mut out: Vec<Pair> = []
+    let v = four(parts)
+    if v.len() == 0 { return out }
+    let s = sides()
+    let mut i = 0
+    while i < 4 {
+        let name = if suffix == "" { "${prefix}-${s[i]}" } else { "${prefix}-${s[i]}-${suffix}" }
+        out.push(pair(name, v[i]))
+        i += 1
+    }
+    out
+}
+
+fn is_border_style(w: string) -> bool {
+    let l = ascii_lower(w)
+    l == "none" || l == "hidden" || l == "dotted" || l == "dashed" || l == "solid" || l == "double" || l == "groove" || l == "ridge" || l == "inset" || l == "outset"
+}
+
+fn is_border_width(w: string) -> bool {
+    let l = ascii_lower(w)
+    if l == "thin" || l == "medium" || l == "thick" { return true }
+    let c = l[0..1]
+    l.starts_with("calc(") || l.starts_with("min(") || l.starts_with("max(") || l.starts_with("clamp(") || c == "." || c == "+" || c == "-" || (c >= "0" && c <= "9")
+}
+
+// `border` and `border-<side>`: width, style and color in any order, each at most once; the missing ones are reset to
+// their initial values (Backgrounds 3, section 4: shorthands reset what they omit).
+fn border_parts(parts: Vec<string>) -> Option<Vec<string>> {
+    let mut width = ""
+    let mut style = ""
+    let mut color = ""
+    for p in parts {
+        if is_border_style(p) {
+            if style != "" { return None }
+            style = p
+        } else if is_border_width(p) {
+            if width != "" { return None }
+            width = p
+        } else {
+            if color != "" { return None }
+            color = p
+        }
+    }
+    if width == "" { width = "medium" }
+    if style == "" { style = "none" }
+    if color == "" { color = "currentcolor" }
+    Some([width, style, color])
+}
+
+fn border_side(side: string, parts: Vec<string>) -> Vec<Pair> {
+    match border_parts(parts) {
+        Some(v) => [pair("border-${side}-width", v[0]), pair("border-${side}-style", v[1]), pair("border-${side}-color", v[2])],
+        None => [],
+    }
+}
+
+fn border_all(parts: Vec<string>) -> Vec<Pair> {
+    let mut out: Vec<Pair> = []
+    for s in sides() { for p in border_side(s, parts) { out.push(p) } }
+    out
+}
+
+// The longhands a CSS-wide keyword sets for a shorthand.
+fn wide(name: string, keyword: string) -> Vec<Pair> {
+    let mut out: Vec<Pair> = []
+    for longhand in longhands_of(name) { out.push(pair(longhand, keyword)) }
+    out
+}
+
+fn longhands_of(name: string) -> Vec<string> {
+    let mut out: Vec<string> = []
+    for s in sides() {
+        if name == "margin" || name == "padding" { out.push("${name}-${s}") }
+        if name == "border-width" || name == "border-style" || name == "border-color" || name == "border" {
+            let kind = if name == "border" { "" } else { name[7..name.len() as int] }
+            if kind == "" || kind == "width" { out.push("border-${s}-width") }
+            if kind == "" || kind == "style" { out.push("border-${s}-style") }
+            if kind == "" || kind == "color" { out.push("border-${s}-color") }
+        }
+        if name == "border-${s}" {
+            out.push("border-${s}-width")
+            out.push("border-${s}-style")
+            out.push("border-${s}-color")
+        }
+    }
+    out
+}
+
+pub fn is_shorthand(name: string) -> bool { longhands_of(name).len() > 0 }
+
+// The longhand declarations for `name: value`, or None when `name` is not a shorthand.
+pub fn expand(name: string, value: string) -> Option<Vec<Pair>> {
+    if !is_shorthand(name) { return None }
+    if value.contains("var(") { return Some([]) }
+    let parts = parts_of(value)
+    if parts.len() == 0 { return Some([]) }
+    if parts.len() == 1 && is_wide_keyword(parts[0]) { return Some(wide(name, ascii_lower(parts[0]))) }
+    for p in parts { if is_wide_keyword(p) { return Some([]) } }
+    if name == "margin" || name == "padding" { return Some(box_sides(name, "", parts)) }
+    if name == "border-width" { return Some(box_sides("border", "width", parts)) }
+    if name == "border-style" { return Some(box_sides("border", "style", parts)) }
+    if name == "border-color" { return Some(box_sides("border", "color", parts)) }
+    if name == "border" { return Some(border_all(parts)) }
+    for s in sides() { if name == "border-${s}" { return Some(border_side(s, parts)) } }
+    Some([])
+}

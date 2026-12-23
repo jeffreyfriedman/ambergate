@@ -1,0 +1,56 @@
+// The `layout` subcommand: fetch, style from <style> elements, lay out, print the box tree.
+use crate::ports::fetcher::FetchResponse
+use crate::ports::fetcher::Header
+use crate::ports::fetcher::memory_fetcher
+use crate::shell::extract_cmd::decode_utf8
+use crate::shell::layout_cmd::parse_viewport
+use crate::shell::run_cli
+use crate::shell::run_cli_with
+
+fn site(body: string) -> crate::ports::fetcher::MemoryFetcher {
+    let mut f = memory_fetcher()
+    f.route("https://site.example/", FetchResponse {
+        status: 200,
+        headers: [Header { name: "Content-Type", value: "text/html; charset=utf-8" }],
+        body: body.as_bytes().to_vec(),
+    })
+    f
+}
+
+@test
+fn layout_prints_the_box_tree_with_geometry() {
+    let page = "<style>body{margin:0} #a{height:50px;width:200px}</style><div id=a></div>"
+    let out = run_cli_with(["layout", "https://site.example/"], site(page), "/work", decode_utf8)
+    assert_eq(out.status, 0)
+    assert(out.stdout.contains("div#a x=0 y=0 w=200 h=50\n"), out.stdout)
+    assert(out.stdout.starts_with("html x=0 y=0 w=800"), out.stdout)
+}
+
+@test
+fn viewport_sets_the_root_width() {
+    let out = run_cli_with(["layout", "https://site.example/", "--viewport", "320x480"], site("<p>x</p>"), "/work", decode_utf8)
+    assert(out.stdout.starts_with("html x=0 y=0 w=320"), out.stdout)
+}
+
+@test
+fn layout_reads_a_file() {
+    let out = run_cli(["layout", "tests/shell/fixtures/page.html"])
+    assert_eq(out.status, 0)
+    assert(out.stdout.contains("h1"), out.stdout)
+}
+
+@test
+fn viewport_parsing() {
+    assert_eq(parse_viewport("800x600").is_some(), true)
+    assert_eq(parse_viewport("800").is_none(), true)
+    assert_eq(parse_viewport("0x600").is_none(), true)
+    assert_eq(parse_viewport("axb").is_none(), true)
+}
+
+@test
+fn usage_errors_exit_with_status_2() {
+    assert_eq(run_cli(["layout"]).status, 2)
+    assert_eq(run_cli(["layout", "a.html", "b.html"]).status, 2)
+    assert_eq(run_cli(["layout", "a.html", "--viewport", "bad"]).status, 2)
+    assert_eq(run_cli(["layout", "a.html", "--nope"]).status, 2)
+}

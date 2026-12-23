@@ -6,6 +6,7 @@ use std::env
 use crate::ports::Fetcher
 use crate::shell::extract_cmd
 use crate::shell::file_fetcher::file_fetcher_within
+use crate::shell::layout_cmd
 
 pub struct CliOutcome {
     pub stdout: string,
@@ -15,7 +16,7 @@ pub struct CliOutcome {
 
 pub const VERSION: string = "0.1.0"
 
-pub const USAGE: string = "usage: ambergate <command>\n\ncommands:\n  version            print the engine version\n  parse-html <file>  parse an HTML file (the parser lands in milestone M0)\n  extract <url-or-file> [--format text|markdown|outline|json] [--allow <origin|file|fs.read=dir>]...\n                     fetch, parse and extract a page"
+pub const USAGE: string = "usage: ambergate <command>\n\ncommands:\n  version            print the engine version\n  parse-html <file>  parse an HTML file (the parser lands in milestone M0)\n  extract <url-or-file> [--format text|markdown|outline|json] [--allow <origin|file|fs.read=dir>]...\n                     fetch, parse and extract a page\n  layout <url-or-file> [--viewport WxH] [--allow <origin|file|fs.read=dir>]...\n                     fetch, style and lay out a page; print the box tree with x, y, w, h"
 
 fn ok(text: string) -> CliOutcome {
     CliOutcome { stdout: text, stderr: "", status: 0 }
@@ -43,11 +44,11 @@ pub fn run_cli_at(args: Vec<string>, cwd: string) -> CliOutcome {
 }
 
 fn is_file_target(args: Vec<string>) -> bool {
-    if args.len() < 2 || args[0] != "extract" { return false }
+    if args.len() < 2 || (args[0] != "extract" && args[0] != "layout") { return false }
     let mut i = 1
     while i < args.len() as int {
         let a = args[i]
-        if a == "--format" || a == "--allow" { i += 2 } else if a.starts_with("--") { i += 1 } else {
+        if a == "--format" || a == "--allow" || a == "--viewport" { i += 2 } else if a.starts_with("--") { i += 1 } else {
             let l = a.to_lowercase()
             return !(l.starts_with("http://") || l.starts_with("https://") || l.starts_with("data:") || l.starts_with("about:"))
         }
@@ -103,6 +104,11 @@ pub fn run_cli_in<F: Fetcher>(args: Vec<string>, fetcher: F, cwd: string, root: 
     if cmd == "extract" {
         let rest = args[1..args.len()].to_vec()
         let r = extract_cmd::run_extract_in(rest, fetcher, cwd, root, decoder)
+        return CliOutcome { stdout: r.stdout, stderr: r.stderr, status: r.status }
+    }
+    if cmd == "layout" {
+        let rest = args[1..args.len()].to_vec()
+        let r = layout_cmd::run_layout_in(rest, fetcher, cwd, root, decoder)
         return CliOutcome { stdout: r.stdout, stderr: r.stderr, status: r.status }
     }
     fail("ambergate: unknown command `${cmd}`\n${USAGE}", 2)
