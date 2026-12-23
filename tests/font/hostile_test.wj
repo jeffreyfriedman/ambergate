@@ -1,0 +1,138 @@
+// Hostile fonts: a glyph that lists itself, fans out, or has out-of-order contour ends must be refused quickly and
+// without a crash.
+use crate::font::ttf::{parse_font, Font}
+use crate::font::outline::glyph_outline
+use crate::font::scan::rasterize_glyph
+use crate::font::testfont::{build_font_with_glyphs, glyph_table}
+
+fn put16(out: Vec<int>, v: int) {
+    out.push((v >> 8) & 255)
+    out.push(v & 255)
+}
+
+/// A composite glyph (flags: byte offsets, more components follow, except after the last) listing `gids` in order.
+fn composite_of(gids: Vec<int>) -> Vec<int> {
+    let mut out: Vec<int> = []
+    put16(out, 65535)
+    put16(out, 0)
+    put16(out, 0)
+    put16(out, 850)
+    put16(out, 500)
+    let mut i = 0
+    while i < gids.len() as int {
+        put16(out, if i + 1 < gids.len() as int { 34 } else { 2 })
+        put16(out, gids[i])
+        out.push(0)
+        out.push(0)
+        i += 1
+    }
+    out
+}
+
+/// A simple glyph with two contours whose end indexes are `e0` and `e1`, and enough point data for `e1 + 1` points
+/// (every point on-curve, with word deltas).
+fn simple_with_ends(e0: int, e1: int) -> Vec<int> {
+    let mut out: Vec<int> = []
+    put16(out, 2)
+    put16(out, 0)
+    put16(out, 0)
+    put16(out, 500)
+    put16(out, 500)
+    put16(out, e0)
+    put16(out, e1)
+    put16(out, 0)
+    let n = e1 + 1
+    let mut i = 0
+    while i < n {
+        out.push(1)
+        i += 1
+    }
+    i = 0
+    while i < n * 2 {
+        put16(out, if i % 2 == 0 { 100 } else { 0 })
+        i += 1
+    }
+    out
+}
+
+fn font_with(extra: Vec<Vec<int>>) -> Font {
+    font_with_loca(false, extra)
+}
+
+/// `long_loca` picks the 32-bit loca format, which glyph data past 128 KB needs.
+fn font_with_loca(long_loca: bool, extra: Vec<Vec<int>>) -> Font {
+    let mut glyphs = glyph_table()
+    for g in extra { glyphs.push(g) }
+    let r = parse_font(build_font_with_glyphs(long_loca, false, true, glyphs))
+    assert_eq(r.error, "")
+    r.font
+}
+
+@test
+fn a_glyph_that_lists_itself_is_refused_within_the_budget() {
+    // Glyph 7 lists itself 6 times: 6^9 loads without a shared budget (minutes interpreted).
+    let f = font_with([composite_of([7, 7, 7, 7, 7, 7])])
+    assert_eq(glyph_outline(f, 7).xs.len() as int, 0)
+    assert_eq(rasterize_glyph(f, 7, 6400, 0, 0).width, 0)
+}
+
+@test
+fn a_fan_out_chain_is_refused_by_the_total_component_count() {
+    // Eight glyphs, each listing the next 8 times, the last listing the box: 8^8 leaves without a budget.
+    let mut extra: Vec<Vec<int>> = []
+    let mut k = 0
+    while k < 8 {
+        let next = 8 + k
+        extra.push(composite_of([next, next, next, next, next, next, next, next]))
+        k += 1
+    }
+    extra.push(composite_of([2]))
+    let f = font_with(extra)
+    assert_eq(glyph_outline(f, 7).xs.len() as int, 0)
+    // A chain within the budget still loads: glyph 15 lists the box once.
+    assert_eq(glyph_outline(f, 15).xs.len() as int, 4)
+}
+
+@test
+fn the_component_budget_counts_every_level() {
+    // 17 glyphs of 16 components each (all the box): 17 * 16 = 272 components in total, above the budget of 256,
+    // while no single level lists more than 16.
+    let mut extra: Vec<Vec<int>> = []
+    let mut leaves: Vec<int> = []
+    let mut i = 0
+    while i < 16 { leaves.push(2); i += 1 }
+    extra.push(composite_of(leaves.clone()))
+    let mut tops: Vec<int> = []
+    i = 0
+    while i < 16 { tops.push(7); i += 1 }
+    extra.push(composite_of(tops))
+    let f = font_with(extra)
+    // 16 + 16 * 16 = 272 visits.
+    assert_eq(glyph_outline(f, 8).xs.len() as int, 0)
+    // One level of 16 is fine.
+    assert_eq(glyph_outline(f, 7).xs.len() as int, 64)
+}
+
+@test
+fn contour_ends_must_strictly_increase() {
+    let f = font_with([simple_with_ends(10, 5), simple_with_ends(5, 5), simple_with_ends(2, 5)])
+    // [10, 5]: refused, and rasterizing it does not crash.
+    assert_eq(glyph_outline(f, 7).xs.len() as int, 0)
+    assert_eq(rasterize_glyph(f, 7, 6400, 0, 0).width, 0)
+    // [5, 5]: equal ends are refused too.
+    assert_eq(glyph_outline(f, 8).xs.len() as int, 0)
+    // [2, 5]: increasing, accepted, six points in two contours.
+    let ok = glyph_outline(f, 9)
+    assert_eq(ok.xs.len() as int, 6)
+    assert_eq(ok.ends.len() as int, 2)
+}
+
+@test
+fn the_total_point_count_is_capped_across_components() {
+    // Glyph 7 is a single 40000-point glyph, within the 65535 limit of one glyph. Glyph 8 lists it twice: 80000 points
+    // in total, above the cap, so the composite has no outline. Without the total check it would load all of them.
+    let f = font_with_loca(true, [simple_with_ends(1, 39999), composite_of([7, 7])])
+    assert_eq(glyph_outline(f, 7).xs.len() as int, 40000)
+    assert_eq(glyph_outline(f, 8).xs.len() as int, 0)
+    assert_eq(rasterize_glyph(f, 8, 6400, 0, 0).width, 0)
+}

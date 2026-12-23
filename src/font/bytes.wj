@@ -1,0 +1,47 @@
+// Big-endian readers over a byte buffer held as `Vec<int>` (each element 0..=255). OpenType stores every number
+// big-endian (OpenType spec, "Data Types"). A read past the end yields 0 instead of failing, so a damaged font can
+// produce wrong glyphs but never an out-of-range access; the parser checks table bounds before it trusts an offset.
+
+pub fn u8_at(d: Vec<int>, i: int) -> int {
+    if i < 0 || i >= d.len() as int { return 0 }
+    d[i]
+}
+
+pub fn u16_at(d: Vec<int>, i: int) -> int {
+    u8_at(d, i) * 256 + u8_at(d, i + 1)
+}
+
+/// A signed 16-bit value (OpenType FWORD, int16).
+pub fn i16_at(d: Vec<int>, i: int) -> int {
+    let v = u16_at(d, i)
+    if v >= 32768 { v - 65536 } else { v }
+}
+
+pub fn i8_at(d: Vec<int>, i: int) -> int {
+    let v = u8_at(d, i)
+    if v >= 128 { v - 256 } else { v }
+}
+
+pub fn u32_at(d: Vec<int>, i: int) -> int {
+    u16_at(d, i) * 65536 + u16_at(d, i + 2)
+}
+
+/// A four-letter table tag as the big-endian int of its bytes.
+pub fn tag_code(tag: string) -> int {
+    let mut v = 0
+    for ch in tag.chars() {
+        v = v * 256 + (ch as int)
+    }
+    v
+}
+
+/// Floor division by a positive divisor (the `/` operator truncates toward zero).
+pub fn floor_div(a: int, b: int) -> int {
+    if a >= 0 { a / b } else { -((-a + b - 1) / b) }
+}
+
+/// `a / b` rounded to nearest, halves toward positive infinity, for a positive divisor.
+pub fn round_div(a: int, b: int) -> int {
+    let n = 2 * a + b
+    if n >= 0 { n / (2 * b) } else { -((-n + 2 * b - 1) / (2 * b)) }
+}

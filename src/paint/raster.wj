@@ -3,6 +3,8 @@
 // blended with straight-alpha source-over (see `framebuffer`).
 use crate::paint::display_list::*
 use crate::paint::framebuffer::*
+use crate::font::ttf::Font
+use crate::paint::text_draw::draw_text
 
 /// An axis-aligned pixel rectangle: x0 and y0 inclusive, x1 and y1 exclusive.
 pub struct Clip {
@@ -139,13 +141,22 @@ fn corner(fb: Framebuffer, c: Clip, x: int, y: int, w: int, h: int, top: int, ri
 
 /// Paints `list` onto a fresh framebuffer of the list's size, in item order.
 pub fn paint(list: DisplayList) -> Framebuffer {
+    paint_with_fonts(list, [])
+}
+
+/// `paint` with a font table: `Text` items name a font by index into `fonts`.
+pub fn paint_with_fonts(list: DisplayList, fonts: Vec<Font>) -> Framebuffer {
     let mut fb = framebuffer(list.width, list.height, list.background)
-    paint_onto(fb, list)
+    paint_onto_with_fonts(fb, list, fonts)
     fb
 }
 
-/// Paints `list` onto an existing framebuffer (the clip starts as the whole buffer).
+/// Paints `list` onto an existing framebuffer (the clip starts as the whole buffer), without fonts.
 pub fn paint_onto(fb: Framebuffer, list: DisplayList) {
+    paint_onto_with_fonts(fb, list, [])
+}
+
+pub fn paint_onto_with_fonts(fb: Framebuffer, list: DisplayList, fonts: Vec<Font>) {
     let mut stack: Vec<Clip> = [Clip { x0: 0, y0: 0, x1: fb.width, y1: fb.height }]
     for item in list.items {
         let c = stack[stack.len() - 1]
@@ -158,6 +169,11 @@ pub fn paint_onto(fb: Framebuffer, list: DisplayList) {
             DisplayItem::PopClip => {
                 if stack.len() > 1 {
                     stack.pop()
+                }
+            },
+            DisplayItem::Text { x, y, size64, color, font, text } => {
+                if font >= 0 && font < fonts.len() as int {
+                    draw_text(fb, c, fonts[font], x, y, size64, color, text)
                 }
             },
         }

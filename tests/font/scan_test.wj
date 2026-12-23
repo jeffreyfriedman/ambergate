@@ -1,0 +1,126 @@
+use crate::font::ttf::{parse_font, Font}
+use crate::font::scan::{rasterize_glyph, rasterize_edges, GlyphBitmap}
+use crate::font::testfont::build_test_font
+
+// 100 pixels per em: one font unit is a tenth of a pixel, so the test glyphs are 50 pixels across.
+const SIZE: int = 6400
+
+fn font() -> Font {
+    parse_font(build_test_font(false, false, true)).font
+}
+
+fn ink(b: GlyphBitmap) -> int {
+    let mut t = 0
+    for v in b.coverage {
+        t += v
+    }
+    t
+}
+
+fn at(b: GlyphBitmap, x: int, y: int) -> int {
+    b.coverage[y * b.width + x]
+}
+
+fn near(total: int, area_milli: int, tol_milli: int) -> bool {
+    // total is the sum of coverage values (255 per full pixel); compare against an exact area in thousandths of a pixel.
+    let d = total * 1000 / 255 - area_milli
+    let m = if d < 0 { -d } else { d }
+    m <= tol_milli
+}
+
+@test
+fn a_square_is_exactly_its_area_and_aligned_to_pixels() {
+    let b = rasterize_glyph(font(), 2, SIZE, 0, 0)
+    assert_eq(b.width, 50)
+    assert_eq(b.height, 50)
+    assert_eq(b.left, 0)
+    // The box sits on the baseline: its top row is 50 pixels above it.
+    assert_eq(b.top, -50)
+    assert_eq(ink(b), 2500 * 255)
+    assert_eq(at(b, 0, 0), 255)
+    assert_eq(at(b, 49, 49), 255)
+}
+
+@test
+fn a_half_pixel_shift_gives_half_coverage_at_the_edges() {
+    let b = rasterize_glyph(font(), 2, SIZE, 128, 0)
+    assert_eq(b.width, 51)
+    assert_eq(at(b, 0, 10), 128)
+    assert_eq(at(b, 25, 10), 255)
+    assert_eq(at(b, 50, 10), 128)
+    // Ink is conserved under a shift up to rounding: two edge columns of 128/255 each make 256/255, so 50 rows gain 50.
+    assert_eq(ink(b), 2500 * 255 + 50)
+}
+
+@test
+fn the_triangle_covers_half_of_its_bounding_box() {
+    // Legs of 50 px: area 1250. Rows are exact: the hypotenuse runs corner to corner through pixel diagonals.
+    let b = rasterize_glyph(font(), 3, SIZE, 0, 0)
+    assert_eq(b.width, 50)
+    assert_eq(b.height, 50)
+    assert(near(ink(b), 1250000, 500), "triangle area within half a thousandth")
+    // The vertical leg is on the left and the hypotenuse runs corner to corner, so a pixel the hypotenuse cuts in two
+    // diagonally is half covered: the top-left and bottom-right ones. Left of the diagonal is full, right is empty.
+    assert_eq(at(b, 0, 0), 128)
+    assert_eq(at(b, 49, 49), 128)
+    assert_eq(at(b, 0, 49), 255)
+    assert_eq(at(b, 49, 0), 0)
+    assert_eq(at(b, 48, 0), 0)
+}
+
+@test
+fn a_curve_covers_the_area_of_its_parabola_segment() {
+    // Archimedes: the segment between a parabola and its chord is 2/3 of base times height. Base 50 px, apex height
+    // 1000 * 0.1 / 2 = 50 px: 2/3 * 50 * 50 = 1666.67 pixels. The curve is cut into 32 chords; a polygon inscribed in
+    // a parabola loses 1/32^2 of the segment area, 1.63 pixels, so the expected area is 1665.04.
+    let b = rasterize_glyph(font(), 4, SIZE, 0, 0)
+    assert_eq(b.width, 50)
+    assert(near(ink(b), 1665040, 300), "arch area is the 32-chord polygon of the parabola segment")
+    // The curve is symmetric about the middle column.
+    let mut y = 0
+    while y < b.height {
+        let l = at(b, 3, y)
+        let r = at(b, 46, y)
+        let d = if l > r { l - r } else { r - l }
+        assert(d <= 2, "mirror symmetry within rounding")
+        y += 1
+    }
+}
+
+@test
+fn opposite_winding_cuts_a_hole() {
+    let b = rasterize_glyph(font(), 5, SIZE, 0, 0)
+    assert_eq(ink(b), 1600 * 255)
+    assert_eq(at(b, 25, 25), 0)
+    assert_eq(at(b, 5, 5), 255)
+    assert_eq(at(b, 10, 25), 0)
+    assert_eq(at(b, 9, 25), 255)
+}
+
+@test
+fn a_composite_draws_both_components() {
+    // Box 2500 plus the half-size triangle: legs 25 px, area 312.5.
+    let b = rasterize_glyph(font(), 6, SIZE, 0, 0)
+    assert_eq(b.width, 85)
+    assert(near(ink(b), 2812500, 700), "composite area")
+}
+
+@test
+fn empty_glyphs_and_bad_indices_give_empty_bitmaps() {
+    let f = font()
+    assert_eq(rasterize_glyph(f, 1, SIZE, 0, 0).width, 0)
+    assert_eq(rasterize_glyph(f, 100, SIZE, 0, 0).width, 0)
+    assert_eq(rasterize_glyph(f, -1, SIZE, 0, 0).width, 0)
+    assert_eq(rasterize_edges([]).width, 0)
+}
+
+@test
+fn raster_is_deterministic_and_scales() {
+    let f = font()
+    let a = rasterize_glyph(f, 4, 1024, 64, 0)
+    let b = rasterize_glyph(f, 4, 1024, 64, 0)
+    assert_eq(a.coverage, b.coverage)
+    // At 16 px a font unit is 0.016 px: the arch is 8 px wide and 8 px high, area 2/3 * 8 * 8 = 42.67 pixels.
+    assert(a.width >= 8 && a.width <= 10, "8 pixel wide arch plus a fractional shift")
+    assert(near(ink(a), 42670, 1000), "16 px arch area")
+}

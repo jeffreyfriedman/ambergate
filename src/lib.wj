@@ -16,6 +16,7 @@ pub mod fuzz
 pub mod style
 pub mod layout
 pub mod paint
+pub mod font
 pub mod net
 pub mod js
 pub mod agent

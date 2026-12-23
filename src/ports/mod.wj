@@ -9,6 +9,7 @@ pub mod fetcher
 pub mod storage
 pub mod js_engine
 pub mod font_source
+pub mod text_measure
 pub mod render_surface
 pub mod clock
 pub mod entropy
@@ -18,6 +19,7 @@ pub use fetcher::Fetcher
 pub use storage::Storage
 pub use js_engine::JsEngine
 pub use font_source::FontSource
+pub use text_measure::TextMeasure
 pub use render_surface::RenderSurface
 pub use clock::Clock
 pub use entropy::Entropy

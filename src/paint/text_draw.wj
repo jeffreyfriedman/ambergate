@@ -1,0 +1,46 @@
+// Drawing a text run: each glyph is rasterized by `font::scan` at its fractional pen position and its coverage is
+// blended into the framebuffer as the alpha of the run color, through the current clip. The glyph walk is
+// `font::measure::layout_run`, the same one the TextMeasure port uses, so measured and painted widths agree.
+use crate::font::bytes::{floor_div, round_div}
+use crate::font::ttf::Font
+use crate::font::measure::layout_run
+use crate::font::scan::{rasterize_glyph_in, MAX_SIZE_PX}
+use crate::paint::framebuffer::*
+use crate::paint::raster::Clip
+
+/// Draws `text` with the baseline origin at (x, y) device pixels, `size64` in 1/64 pixel per em, in `color`
+/// (`0xRRGGBBAA`; the color's alpha scales the glyph coverage).
+pub fn draw_text(fb: Framebuffer, c: Clip, f: Font, x: int, y: int, size64: int, color: int, text: string) {
+    let base_alpha = color & 255
+    if base_alpha == 0 || size64 <= 0 || size64 > MAX_SIZE_PX * 64 { return }
+    if c.x1 <= c.x0 || c.y1 <= c.y0 { return }
+    let rgb = color - base_alpha
+    let run = layout_run(f, text)
+    for g in run.glyphs {
+        // Pen position in 1/256 pixel from the run origin, rounded once from font units.
+        let pen256 = round_div(g.pen_units * size64 * 4, f.units_per_em)
+        let whole = floor_div(pen256, 256)
+        // Only the part of the glyph inside the clip (which is inside the canvas) is rasterized, so the canvas size
+        // limit bounds the memory a glyph can take, whatever size was asked for.
+        let bmp = rasterize_glyph_in(f, g.gid, size64, pen256 - whole * 256, 0, c.x0 - x - whole, c.y0 - y, c.x1 - x - whole, c.y1 - y)
+        let left = x + whole + bmp.left
+        let top = y + bmp.top
+        let mut row = 0
+        while row < bmp.height {
+            let py = top + row
+            if py >= c.y0 && py < c.y1 {
+                let mut col = 0
+                while col < bmp.width {
+                    let px = left + col
+                    let cov = bmp.coverage[row * bmp.width + col]
+                    if cov > 0 && px >= c.x0 && px < c.x1 {
+                        let a = (cov * base_alpha + 127) / 255
+                        blend_pixel(fb, px, py, rgb + a)
+                    }
+                    col += 1
+                }
+            }
+            row += 1
+        }
+    }
+}

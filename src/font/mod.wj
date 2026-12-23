@@ -1,0 +1,11 @@
+//! Fonts: TrueType parsing, glyph outlines, rasterization and text measurement, written from the OpenType
+//! specification. `ttf` reads the tables, `outline` decodes `glyf`, `scan` rasterizes with exact area coverage,
+//! `measure` implements the `TextMeasure` port, and `bytes` holds the big-endian readers. Fonts reach the engine through
+//! the `FontSource` port; nothing here touches the disk.
+
+pub mod bytes
+pub mod ttf
+pub mod outline
+pub mod scan
+pub mod measure
+pub mod testfont

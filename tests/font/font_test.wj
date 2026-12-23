@@ -1,0 +1,168 @@
+use crate::font::ttf::{parse_font, glyph_index, advance_units, kern_units, Font}
+use crate::font::outline::glyph_outline
+use crate::font::testfont::build_test_font
+use crate::font::measure::{font_text_measure, layout_run}
+use crate::ports::text_measure::TextMeasure
+
+fn font_of(long_loca: bool, full: bool, kern: bool) -> Font {
+    let r = parse_font(build_test_font(long_loca, full, kern))
+    assert_eq(r.error, "")
+    r.font
+}
+
+@test
+fn all_table_variants_parse() {
+    for long in [false, true] {
+        for full in [false, true] {
+            let f = font_of(long, full, true)
+            assert_eq(f.units_per_em, 1000)
+            assert_eq(f.num_glyphs, 7)
+            assert_eq(f.num_hmetrics, 6)
+            assert_eq(f.ascender, 800)
+            assert_eq(f.descender, -200)
+            assert_eq(f.line_gap, 90)
+            assert_eq(f.loca_long, long)
+            assert_eq(f.cmap_format, if full { 12 } else { 4 })
+            assert_eq(f.kern_count, 3)
+        }
+    }
+    assert_eq(font_of(false, false, false).kern_count, 0)
+}
+
+@test
+fn bad_files_are_refused_with_a_reason() {
+    assert_eq(parse_font([]).error, "font: file too short")
+    let good = build_test_font(false, false, true)
+    let mut cff = good.clone()
+    cff[0] = 79
+    cff[1] = 84
+    cff[2] = 84
+    cff[3] = 79
+    assert_eq(parse_font(cff).error, "font: CFF outlines are not supported (glyf only)")
+    let mut junk = good.clone()
+    junk[0] = 1
+    assert_eq(parse_font(junk).error, "font: not a TrueType file")
+    // Cut the file in the middle of the table bodies: the directory points past the end.
+    let mut cut: Vec<int> = []
+    let mut i = 0
+    while i < 200 {
+        cut.push(good[i])
+        i += 1
+    }
+    assert_eq(parse_font(cut).error, "font: a required table (head, hhea, maxp, hmtx, cmap, loca, glyf) is missing")
+    // Break the head magic number: it sits 12 bytes into head; find head through the directory.
+    let mut bad = good
+    let n = bad[4] * 256 + bad[5]
+    let mut t = 0
+    while t < n {
+        let rec = 12 + t * 16
+        if bad[rec] == 104 && bad[rec + 1] == 101 && bad[rec + 2] == 97 && bad[rec + 3] == 100 {
+            let off = bad[rec + 8] * 16777216 + bad[rec + 9] * 65536 + bad[rec + 10] * 256 + bad[rec + 11]
+            bad[off + 12] = 0
+        }
+        t += 1
+    }
+    assert_eq(parse_font(bad).error, "font: bad head magic number")
+}
+
+@test
+fn cmap_format_4_maps_through_deltas_and_the_glyph_array() {
+    let f = font_of(false, false, true)
+    assert_eq(glyph_index(f, 32), 1)
+    assert_eq(glyph_index(f, 66), 2)
+    assert_eq(glyph_index(f, 67), 4)
+    assert_eq(glyph_index(f, 68), 6)
+    assert_eq(glyph_index(f, 79), 5)
+    assert_eq(glyph_index(f, 84), 3)
+    assert_eq(glyph_index(f, 65), 0)
+    assert_eq(glyph_index(f, 69), 0)
+    assert_eq(glyph_index(f, 1000), 0)
+    assert_eq(glyph_index(f, 128512), 0)
+}
+
+@test
+fn cmap_format_12_maps_groups_including_past_the_bmp() {
+    let f = font_of(true, true, true)
+    assert_eq(glyph_index(f, 32), 1)
+    assert_eq(glyph_index(f, 66), 2)
+    assert_eq(glyph_index(f, 67), 4)
+    assert_eq(glyph_index(f, 68), 6)
+    assert_eq(glyph_index(f, 79), 5)
+    assert_eq(glyph_index(f, 84), 3)
+    assert_eq(glyph_index(f, 128512), 2)
+    assert_eq(glyph_index(f, 128513), 0)
+    assert_eq(glyph_index(f, 31), 0)
+}
+
+@test
+fn metrics_and_kerning_read_from_the_tables() {
+    let f = font_of(false, false, true)
+    assert_eq(advance_units(f, 0), 1000)
+    assert_eq(advance_units(f, 1), 300)
+    assert_eq(advance_units(f, 5), 600)
+    // Glyph 6 is past numberOfHMetrics, so it takes the last long advance.
+    assert_eq(advance_units(f, 6), 600)
+    assert_eq(kern_units(f, 2, 3), -60)
+    assert_eq(kern_units(f, 3, 4), -100)
+    assert_eq(kern_units(f, 4, 2), 40)
+    assert_eq(kern_units(f, 3, 2), 0)
+    assert_eq(kern_units(f, 9, 9), 0)
+    assert_eq(kern_units(font_of(false, false, false), 2, 3), 0)
+}
+
+@test
+fn simple_glyph_points_round_trip_through_flags_and_deltas() {
+    for long in [false, true] {
+        let f = font_of(long, false, true)
+        let box = glyph_outline(f, 2)
+        assert_eq(box.xs, [0, 0, 500, 500])
+        assert_eq(box.ys, [0, 500, 500, 0])
+        assert_eq(box.ends, [3])
+        let notdef = glyph_outline(f, 0)
+        assert_eq(notdef.xs, [100, 100, 900, 900])
+        assert_eq(notdef.ys, [0, 700, 700, 0])
+        let arch = glyph_outline(f, 4)
+        assert_eq(arch.xs, [0, 250, 500])
+        assert_eq(arch.ys, [0, 1000, 0])
+        assert_eq(arch.on, [1, 0, 1])
+        let ring = glyph_outline(f, 5)
+        assert_eq(ring.ends, [3, 7])
+        assert_eq(ring.xs, [0, 0, 500, 500, 100, 400, 400, 100])
+        assert_eq(ring.ys, [0, 500, 500, 0, 100, 100, 400, 400])
+        assert_eq(glyph_outline(f, 1).xs.len() as int, 0)
+        assert_eq(glyph_outline(f, 99).xs.len() as int, 0)
+    }
+}
+
+@test
+fn composite_glyph_applies_offsets_and_scale() {
+    let f = font_of(false, false, true)
+    let pair = glyph_outline(f, 6)
+    assert_eq(pair.ends, [3, 6])
+    assert_eq(pair.xs, [0, 0, 500, 500, 600, 600, 850])
+    assert_eq(pair.ys, [0, 500, 500, 0, 0, 250, 0])
+}
+
+@test
+fn text_runs_measure_with_kerning_and_scale() {
+    let f = font_of(false, false, true)
+    let run = layout_run(f, "BT C")
+    // B(600) kern(B,T)=-60 T(600) space(300) C(600): pens 0, 540, 1140, 1440; total 2040. The T-space and space-C
+    // pairs have no kern entry.
+    assert_eq(run.total_units, 2040)
+    assert_eq(run.glyphs.len() as int, 4)
+    assert_eq(run.glyphs[1].pen_units, 540)
+    let mut m = font_text_measure(f)
+    // 16 px is 1024 in 1/64 px: 2040 * 1024 / 1000 = 2088.96, rounded to 2089.
+    assert_eq(m.measure("BT C", 1024), 2089)
+    assert_eq(m.measure("", 1024), 0)
+    assert_eq(m.char_advance(66, 1024), 614)
+    assert_eq(m.char_advance(32, 1024), 307)
+    // An unmapped code point is the notdef box: 1000 units.
+    assert_eq(m.char_advance(90, 1024), 1024)
+    let lm = m.line_metrics(1024)
+    assert_eq(lm.ascent, 819)
+    assert_eq(lm.descent, 205)
+    assert_eq(lm.line_gap, 92)
+    assert_eq(lm.line_height, 1116)
+}

@@ -8,6 +8,7 @@
 //! - `framebuffer` (an RGBA8 pixel store), `display_list` (the drawing commands) and `raster` (exact integer pixel
 //!   coverage: solid fills, solid borders with per-side widths and colors, clip rects), plus `display_text`, the
 //!   text form of a display list that `ambergate render` reads.
+//! - `text_draw`: glyph runs from `font` drawn with antialiased coverage (the `Text` display item).
 
 pub mod bitio
 pub mod checksum
@@ -18,3 +19,4 @@ pub mod framebuffer
 pub mod inflate
 pub mod png
 pub mod raster
+pub mod text_draw

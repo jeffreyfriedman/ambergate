@@ -11,6 +11,9 @@ pub enum DisplayItem {
     /// Restricts later items to the intersection of the current clip and this rectangle, until the matching PopClip.
     PushClip { x: int, y: int, w: int, h: int },
     PopClip,
+    /// A run of text on one line with its baseline origin at (x, y), `size64` in 1/64 pixel per em, drawn with the
+    /// font at index `font` of the table given to `paint_with_fonts` (nothing is drawn for an unknown index).
+    Text { x: int, y: int, size64: int, color: int, font: int, text: string },
 }
 
 pub struct DisplayList {

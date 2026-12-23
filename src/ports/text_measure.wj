@@ -1,0 +1,24 @@
+//! TextMeasure port: how wide text is and how tall its lines are, which is all line breaking and block layout need
+//! from a font. Lengths are integers in 1/64 pixel ("size64" for a font size), so results are exact and identical on
+//! every machine. The first implementation, `font::measure::FontTextMeasure`, reads TrueType `hmtx`, `hhea` and `kern`
+//! data; a shaping engine can replace it later behind this trait.
+
+pub struct LineMetrics {
+    /// Distance from the baseline up to the top of the line box content, positive.
+    pub ascent: int,
+    /// Distance from the baseline down to the bottom of the line box content, positive.
+    pub descent: int,
+    /// Extra spacing the font asks for between lines.
+    pub line_gap: int,
+    /// ascent + descent + line_gap: the normal line height.
+    pub line_height: int,
+}
+
+pub trait TextMeasure {
+    /// The advance width of `text` set on one line at `size64`, including pair kerning, in 1/64 pixel.
+    fn measure(&mut self, text: string, size64: int) -> int
+    /// The advance width of one code point, without kerning, in 1/64 pixel.
+    fn char_advance(&mut self, cp: int, size64: int) -> int
+    /// The vertical metrics at `size64`.
+    fn line_metrics(&mut self, size64: int) -> LineMetrics
+}
