@@ -267,6 +267,11 @@ run_mutant tools/private_names_gate.wj "if tracker_at(c, i) {
 run_mutant src/style/matcher.wj "    for idx in path { memo.known[j][idx] = mark }" "" query-memo-answers-not-recorded tests/style/query_perf_test.wj
 # Selector query memo: a memo that is never pure sends every query down the quadratic chain walk; the step counts (not the timer) must see it.
 run_mutant src/style/matcher.wj "    let mut pure = cx.rel == COMB_NONE && n >= 2" "    let mut pure = false" query-memo-never-pure tests/style/query_perf_test.wj
+# Markdown: adjacent struck runs must merge, or the output carries a four-tilde run that GFM pairs wrongly.
+run_mutant src/extract/md_writer.wj 'self.strike_end == self.cur.len() as int && self.cur.ends_with("~~")' 'false' markdown-adjacent-strikes-not-merged tests/extract/markdown_test.wj
+# Tilde oracle: skipping `<...>` link destinations only to the first `)` flags a tilde run inside a correct destination.
+run_mutant src/fuzz/oracle_text.wj "if j < n && cs[j] == '<' {" "if false && j < n && cs[j] == '<' {" tilde-oracle-angle-destination-not-skipped tests/fuzz/oracle_test.wj
+run_mutant src/fuzz/oracle_text.wj "if j < n && cs[j] == '<' {" "if false && j < n && cs[j] == '<' {" tilde-oracle-angle-destination-not-skipped-roundtrip tests/extract/markdown_test.wj
 # Fuzz known list: a line for an unmeasured kind must be refused, or it exempts the whole oracle.
 run_mutant src/fuzz/known.wj '    if !is_measured_kind(head[1]) { return None }
 ' '' known-line-for-unmeasured-kind-accepted tests/fuzz/budget_test.wj

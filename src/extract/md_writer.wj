@@ -32,6 +32,8 @@ pub struct MdWriter {
     pub span_close: Vec<string>,
     pub span_is_open: Vec<bool>,
     pub unopened: int,
+    // Length of `cur` just after a strikethrough run closed there, or -1: an immediately following strike merges into it.
+    pub strike_end: int,
     pub list_end_lines: int,
     pub list_end_depth: int,
 }
@@ -40,7 +42,7 @@ pub fn new_writer() -> MdWriter {
     MdWriter {
         lines: [], cur: "", prefixes: [], markers: [], fresh: [], kinds: [], para_open: false, heading: 0, cell: 0,
         cells: [], pending_space: false, pending_br: false, line_start: true, last_blank: false, span_open: [],
-        span_close: [], span_is_open: [], unopened: 0, list_end_lines: -1, list_end_depth: -1,
+        span_close: [], span_is_open: [], unopened: 0, strike_end: -1, list_end_lines: -1, list_end_depth: -1,
     }
 }
 
@@ -142,7 +144,12 @@ impl MdWriter {
     pub fn close_span(self) {
         let n = self.span_open.len() as int
         if n == 0 { return }
-        if self.span_is_open[n - 1] { self.cur += self.span_close[n - 1] } else { self.unopened -= 1 }
+        if self.span_is_open[n - 1] {
+            self.cur += self.span_close[n - 1]
+            if self.span_close[n - 1] == "~~" { self.strike_end = self.cur.len() as int }
+        } else {
+            self.unopened -= 1
+        }
         self.span_open.pop()
         self.span_close.pop()
         self.span_is_open.pop()
@@ -168,7 +175,13 @@ impl MdWriter {
             let mut i = 0
             while i < self.span_open.len() as int {
                 if !self.span_is_open[i] {
-                    self.cur += self.span_open[i]
+                    if self.span_open[i] == "~~" && self.strike_end == self.cur.len() as int && self.cur.ends_with("~~") {
+                        // GFM pairs a closing run with an opening run of the same length, so `~~a~~` directly followed
+                        // by `~~b~~` would read as one strike over `a~~~~b`. Two adjacent strikes are one strike.
+                        self.cur = self.cur[0..self.cur.len() - 2]
+                    } else {
+                        self.cur += self.span_open[i]
+                    }
                     self.span_is_open[i] = true
                 }
                 i += 1
