@@ -126,8 +126,10 @@ fn fail(out: Vec<int>, r: BitReader, why: string) -> Inflated {
     Inflated { data: out, end: r.pos, error: why }
 }
 
-/// Inflates the DEFLATE stream that starts at `bytes[start]`.
-pub fn inflate(bytes: Vec<int>, start: int) -> Inflated {
+/// Inflates the DEFLATE stream that starts at `bytes[start]`. The output may not grow past `max_out` bytes: DEFLATE
+/// reaches about 1000:1, so a few kilobytes of input can name gigabytes of output, and the caller (who knows what size it
+/// expects) says where to stop. The stream is refused as soon as the next byte would pass the limit.
+pub fn inflate(bytes: Vec<int>, start: int, max_out: int) -> Inflated {
     let mut r = bit_reader(bytes, start)
     let mut out: Vec<int> = []
     let lbase = length_base()
@@ -168,6 +170,9 @@ pub fn inflate(bytes: Vec<int>, start: int) -> Inflated {
             r.pos += 4
             if r.pos + len > bytes.len() as int {
                 return fail(out, r, "truncated stored block")
+            }
+            if (out.len() as int) + len > max_out {
+                return fail(out, r, "decompressed data is larger than the ${max_out} bytes expected")
             }
             let mut i = 0
             while i < len {
@@ -258,6 +263,9 @@ pub fn inflate(bytes: Vec<int>, start: int) -> Inflated {
                     return fail(out, r, "bad literal/length code")
                 }
                 if sym < 256 {
+                    if (out.len() as int) >= max_out {
+                        return fail(out, r, "decompressed data is larger than the ${max_out} bytes expected")
+                    }
                     out.push(sym)
                 } else if sym == 256 {
                     done = true
@@ -278,6 +286,9 @@ pub fn inflate(bytes: Vec<int>, start: int) -> Inflated {
                     if d > out.len() as int {
                         return fail(out, r, "distance too far back")
                     }
+                    if (out.len() as int) + length > max_out {
+                        return fail(out, r, "decompressed data is larger than the ${max_out} bytes expected")
+                    }
                     let mut j = 0
                     let base = out.len() as int - d
                     while j < length {
@@ -291,8 +302,9 @@ pub fn inflate(bytes: Vec<int>, start: int) -> Inflated {
     Inflated { data: out, end: r.pos, error: "" }
 }
 
-/// Decompresses a zlib stream (RFC 1950): checks the two header bytes, inflates, and verifies the Adler-32.
-pub fn zlib_decompress(bytes: Vec<int>) -> Inflated {
+/// Decompresses a zlib stream (RFC 1950): checks the two header bytes, inflates (at most `max_out` bytes), and verifies
+/// the Adler-32.
+pub fn zlib_decompress(bytes: Vec<int>, max_out: int) -> Inflated {
     if bytes.len() < 6 {
         return Inflated { data: [], end: 0, error: "zlib stream too short" }
     }
@@ -307,7 +319,7 @@ pub fn zlib_decompress(bytes: Vec<int>) -> Inflated {
     if (flg & 32) != 0 {
         return Inflated { data: [], end: 0, error: "preset dictionary not supported" }
     }
-    let res = inflate(bytes, 2)
+    let res = inflate(bytes, 2, max_out)
     if res.error != "" {
         return res
     }

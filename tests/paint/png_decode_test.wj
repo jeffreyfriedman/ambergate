@@ -129,7 +129,7 @@ fn damaged_and_unsupported_files_are_refused_with_a_reason() {
     assert_eq(decode_png(build([("IHDR", ihdr(1, 1, 8, 3, 0)), ("IDAT", idat), ("IEND", [])])).error, "palette image without a PLTE chunk")
     // Too little or too much pixel data for the declared size.
     assert_eq(decode_png(build([("IHDR", ihdr(2, 2, 8, 0, 0)), ("IDAT", idat), ("IEND", [])])).error, "decompressed size does not match the image size")
-    assert_eq(decode_png(build([("IHDR", ihdr(1, 1, 8, 0, 0)), ("IDAT", zlib_stored([0, 7, 9])), ("IEND", [])])).error, "decompressed size does not match the image size")
+    assert_eq(decode_png(build([("IHDR", ihdr(1, 1, 8, 0, 0)), ("IDAT", zlib_stored([0, 7, 9])), ("IEND", [])])).error, "decompressed data is larger than the 2 bytes expected")
 }
 
 @test
