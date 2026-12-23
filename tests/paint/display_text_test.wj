@@ -45,12 +45,14 @@ fn errors_name_the_line() {
 
 @test
 fn render_writes_a_png_that_decodes_to_the_painted_list() {
-    let out = run_cli(["render", "--display-list", "tests/paint/fixtures/demo.dl", "--out", ".cache/paint-demo.png"])
+    // The folder is created here: a fresh clone has no `.cache/` until something else makes it.
+    assert(fs.create_dir_all(".cache/paint-test").is_ok(), "the output folder can be created")
+    let out = run_cli(["render", "--display-list", "tests/paint/fixtures/demo.dl", "--out", ".cache/paint-test/demo.png"])
     assert_eq(out.status, 0)
-    assert(out.stdout.starts_with("wrote .cache/paint-demo.png (64x40, "), out.stdout)
-    let raw = match fs.read_bytes(".cache/paint-demo.png") {
+    assert(out.stdout.starts_with("wrote .cache/paint-test/demo.png (64x40, "), out.stdout)
+    let raw = match fs.read_bytes(".cache/paint-test/demo.png") {
         Ok(b) => b,
-        Err(e) => return,
+        Err(e) => { assert(false, "the PNG can be read back: ${e}"); return },
     }
     let mut bytes: Vec<int> = []
     for b in raw {
@@ -89,4 +91,26 @@ fn render_refuses_an_output_path_outside_the_working_directory() {
         let out = run_cli(["render", "--display-list", "tests/paint/fixtures/demo.dl", "--out", bad])
         assert_eq(out.status, 2)
     }
+}
+
+@test
+fn numbers_beyond_the_device_pixel_range_are_refused_not_overflowed() {
+    // Each number is limited to 2^31 - 1, so a product or sum of two of them can never overflow an int.
+    let big = parse_display_list("size 4294967296 4294967297")
+    assert(big.error.contains("out of range"), big.error)
+    let edge = parse_display_list("size 2147483647 1")
+    assert_eq(edge.error, "")
+    let past = parse_display_list("size 2147483648 1")
+    assert(past.error.contains("out of range"), past.error)
+    let fill = parse_display_list("size 4 4\nfill 9223372036854775800 0 100 1 #ffffff")
+    assert(fill.error.contains("out of range"), fill.error)
+    let neg = parse_display_list("size 4 4\nfill -2147483649 0 1 1 #ffffff")
+    assert(neg.error.contains("out of range"), neg.error)
+    assert_eq(parse_display_list("size 4 4\nfill -2147483647 0 1 1 #ffffff").error, "")
+    // The render command reports the refusal as an error, with no crash.
+    assert(fs.create_dir_all(".cache/paint-test").is_ok(), "the output folder can be created")
+    assert(fs.write(".cache/paint-test/huge.dl", "size 4294967296 4294967297\n").is_ok(), "the input can be written")
+    let out = run_cli(["render", "--display-list", ".cache/paint-test/huge.dl", "--out", ".cache/paint-test/huge.png"])
+    assert_eq(out.status, 1)
+    assert(out.stderr.contains("out of range"), out.stderr)
 }

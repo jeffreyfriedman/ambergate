@@ -44,6 +44,10 @@ pub fn parse_color(s: string) -> int {
     if n == 7 { v * 256 + 255 } else { v }
 }
 
+/// The largest magnitude of any number in the text form: 2^31 - 1, the limit the PNG specification puts on an image
+/// dimension. With every number bounded, a product or sum of two of them (width * height, x + w) cannot overflow.
+pub const MAX_NUMBER: int = 2147483647
+
 fn num(s: string) -> Option<int> {
     match s.parse::<int>() {
         Ok(v) => Some(v),
@@ -104,7 +108,12 @@ pub fn parse_display_list(text: string) -> ParsedList {
                 cols.push(c)
             } else {
                 match num(w) {
-                    Some(v) => nums.push(v),
+                    Some(v) => {
+                        if v > MAX_NUMBER || v < -MAX_NUMBER {
+                            return ParsedList { list: list, error: "${at}number out of range `${w}`" }
+                        }
+                        nums.push(v)
+                    },
                     None => return ParsedList { list: list, error: "${at}bad number `${w}`" },
                 }
             }
