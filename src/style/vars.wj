@@ -5,7 +5,7 @@
 // of var(), or else makes the whole value invalid at computed-value time. Custom properties that reference each
 // other in a cycle are all invalid (section 3.1); the dependency walk is iterative with an explicit stack, so a long
 // chain of references cannot overflow it. Expansion is capped at 65,536 tokens (the limit of section 3.3's
-// "billion laughs" guard), past which the value is invalid.
+// "billion laughs" guard) counting every token, function and block, past which the value is invalid.
 use crate::css::chars::ascii_lower
 use crate::css::cv::CV
 use crate::css::parse::parse_component_value_list
@@ -124,6 +124,11 @@ fn subst_list(s: Subst, cvs: Vec<CV>, depth: int) -> Option<Vec<CV>> {
     for c in cvs {
         match c {
             CV::Func { name, args } => {
+                if !is_var(name) {
+                    // Every function and block counts against the cap, not only plain tokens.
+                    s.emitted += 1
+                    if s.emitted > MAX_TOKENS { return None }
+                }
                 if is_var(name) {
                     match subst_var(s, args, depth) { Some(v) => { for x in v { out.push(x) } }, None => return None }
                 } else {
@@ -131,6 +136,8 @@ fn subst_list(s: Subst, cvs: Vec<CV>, depth: int) -> Option<Vec<CV>> {
                 }
             },
             CV::Block { open, items } => {
+                s.emitted += 1
+                if s.emitted > MAX_TOKENS { return None }
                 match subst_list(s, items, depth + 1) { Some(a) => out.push(CV::Block { open: open, items: a }), None => return None }
             },
             CV::Tok(t) => {
@@ -167,47 +174,89 @@ pub fn substitute(text: string, customs: Customs) -> Option<string> {
 
 struct Frame {
     decl: int,
-    next_ref: int,
+    next_edge: int,
 }
 
 // Resolves the custom properties declared on one element against `inherited` (the parent's computed customs).
 // Returns the element's computed customs: the inherited ones, overridden by each declaration that is valid. A
 // declared property that is invalid (a cycle, or a failed var()) removes the inherited value, leaving it
 // guaranteed-invalid.
+//
+// The references form a graph over the declarations. Tarjan's algorithm (iterative, so a long chain cannot overflow
+// the stack) emits its strongly connected components with dependencies first; a component of more than one
+// declaration, or one with a self-edge, is a cycle and every member is guaranteed-invalid (section 2.3), however
+// the declarations are ordered in the text.
 pub fn resolve(decls: Vec<CustomDecl>, inherited: Customs) -> Customs {
     let n = decls.len() as int
-    let mut refs: Vec<Vec<string>> = []
-    for d in decls { refs.push(references(parse_component_value_list(d.text))) }
-    let mut state: Vec<int> = []
-    let mut cyclic: Vec<bool> = []
-    for d in decls { state.push(0); cyclic.push(false) }
+    let mut by_name: HashMap<string, int> = HashMap::new()
+    let mut i = 0
+    while i < n {
+        by_name.insert(decls[i].name, i)
+        i += 1
+    }
+    let mut edges: Vec<Vec<int>> = []
+    for d in decls {
+        let mut e: Vec<int> = []
+        for r in references(parse_component_value_list(d.text)) {
+            if by_name.contains_key(r) { e.push(by_name[r]) }
+        }
+        edges.push(e)
+    }
+    let mut index: Vec<int> = []
+    let mut low: Vec<int> = []
+    let mut on_stack: Vec<bool> = []
+    for d in decls { index.push(-1); low.push(0); on_stack.push(false) }
+    let mut next_index = 0
+    let mut scc_stack: Vec<int> = []
     // The element's customs grow as declarations finish; lookups see the inherited ones until then.
     let mut cur = Customs { names: inherited.names, values: inherited.values }
     let mut root = 0
     while root < n {
-        if state[root] == 0 {
-            state[root] = 1
-            let mut stack: Vec<Frame> = [Frame { decl: root, next_ref: 0 }]
+        if index[root] < 0 {
+            index[root] = next_index
+            low[root] = next_index
+            next_index += 1
+            scc_stack.push(root)
+            on_stack[root] = true
+            let mut stack: Vec<Frame> = [Frame { decl: root, next_edge: 0 }]
             while stack.len() > 0 {
                 let top = stack.len() as int - 1
                 let d = stack[top].decl
-                if stack[top].next_ref < refs[d].len() as int {
-                    let target = decl_index(decls, refs[d][stack[top].next_ref])
-                    stack[top].next_ref += 1
-                    if target >= 0 {
-                        if state[target] == 0 {
-                            state[target] = 1
-                            stack.push(Frame { decl: target, next_ref: 0 })
-                        } else if state[target] == 1 {
-                            mark_cycle(stack, target, cyclic)
-                        }
+                if stack[top].next_edge < edges[d].len() as int {
+                    let target = edges[d][stack[top].next_edge]
+                    stack[top].next_edge += 1
+                    if index[target] < 0 {
+                        index[target] = next_index
+                        low[target] = next_index
+                        next_index += 1
+                        scc_stack.push(target)
+                        on_stack[target] = true
+                        stack.push(Frame { decl: target, next_edge: 0 })
+                    } else if on_stack[target] {
+                        if index[target] < low[d] { low[d] = index[target] }
                     }
                 } else {
                     stack.pop()
-                    state[d] = 2
-                    match finish(decls, d, cyclic, cur) {
-                        Some(v) => cur.set(decls[d].name, v),
-                        None => cur.remove(decls[d].name),
+                    if stack.len() > 0 {
+                        let parent = stack[stack.len() as int - 1].decl
+                        if low[d] < low[parent] { low[parent] = low[d] }
+                    }
+                    if low[d] == index[d] {
+                        let mut members: Vec<int> = []
+                        loop {
+                            let m = scc_stack.pop() ?? d
+                            on_stack[m] = false
+                            members.push(m)
+                            if m == d { break }
+                        }
+                        let cyclic = members.len() > 1 || edges[d].contains(d)
+                        for m in members {
+                            let v = if cyclic { None } else { substitute(decls[m].text, cur) }
+                            match v {
+                                Some(t) => cur.set(decls[m].name, t),
+                                None => cur.remove(decls[m].name),
+                            }
+                        }
                     }
                 }
             }
@@ -215,30 +264,4 @@ pub fn resolve(decls: Vec<CustomDecl>, inherited: Customs) -> Customs {
         root += 1
     }
     cur
-}
-
-fn decl_index(decls: Vec<CustomDecl>, name: string) -> int {
-    let mut i = 0
-    while i < decls.len() as int {
-        if decls[i].name == name { return i }
-        i += 1
-    }
-    -1
-}
-
-// Everything on the stack from the frame of `target` upward is in the cycle.
-fn mark_cycle(stack: Vec<Frame>, target: int, cyclic: Vec<bool>) {
-    let mut i = stack.len() as int - 1
-    while i >= 0 {
-        cyclic[stack[i].decl] = true
-        if stack[i].decl == target { break }
-        i -= 1
-    }
-}
-
-// The computed text of one declaration whose dependencies are done, or None when it is invalid (in a cycle, or a
-// var() that cannot be resolved).
-fn finish(decls: Vec<CustomDecl>, d: int, cyclic: Vec<bool>, cur: Customs) -> Option<string> {
-    if cyclic[d] { return None }
-    substitute(decls[d].text, cur)
 }
