@@ -38,6 +38,10 @@ PY
     fi
     mv "$file.orig" "$file"
 }
+run_mutant tools/private_names_gate.wj "line = strings.substring(line, 2, line.len())" "line = line" word-flag-not-stripped tools/private_names_gate.wj
+run_mutant tools/private_names_gate.wj "return !term.word || after >= hay.len()" "return true || after >= hay.len()" word-flag-no-end-boundary tools/private_names_gate.wj
+run_mutant tools/private_names_gate.wj "let bounded = !term.word || pos == 0" "let bounded = true || pos == 0" word-flag-no-start-boundary tools/private_names_gate.wj
+run_mutant tools/private_names_gate.wj "let word = strings.starts_with(line, \"w!\")" "let word = false" word-flag-ignored tools/private_names_gate.wj
 run_mutant src/dom/tree.wj "doc.prevs[node] = last" "doc.prevs[node] = -1" append-prev-link
 run_mutant src/dom/tree.wj "doc.prevs[before] = node" "doc.prevs[before] = before" insert-before-prev-link
 run_mutant src/dom/tree.wj "if last >= 0 { doc.nexts[last] = node }" "if last >= 0 { doc.nexts[last] = -1 }" append-next-link
