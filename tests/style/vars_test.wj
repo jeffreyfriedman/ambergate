@@ -1,0 +1,95 @@
+// Custom properties and var() (CSS Variables 1): inheritance, substitution, fallback, cycles, invalid at
+// computed-value time, and the CSS-wide keywords.
+use crate::style::testkit::{computed_of, custom_of}
+
+fn page() -> string { "<!DOCTYPE html><html><body><div id=a><p id=p>x</p></div></body></html>" }
+
+@test
+fn custom_properties_inherit() {
+    // Variables 1, 2: custom properties are inherited; names are case-sensitive.
+    assert_eq(custom_of(page(), "#a { --x: 5px }", "a", "--x"), "5px")
+    assert_eq(custom_of(page(), "#a { --x: 5px }", "p", "--x"), "5px")
+    assert_eq(custom_of(page(), "#a { --x: 5px }", "p", "--X"), "INVALID")
+    assert_eq(custom_of(page(), "#a { --x: 1; --X: 2 }", "a", "--X"), "2")
+    assert_eq(custom_of(page(), "#a { --x: 5px } #p { --x: 9px }", "p", "--x"), "9px")
+}
+
+@test
+fn substitution_into_properties() {
+    // 3: var() is replaced by the custom property's tokens before the property is parsed.
+    assert_eq(computed_of(page(), "#a { --w: 7px; width: var(--w) }", "a", "width"), "7px")
+    assert_eq(computed_of(page(), "#a { --n: 2; --u: 3px; width: calc(var(--n) * var(--u)) }", "a", "width"), "6px")
+    assert_eq(computed_of(page(), "#a { --c: #00f; color: var(--c) }", "a", "color"), "rgb(0, 0, 255)")
+    // A variable may hold part of a value, e.g. a unit, since substitution is on tokens.
+    assert_eq(computed_of(page(), "#a { --a: 1px; --b: var(--a) + 2px; width: calc(var(--b)) }", "a", "width"), "3px")
+    // Variables refer to variables.
+    assert_eq(computed_of(page(), "#a { --a: 4px; --b: var(--a); --c: var(--b); width: var(--c) }", "a", "width"), "4px")
+}
+
+@test
+fn fallback() {
+    // 3.1: the fallback is used when the property is missing or invalid; it may be empty and may contain commas.
+    assert_eq(computed_of(page(), "#a { width: var(--missing, 11px) }", "a", "width"), "11px")
+    assert_eq(computed_of(page(), "#a { --w: 3px; width: var(--w, 11px) }", "a", "width"), "3px")
+    assert_eq(computed_of(page(), "#a { width: var(--m1, var(--m2, 12px)) }", "a", "width"), "12px")
+    assert_eq(computed_of(page(), "#a { --m2: 13px; width: var(--m1, var(--m2, 12px)) }", "a", "width"), "13px")
+    assert_eq(computed_of(page(), "#a { font-family: var(--f, a, b) }", "a", "font-family"), "a, b")
+    assert_eq(computed_of(page(), "#a { margin-left: var(--m,) }", "a", "margin-left"), "0px")
+}
+
+@test
+fn missing_variable_without_fallback_is_unset() {
+    // 3.2: the declaration is invalid at computed-value time and behaves as `unset`.
+    assert_eq(computed_of(page(), "#a { width: var(--nope) }", "a", "width"), "auto")
+    assert_eq(computed_of(page(), "#a { color: red } #p { color: var(--nope) }", "p", "color"), "rgb(255, 0, 0)")
+    assert_eq(computed_of(page(), "#a { width: var() }", "a", "width"), "auto")
+}
+
+@test
+fn cycles_make_every_member_invalid() {
+    // 2.3: a cycle makes all properties in it guaranteed-invalid.
+    assert_eq(custom_of(page(), "#a { --a: var(--b); --b: var(--a) }", "a", "--a"), "INVALID")
+    assert_eq(custom_of(page(), "#a { --a: var(--b); --b: var(--a) }", "a", "--b"), "INVALID")
+    assert_eq(custom_of(page(), "#a { --a: var(--a) }", "a", "--a"), "INVALID")
+    assert_eq(custom_of(page(), "#a { --a: 1px var(--b); --b: 2px var(--c); --c: var(--a) }", "a", "--c"), "INVALID")
+    // A dependent of a cycle is invalid too, but its fallback applies.
+    assert_eq(custom_of(page(), "#a { --a: var(--b); --b: var(--a); --c: var(--a) }", "a", "--c"), "INVALID")
+    assert_eq(custom_of(page(), "#a { --a: var(--b); --b: var(--a); --c: var(--a, 8px) }", "a", "--c"), "8px")
+    // A cycle through a fallback counts.
+    assert_eq(custom_of(page(), "#a { --a: var(--x, var(--b)); --b: var(--a) }", "a", "--a"), "INVALID")
+    // A cycle elsewhere does not poison unrelated variables.
+    assert_eq(custom_of(page(), "#a { --a: var(--a); --ok: 1px }", "a", "--ok"), "1px")
+    // A property using a cyclic variable is unset.
+    assert_eq(computed_of(page(), "#a { --a: var(--a); width: var(--a) }", "a", "width"), "auto")
+}
+
+@test
+fn css_wide_keywords_on_custom_properties() {
+    // Cascade 4, 7.3: initial makes the guaranteed-invalid value; inherit and unset take the parent's.
+    assert_eq(custom_of(page(), "#a { --x: 1px } #p { --x: initial }", "p", "--x"), "INVALID")
+    assert_eq(custom_of(page(), "#a { --x: 1px } #p { --x: unset }", "p", "--x"), "1px")
+    assert_eq(custom_of(page(), "#a { --x: 1px } #p { --x: inherit }", "p", "--x"), "1px")
+    assert_eq(computed_of(page(), "#a { --x: 1px } #p { --x: initial; width: var(--x, 5px) }", "p", "width"), "5px")
+}
+
+@test
+fn declaration_order_and_importance_pick_the_custom_value() {
+    assert_eq(custom_of(page(), "#a { --x: 1px; --x: 2px }", "a", "--x"), "2px")
+    assert_eq(custom_of(page(), "#a { --x: 1px !important } #a { --x: 2px }", "a", "--x"), "1px")
+    assert_eq(custom_of(page(), "div { --x: 1px } #a { --x: 2px }", "a", "--x"), "2px")
+}
+
+@test
+fn expansion_is_bounded() {
+    // Variables 1, 3.3 leaves room for implementations to cap exponential blowup; the cap makes the result invalid.
+    let mut css = "#a { --v0: 1px 1px 1px 1px 1px 1px 1px 1px; "
+    let mut i = 1
+    while i < 8 {
+        let p = i - 1
+        css = "${css}--v${i}: var(--v${p}) var(--v${p}) var(--v${p}) var(--v${p}) var(--v${p}) var(--v${p}) var(--v${p}) var(--v${p}); "
+        i += 1
+    }
+    css = "${css}}"
+    assert_eq(custom_of(page(), css, "a", "--v7"), "INVALID")
+    assert_eq(custom_of(page(), css, "a", "--v1").starts_with("1px 1px"), true)
+}

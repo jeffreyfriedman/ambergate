@@ -1,0 +1,306 @@
+// Computed values (CSS Cascade 4, section 4.4 "Computed Values"; Values 4 for the units): the specified value made
+// as absolute as it can be without layout. Lengths become px (em against the font size, rem against the root's,
+// viewport units against the viewport) and keep a percentage symbolic; colors become RGBA; font-size keywords and
+// relative weights resolve against the parent; keywords are lowercased. A value that fails to parse for its property,
+// or whose var() substitution is invalid at computed-value time, behaves as `unset` (Variables 1, section 3.2).
+use crate::css::chars::ascii_lower
+use crate::css::cv::CV
+use crate::css::parse::parse_component_value_list
+use crate::css::serialize::serialize_values
+use crate::css::token::Token
+use crate::style::calc::{eval_math, is_math_name}
+use crate::style::cascade::Spec
+use crate::style::color::{Rgba, parse_color, rgba}
+use crate::style::len::{Len, px_len, pct_len}
+use crate::style::num::{clamp_f, fmt_num}
+use crate::style::properties::*
+use crate::style::units::{Ctx, unit_px}
+use crate::style::vars::{Customs, has_var, substitute}
+
+pub enum CVal {
+    // A keyword or other identifier text, lowercase (`auto`, `block`, `normal`, `currentcolor`).
+    Kw(string),
+    Num(float),
+    // A <length-percentage>; a plain length is a linear value with no percentage.
+    Length(Len),
+    Color(Rgba),
+    // Text kept as written (font-family).
+    Text(string),
+}
+
+impl CVal {
+    pub fn serialize(self) -> string {
+        match self {
+            CVal::Kw(s) => s,
+            CVal::Num(n) => fmt_num(n),
+            CVal::Length(l) => l.serialize(),
+            CVal::Color(c) => c.serialize(),
+            CVal::Text(s) => s,
+        }
+    }
+
+    pub fn is_kw(self, word: string) -> bool {
+        match self { CVal::Kw(s) => s == word, _ => false }
+    }
+
+    // The length in px, resolving a percentage against `basis`; 0 for a value that is not a length.
+    pub fn px(self, basis: float) -> float {
+        match self { CVal::Length(l) => l.resolve(basis), CVal::Num(n) => n, _ => 0.0 }
+    }
+
+    pub fn number(self) -> float {
+        match self { CVal::Num(n) => n, _ => 0.0 }
+    }
+}
+
+// Everything a value needs from outside itself: the unit context (font_px is the element's own font size once that
+// is known) and the parent's font size and weight for relative keywords.
+pub struct Env {
+    pub ctx: Ctx,
+    pub parent_font_px: float,
+    pub parent_weight: float,
+}
+
+fn components(cvs: Vec<CV>) -> Vec<CV> {
+    let mut out: Vec<CV> = []
+    for c in cvs { if !c.is_whitespace() { out.push(c) } }
+    out
+}
+
+// The single identifier of a value, lowercased, or "" when the value is not exactly one identifier.
+fn word(items: Vec<CV>) -> string {
+    if items.len() != 1 { return "" }
+    match items[0] {
+        CV::Tok(t) => match t { Token::Ident(s) => ascii_lower(s), _ => "" },
+        _ => "",
+    }
+}
+
+// A <length> or <percentage> (or a math function of them); a unitless 0 is a length. `nonneg` rejects negative
+// literals (a calc() result is clamped at use instead).
+fn len_of(cv: CV, ctx: Ctx, nonneg: bool) -> Option<Len> {
+    match cv {
+        CV::Tok(t) => match t {
+            Token::Dimension { repr, value, is_int, unit } => {
+                if nonneg && value < 0.0 { return None }
+                match unit_px(unit, ctx) { Some(f) => Some(px_len(value * f)), None => None }
+            },
+            Token::Percentage { repr, value, is_int } => { if nonneg && value < 0.0 { None } else { Some(pct_len(value)) } },
+            Token::Number { repr, value, is_int } => { if value == 0.0 { Some(px_len(0.0)) } else { None } },
+            _ => None,
+        },
+        CV::Func { name, args } => {
+            if !is_math_name(name) { return None }
+            match eval_math(ascii_lower(name), args, ctx) {
+                Some(v) => { if v.is_num { None } else { Some(v.len) } },
+                None => None,
+            }
+        },
+        CV::Block { open, items } => None,
+    }
+}
+
+// A <number> (or a math function that yields one).
+fn num_of(cv: CV, ctx: Ctx) -> Option<float> {
+    match cv {
+        CV::Tok(t) => match t { Token::Number { repr, value, is_int } => Some(value), _ => None },
+        CV::Func { name, args } => {
+            if !is_math_name(name) { return None }
+            match eval_math(ascii_lower(name), args, ctx) {
+                Some(v) => { if v.is_num { Some(v.n) } else { None } },
+                None => None,
+            }
+        },
+        CV::Block { open, items } => None,
+    }
+}
+
+// The computed value of the property `pr` from specified text, or None when the text is not valid for it.
+pub fn compute_value(pr: Prop, text: string, env: Env) -> Option<CVal> {
+    let items = components(parse_component_value_list(text))
+    if items.len() == 0 { return None }
+    let k = pr.kind
+    if k == K_KEYWORD { return keyword(text) }
+    if k == K_TEXT { return Some(CVal::Text(text.trim())) }
+    if items.len() != 1 { return None }
+    let w = word(items)
+    if k == K_MARGIN || k == K_SIZE { return margin_or_size(items[0], w, env.ctx, k == K_SIZE) }
+    if k == K_PADDING { return wrap_len(len_of(items[0], env.ctx, true)) }
+    if k == K_BORDER_WIDTH { return border_width(items[0], w, env.ctx) }
+    if k == K_COLOR { return color_value(items, w) }
+    if k == K_FONT_SIZE { return font_size(items[0], w, env) }
+    if k == K_LINE_HEIGHT { return line_height(items[0], w, env.ctx) }
+    if k == K_FONT_WEIGHT { return font_weight(items[0], w, env) }
+    if k == K_NUMBER01 { return opacity(items[0], env.ctx) }
+    None
+}
+
+fn keyword(text: string) -> Option<CVal> {
+    let s = ascii_lower(serialize_values(parse_component_value_list(text)).trim())
+    if s == "" { None } else { Some(CVal::Kw(s)) }
+}
+
+fn wrap_len(l: Option<Len>) -> Option<CVal> {
+    match l { Some(x) => Some(CVal::Length(x)), None => None }
+}
+
+fn margin_or_size(cv: CV, w: string, ctx: Ctx, nonneg: bool) -> Option<CVal> {
+    if w == "auto" { return Some(CVal::Kw("auto")) }
+    wrap_len(len_of(cv, ctx, nonneg))
+}
+
+// thin, medium and thick are 1px, 3px and 5px; a length must not be negative and cannot be a percentage.
+fn border_width(cv: CV, w: string, ctx: Ctx) -> Option<CVal> {
+    if w == "thin" { return Some(CVal::Length(px_len(1.0))) }
+    if w == "medium" { return Some(CVal::Length(px_len(3.0))) }
+    if w == "thick" { return Some(CVal::Length(px_len(5.0))) }
+    match len_of(cv, ctx, true) {
+        Some(l) => { if l.has_percent() { None } else { Some(CVal::Length(px_len(l.resolve(0.0)))) } },
+        None => None,
+    }
+}
+
+fn color_value(items: Vec<CV>, w: string) -> Option<CVal> {
+    if w == "currentcolor" { return Some(CVal::Kw("currentcolor")) }
+    match parse_color(items) { Some(c) => Some(CVal::Color(c)), None => None }
+}
+
+// font-size (Fonts 4, section 2.5): absolute keywords against `medium` = 16px, larger and smaller by a factor of 1.2
+// of the parent, lengths with em and % relative to the parent's font size.
+fn font_size(cv: CV, w: string, env: Env) -> Option<CVal> {
+    if w == "xx-small" { return px_kw(9.0) }
+    if w == "x-small" { return px_kw(10.0) }
+    if w == "small" { return px_kw(13.0) }
+    if w == "medium" { return px_kw(16.0) }
+    if w == "large" { return px_kw(18.0) }
+    if w == "x-large" { return px_kw(24.0) }
+    if w == "xx-large" { return px_kw(32.0) }
+    if w == "xxx-large" { return px_kw(48.0) }
+    if w == "larger" { return px_kw(env.parent_font_px * 1.2) }
+    if w == "smaller" { return px_kw(env.parent_font_px / 1.2) }
+    let rel = Ctx { vw: env.ctx.vw, vh: env.ctx.vh, font_px: env.parent_font_px, root_px: env.ctx.root_px }
+    match len_of(cv, rel, true) {
+        Some(l) => Some(CVal::Length(px_len(l.resolve(env.parent_font_px)))),
+        None => None,
+    }
+}
+
+fn px_kw(v: float) -> Option<CVal> { Some(CVal::Length(px_len(v))) }
+
+// line-height: `normal`, a number (kept, a multiplier), or a length (a percentage is of the element's font size).
+fn line_height(cv: CV, w: string, ctx: Ctx) -> Option<CVal> {
+    if w == "normal" { return Some(CVal::Kw("normal")) }
+    match num_of(cv, ctx) {
+        Some(n) => { return if n < 0.0 { None } else { Some(CVal::Num(n)) } },
+        None => {},
+    }
+    match len_of(cv, ctx, true) {
+        Some(l) => Some(CVal::Length(px_len(l.resolve(ctx.font_px)))),
+        None => None,
+    }
+}
+
+// font-weight (Fonts 4, 2.2): keywords, a number in 1..1000, and bolder/lighter by the parent's weight.
+fn font_weight(cv: CV, w: string, env: Env) -> Option<CVal> {
+    if w == "normal" { return Some(CVal::Num(400.0)) }
+    if w == "bold" { return Some(CVal::Num(700.0)) }
+    let p = env.parent_weight
+    if w == "bolder" { return Some(CVal::Num(if p < 350.0 { 400.0 } else if p < 550.0 { 700.0 } else { 900.0 })) }
+    if w == "lighter" { return Some(CVal::Num(if p < 550.0 { 100.0 } else if p < 750.0 { 400.0 } else { 700.0 })) }
+    match num_of(cv, env.ctx) {
+        Some(n) => { if n >= 1.0 && n <= 1000.0 { Some(CVal::Num(n)) } else { None } },
+        None => None,
+    }
+}
+
+// opacity: a number or percentage, clamped to 0..1.
+fn opacity(cv: CV, ctx: Ctx) -> Option<CVal> {
+    match cv {
+        CV::Tok(t) => match t {
+            Token::Percentage { repr, value, is_int } => { return Some(CVal::Num(clamp_f(value / 100.0, 0.0, 1.0))) },
+            _ => {},
+        },
+        _ => {},
+    }
+    match num_of(cv, ctx) { Some(n) => Some(CVal::Num(clamp_f(n, 0.0, 1.0))), None => None }
+}
+
+// The computed value of property `p` on one element.
+//   inherit: the specified value is `inherit` or an inherited property with no declaration: take the parent's
+//   computed value (the fix for specifying the parent's specified value), or the initial value at the root.
+pub fn resolve_prop(props: Vec<Prop>, p: int, spec: Spec, parent: Vec<CVal>, customs: Customs, env: Env) -> CVal {
+    let pr = props[p]
+    let initial = initial_value(pr, env)
+    let inherit_val = if parent.len() > 0 { parent[p] } else { initial_value(pr, env) }
+    if spec.inherit { return inherit_val }
+    let unset_val = if pr.inherited { inherit_val } else { initial }
+    let mut text = spec.text
+    if has_var(text) {
+        match substitute(text, customs) { Some(t) => { text = t }, None => return unset_val }
+    }
+    match compute_value(pr, text, env) { Some(v) => v, None => unset_val }
+}
+
+fn initial_value(pr: Prop, env: Env) -> CVal {
+    match compute_value(pr, pr.initial, env) { Some(v) => v, None => CVal::Kw(pr.initial) }
+}
+
+pub fn font_px_of(props: Vec<Prop>, vals: Vec<CVal>) -> float {
+    let i = index_of(props, "font-size")
+    if i < 0 { 16.0 } else { vals[i].px(0.0) }
+}
+
+// The computed values of every registered property of an element. `parent` is the parent's computed values (empty at
+// the root); `root_px` the root element's computed font size (16 while computing the root itself).
+pub fn compute_element(props: Vec<Prop>, specs: Vec<Spec>, parent: Vec<CVal>, customs: Customs, vw: float, vh: float, root_px: float) -> Vec<CVal> {
+    let fs = index_of(props, "font-size")
+    let wt = index_of(props, "font-weight")
+    let parent_font = if parent.len() > 0 { font_px_of(props, parent) } else { 16.0 }
+    let parent_weight = if parent.len() > 0 && wt >= 0 { parent[wt].number() } else { 400.0 }
+    let mut env = Env { ctx: Ctx { vw: vw, vh: vh, font_px: parent_font, root_px: root_px }, parent_font_px: parent_font, parent_weight: parent_weight }
+    let mut out: Vec<CVal> = []
+    let n = props.len() as int
+    let mut p = 0
+    while p < n { out.push(CVal::Kw("")); p += 1 }
+    // font-size first: every other length may be in em.
+    if fs >= 0 {
+        out[fs] = resolve_prop(props, fs, specs[fs], parent, customs, env)
+        env.ctx = Ctx { vw: vw, vh: vh, font_px: out[fs].px(0.0), root_px: root_px }
+    }
+    p = 0
+    while p < n {
+        if p != fs { out[p] = resolve_prop(props, p, specs[p], parent, customs, env) }
+        p += 1
+    }
+    adjust(props, out, parent.len() == 0)
+    out
+}
+
+// Computed-value rules that couple properties: a border width is 0 when its style is none or hidden (Backgrounds 3,
+// 4.2), and display is blockified for floats, absolutely positioned boxes and the root (CSS 2.1, section 9.7).
+fn adjust(props: Vec<Prop>, vals: Vec<CVal>, is_root: bool) {
+    for side in ["top", "right", "bottom", "left"] {
+        let w = index_of(props, "border-${side}-width")
+        let s = index_of(props, "border-${side}-style")
+        if w >= 0 && s >= 0 && (vals[s].is_kw("none") || vals[s].is_kw("hidden")) { vals[w] = CVal::Length(px_len(0.0)) }
+    }
+    let d = index_of(props, "display")
+    let pos = index_of(props, "position")
+    let fl = index_of(props, "float")
+    if d < 0 { return }
+    let out_of_flow = (pos >= 0 && (vals[pos].is_kw("absolute") || vals[pos].is_kw("fixed"))) || (fl >= 0 && !vals[fl].is_kw("none"))
+    if out_of_flow || is_root { vals[d] = blockify(vals[d]) }
+}
+
+fn blockify(v: CVal) -> CVal {
+    match v {
+        CVal::Kw(s) => {
+            if s == "inline" || s == "inline-block" || s == "run-in" { return CVal::Kw("block") }
+            if s == "inline-flex" { return CVal::Kw("flex") }
+            if s == "inline-grid" { return CVal::Kw("grid") }
+            if s == "inline-table" { return CVal::Kw("table") }
+            CVal::Kw(s)
+        },
+        other => other,
+    }
+}

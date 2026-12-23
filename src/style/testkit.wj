@@ -1,10 +1,19 @@
 // Fixture helpers shared by the selector tests (tests/style): parse HTML, query, print matches by id. Not used by the engine.
+use crate::css::chars::ascii_lower
+use crate::css::cv::CV
+use crate::css::parse::{parse_component_value, parse_component_value_list}
 use crate::dom::attrs
 use crate::dom::document::Document
 use crate::dom::node::*
 use crate::dom::tree
 use crate::html::parse
+use crate::style::calc::eval_math
+use crate::style::color::parse_color
+use crate::style::num::fmt_num
 use crate::style::query
+use crate::style::units::default_ctx
+use crate::style::sheet::{ORIGIN_AUTHOR, compile_sheet}
+use crate::style::specified::{compute_styles, compute_styles_in}
 
 pub fn label(doc: Document, n: NodeId) -> string {
     match attrs::get_attribute_ns(doc, n, "", "id") {
@@ -43,4 +52,48 @@ pub fn deep_chain(d: Document, depth: int) -> Vec<NodeId> {
         i += 1
     }
     [doc, root, parent]
+}
+
+// The computed value text of `prop` on the element with id `id`, after the UA sheet and one author sheet, against an
+// 800 by 600 viewport.
+pub fn computed_of(html: string, css: string, id: string, prop: string) -> string {
+    computed_in(html, css, id, prop, 800.0, 600.0)
+}
+
+pub fn computed_in(html: string, css: string, id: string, prop: string, vw: float, vh: float) -> string {
+    let r = parse::parse_document(html)
+    let m = compute_styles_in(r.dom, r.root, [compile_sheet(css, ORIGIN_AUTHOR)], vw, vh)
+    let el = match query::query_selector(r.dom, r.root, "#" + id) { Ok(n) => n, Err(e) => NodeId::none() }
+    m.computed_text(el, prop)
+}
+
+// The computed custom property `name` on the element with id `id`; "INVALID" for the guaranteed-invalid value.
+pub fn custom_of(html: string, css: string, id: string, name: string) -> string {
+    let r = parse::parse_document(html)
+    let m = compute_styles(r.dom, r.root, [compile_sheet(css, ORIGIN_AUTHOR)])
+    let el = match query::query_selector(r.dom, r.root, "#" + id) { Ok(n) => n, Err(e) => NodeId::none() }
+    match m.custom(el, name) { Some(v) => v, None => "INVALID" }
+}
+
+// A math function such as `calc(1px + 2em)` evaluated in the default context (16px font, 800 by 600 viewport):
+// the number or length text, or "INVALID".
+pub fn math_text(text: string) -> string {
+    match parse_component_value(text) {
+        Ok(cv) => match cv {
+            CV::Func { name, args } => match eval_math(ascii_lower(name), args, default_ctx()) {
+                Some(v) => { if v.is_num { fmt_num(v.n) } else { v.len.serialize() } },
+                None => "INVALID",
+            },
+            _ => "INVALID",
+        },
+        Err(e) => "INVALID",
+    }
+}
+
+// A color written as CSS text as its RGBA serialization, or "INVALID".
+pub fn color_text(text: string) -> string {
+    match parse_color(parse_component_value_list(text)) {
+        Some(c) => c.serialize(),
+        None => "INVALID",
+    }
 }
