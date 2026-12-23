@@ -220,7 +220,7 @@ run_mutant src/ports/fetcher.wj 'wrapped.inner.attach_grants(grants)' '' guard-d
 run_mutant src/shell/file_fetcher.wj 'if foreign_host_message(url) != "" { return None }' '' file-url-host-dropped tests/shell/file_boundary_test.wj
 run_mutant src/shell/file_fetcher.wj 'if host_message != "" { return Err(FetchError::Unavailable(host_message)) }' 'if false { return Err(FetchError::Unavailable(host_message)) }' file-adapter-host-check-skipped tests/shell/file_boundary_test.wj
 run_mutant src/shell/file_fetcher.wj 'starts_with("file://localhost/") {' 'starts_with("file://localhostx/") {' file-url-localhost-refused tests/shell/file_boundary_test.wj
-run_mutant src/shell/extract_cmd.wj 'if host_message != "" { return failure("ambergate: ${host_message}", 1) }' 'if false { return failure("ambergate: ${host_message}", 1) }' extract-host-check-skipped tests/shell/file_boundary_test.wj
+run_mutant src/shell/extract_cmd.wj 'if host_message != "" { return Err(failure("ambergate: ${host_message}", 1)) }' 'if false { return Err(failure("ambergate: ${host_message}", 1)) }' extract-host-check-skipped tests/shell/file_boundary_test.wj
 run_mutant src/shell/extract_cmd.wj 'if grant == "file:///" { return true }' 'if false { return true }' allow-whole-disk-root-accepted tests/shell/file_boundary_test.wj
 run_mutant src/shell/extract_cmd.wj 'cps.len() == 3 && is_drive_letter' 'cps.len() == 4 && is_drive_letter' allow-drive-root-accepted tests/shell/file_boundary_test.wj
 run_mutant src/shell/cli.wj 'let root = if is_file_target(args) { project_dir(cwd) } else { cwd }' 'let root = cwd' cli-read-root-is-the-working-directory tests/shell/file_boundary_test.wj
@@ -275,5 +275,8 @@ run_mutant src/fuzz/oracle_text.wj "if j < n && cs[j] == '<' {" "if false && j <
 # Fuzz known list: a line for an unmeasured kind must be refused, or it exempts the whole oracle.
 run_mutant src/fuzz/known.wj '    if !is_measured_kind(head[1]) { return None }
 ' '' known-line-for-unmeasured-kind-accepted tests/fuzz/budget_test.wj
+# Paint: checksums, the border diagonal and the encoder must each turn their suite red.
+run_mutant src/paint/checksum.wj "c = 0xEDB88320 ^ (c >> 1)" "c = 0xEDB88321 ^ (c >> 1)" paint-crc32-polynomial tests/paint/codec_test.wj
+run_mutant src/paint/raster.wj "let horizontal = (2 * ay + 1) * vw < (2 * ax + 1) * hw" "let horizontal = (2 * ay + 1) * vw <= (2 * ax + 1) * hw" paint-border-diagonal-tie tests/paint/raster_test.wj
 if [ "$FAIL" -ne 0 ]; then echo "must-fail gate: FAILED"; exit 1; fi
 echo "must-fail gate: ok"

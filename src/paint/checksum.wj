@@ -1,0 +1,54 @@
+// Checksums of the PNG and zlib formats. Bytes are `Vec<int>` with every element in 0..=255, as in `encoding`.
+
+/// The CRC-32 lookup table of ISO 3309 / ITU-T V.42 (the PNG specification, annex D): the reflected polynomial
+/// 0xEDB88320, one entry per byte value.
+pub fn crc_table() -> Vec<int> {
+    let mut table: Vec<int> = []
+    let mut n = 0
+    while n < 256 {
+        let mut c = n
+        let mut k = 0
+        while k < 8 {
+            if (c & 1) == 1 {
+                c = 0xEDB88320 ^ (c >> 1)
+            } else {
+                c = c >> 1
+            }
+            k += 1
+        }
+        table.push(c)
+        n += 1
+    }
+    table
+}
+
+/// CRC-32 of `bytes`: initial value 0xFFFFFFFF, final complement (PNG 5.5, RFC 2083 section 15).
+pub fn crc32(table: Vec<int>, bytes: Vec<int>) -> int {
+    crc32_update(table, 0xFFFFFFFF, bytes) ^ 0xFFFFFFFF
+}
+
+/// Feeds `bytes` into a running CRC register (not yet complemented). Start from 0xFFFFFFFF.
+pub fn crc32_update(table: Vec<int>, crc: int, bytes: Vec<int>) -> int {
+    let mut c = crc
+    let n = bytes.len() as int
+    let mut i = 0
+    while i < n {
+        c = table[(c ^ bytes[i]) & 255] ^ (c >> 8)
+        i += 1
+    }
+    c
+}
+
+/// Adler-32 of `bytes` (RFC 1950 section 9): two sums modulo 65521, `s2 * 65536 + s1`.
+pub fn adler32(bytes: Vec<int>) -> int {
+    let mut a = 1
+    let mut b = 0
+    let n = bytes.len() as int
+    let mut i = 0
+    while i < n {
+        a = (a + bytes[i]) % 65521
+        b = (b + a) % 65521
+        i += 1
+    }
+    b * 65536 + a
+}

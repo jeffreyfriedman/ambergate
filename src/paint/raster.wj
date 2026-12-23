@@ -1,0 +1,165 @@
+// Rasterization: draws a display list into a framebuffer with exact integer pixel coverage. A pixel belongs to a
+// rectangle when its integer coordinates fall in [x, x + w) by [y, y + h); there is no antialiasing yet. Pixels are
+// blended with straight-alpha source-over (see `framebuffer`).
+use crate::paint::display_list::*
+use crate::paint::framebuffer::*
+
+/// An axis-aligned pixel rectangle: x0 and y0 inclusive, x1 and y1 exclusive.
+pub struct Clip {
+    pub x0: int,
+    pub y0: int,
+    pub x1: int,
+    pub y1: int,
+}
+
+fn max2(a: int, b: int) -> int {
+    if a > b { a } else { b }
+}
+
+fn min2(a: int, b: int) -> int {
+    if a < b { a } else { b }
+}
+
+/// The intersection of a rectangle (x, y, w, h) with `c`; empty rectangles come out with x1 <= x0 or y1 <= y0.
+pub fn intersect(c: Clip, x: int, y: int, w: int, h: int) -> Clip {
+    Clip { x0: max2(c.x0, x), y0: max2(c.y0, y), x1: min2(c.x1, x + w), y1: min2(c.y1, y + h) }
+}
+
+/// Fills the rectangle (x, y, w, h) clipped to `c` (which callers keep inside the framebuffer).
+pub fn fill_rect(fb: Framebuffer, c: Clip, x: int, y: int, w: int, h: int, color: int) {
+    if (color & 255) == 0 || w <= 0 || h <= 0 {
+        return
+    }
+    let r = intersect(c, x, y, w, h)
+    let mut py = r.y0
+    while py < r.y1 {
+        let mut px = r.x0
+        while px < r.x1 {
+            blend_pixel(fb, px, py, color)
+            px += 1
+        }
+        py += 1
+    }
+}
+
+/// Which border side owns the pixel at offset (dx, dy) inside a w by h border box, or -1 when the pixel lies in the
+/// padding box. Sides: 0 top, 1 right, 2 bottom, 3 left. In a corner where two sides overlap, the pixel center
+/// (dx + 1/2, dy + 1/2) is compared with the diagonal from the outer corner (0, 0) to the inner corner (wl, wt), in
+/// exact integers; a pixel exactly on the diagonal goes to the vertical side (left or right).
+pub fn border_side(dx: int, dy: int, w: int, h: int, top: int, right: int, bottom: int, left: int) -> int {
+    let in_left = dx < left
+    let in_right = !in_left && dx >= w - right
+    let in_top = dy < top
+    let in_bottom = !in_top && dy >= h - bottom
+    if !in_left && !in_right && !in_top && !in_bottom {
+        return -1
+    }
+    if (in_left || in_right) && (in_top || in_bottom) {
+        // A corner. ax and ay are the pixel's distance from the nearest vertical and horizontal outer edges.
+        let ax = if in_left { dx } else { w - 1 - dx }
+        let ay = if in_top { dy } else { h - 1 - dy }
+        let vw = if in_left { left } else { right }
+        let hw = if in_top { top } else { bottom }
+        // Horizontal side when the center lies on the horizontal side of the diagonal.
+        let horizontal = (2 * ay + 1) * vw < (2 * ax + 1) * hw
+        if horizontal {
+            return if in_top { 0 } else { 2 }
+        }
+        return if in_left { 3 } else { 1 }
+    }
+    if in_left { return 3 }
+    if in_right { return 1 }
+    if in_top { return 0 }
+    2
+}
+
+fn side_color(side: int, tc: int, rc: int, bc: int, lc: int) -> int {
+    if side == 0 { tc } else if side == 1 { rc } else if side == 2 { bc } else { lc }
+}
+
+fn nonneg(v: int) -> int {
+    if v < 0 { 0 } else { v }
+}
+
+/// Draws a solid border: straight runs as rectangles, corner squares pixel by pixel through `border_side`.
+pub fn draw_border(fb: Framebuffer, c: Clip, x: int, y: int, w: int, h: int, top0: int, right0: int, bottom0: int, left0: int, tc: int, rc: int, bc: int, lc: int) {
+    let top = nonneg(top0)
+    let right = nonneg(right0)
+    let bottom = nonneg(bottom0)
+    let left = nonneg(left0)
+    if w <= 0 || h <= 0 {
+        return
+    }
+    let degenerate = left + right > w || top + bottom > h
+    if degenerate {
+        // Overlapping widths: classify every pixel of the box.
+        let r = intersect(c, x, y, w, h)
+        let mut py = r.y0
+        while py < r.y1 {
+            let mut px = r.x0
+            while px < r.x1 {
+                let s = border_side(px - x, py - y, w, h, top, right, bottom, left)
+                if s >= 0 {
+                    blend_pixel(fb, px, py, side_color(s, tc, rc, bc, lc))
+                }
+                px += 1
+            }
+            py += 1
+        }
+        return
+    }
+    // Straight runs.
+    fill_rect(fb, c, x + left, y, w - left - right, top, tc)
+    fill_rect(fb, c, x + left, y + h - bottom, w - left - right, bottom, bc)
+    fill_rect(fb, c, x, y + top, left, h - top - bottom, lc)
+    fill_rect(fb, c, x + w - right, y + top, right, h - top - bottom, rc)
+    // Corners: top-left, top-right, bottom-left, bottom-right.
+    corner(fb, c, x, y, w, h, top, right, bottom, left, 0, 0, left, top, tc, rc, bc, lc)
+    corner(fb, c, x, y, w, h, top, right, bottom, left, w - right, 0, right, top, tc, rc, bc, lc)
+    corner(fb, c, x, y, w, h, top, right, bottom, left, 0, h - bottom, left, bottom, tc, rc, bc, lc)
+    corner(fb, c, x, y, w, h, top, right, bottom, left, w - right, h - bottom, right, bottom, tc, rc, bc, lc)
+}
+
+// One corner square of size cw by ch whose box-relative origin is (ox, oy).
+fn corner(fb: Framebuffer, c: Clip, x: int, y: int, w: int, h: int, top: int, right: int, bottom: int, left: int, ox: int, oy: int, cw: int, ch: int, tc: int, rc: int, bc: int, lc: int) {
+    let r = intersect(c, x + ox, y + oy, cw, ch)
+    let mut py = r.y0
+    while py < r.y1 {
+        let mut px = r.x0
+        while px < r.x1 {
+            let s = border_side(px - x, py - y, w, h, top, right, bottom, left)
+            if s >= 0 {
+                blend_pixel(fb, px, py, side_color(s, tc, rc, bc, lc))
+            }
+            px += 1
+        }
+        py += 1
+    }
+}
+
+/// Paints `list` onto a fresh framebuffer of the list's size, in item order.
+pub fn paint(list: DisplayList) -> Framebuffer {
+    let mut fb = framebuffer(list.width, list.height, list.background)
+    paint_onto(fb, list)
+    fb
+}
+
+/// Paints `list` onto an existing framebuffer (the clip starts as the whole buffer).
+pub fn paint_onto(fb: Framebuffer, list: DisplayList) {
+    let mut stack: Vec<Clip> = [Clip { x0: 0, y0: 0, x1: fb.width, y1: fb.height }]
+    for item in list.items {
+        let c = stack[stack.len() - 1]
+        match item {
+            DisplayItem::Fill { x, y, w, h, color } => fill_rect(fb, c, x, y, w, h, color),
+            DisplayItem::Border { x, y, w, h, top, right, bottom, left, top_color, right_color, bottom_color, left_color } => {
+                draw_border(fb, c, x, y, w, h, top, right, bottom, left, top_color, right_color, bottom_color, left_color)
+            },
+            DisplayItem::PushClip { x, y, w, h } => stack.push(intersect(c, x, y, w, h)),
+            DisplayItem::PopClip => {
+                if stack.len() > 1 {
+                    stack.pop()
+                }
+            },
+        }
+    }
+}

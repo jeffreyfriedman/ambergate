@@ -1,0 +1,309 @@
+// PNG (RFC 2083, the W3C PNG specification): an encoder for 8-bit RGBA images and a decoder for the same shape.
+// Pixels are packed `0xRRGGBBAA` ints, one per pixel, row by row. Bytes are `Vec<int>` with elements in 0..=255.
+use crate::paint::checksum::*
+use crate::paint::deflate::{zlib_stored, zlib_fixed}
+use crate::paint::inflate::zlib_decompress
+
+/// The eight-byte signature (RFC 2083 section 3.1).
+pub fn signature() -> Vec<int> {
+    [137, 80, 78, 71, 13, 10, 26, 10]
+}
+
+pub const FILTER_NONE: int = 0
+pub const FILTER_SUB: int = 1
+pub const FILTER_UP: int = 2
+pub const FILTER_AVERAGE: int = 3
+pub const FILTER_PAETH: int = 4
+/// Encoder mode: pick the filter per row that minimizes the sum of absolute values (RFC 2083 section 12.8).
+pub const FILTER_ADAPTIVE: int = 5
+
+/// Encoder settings: `filter` is one of the FILTER_ constants; `compress` is 0 for stored blocks, 1 for fixed Huffman.
+pub struct PngOptions {
+    pub filter: int,
+    pub compress: int,
+}
+
+/// Sub filtering with fixed-Huffman compression: about 2.7 times faster interpreted than FILTER_ADAPTIVE (7.8 s
+/// against 20.9 s for a 1024 by 768 page) for a file about 12% larger on that page.
+pub fn default_options() -> PngOptions {
+    PngOptions { filter: FILTER_SUB, compress: 1 }
+}
+
+fn push_u32(out: Vec<int>, v: int) {
+    out.push((v >> 24) & 255)
+    out.push((v >> 16) & 255)
+    out.push((v >> 8) & 255)
+    out.push(v & 255)
+}
+
+/// Appends one chunk: length, type, data, CRC over type and data (RFC 2083 section 3.2).
+pub fn put_chunk(table: Vec<int>, out: Vec<int>, kind: string, data: Vec<int>) {
+    push_u32(out, data.len() as int)
+    let mut body: Vec<int> = []
+    for ch in kind.chars() {
+        body.push(ch as int)
+    }
+    for b in data {
+        body.push(b)
+    }
+    for b in body {
+        out.push(b)
+    }
+    push_u32(out, crc32(table, body))
+}
+
+fn paeth(a: int, b: int, c: int) -> int {
+    let p = a + b - c
+    let pa = if p > a { p - a } else { a - p }
+    let pb = if p > b { p - b } else { b - p }
+    let pc = if p > c { p - c } else { c - p }
+    if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }
+}
+
+/// Filters one row of `len` bytes starting at `row[off]`, with the previous row at `prev[poff]` (all zeros when
+/// `has_prev` is false), per RFC 2083 section 6.3. Appends the filter type byte and the filtered bytes to `out`.
+fn filter_row(ftype: int, row: Vec<int>, off: int, has_prev: bool, poff: int, len: int, bpp: int, out: Vec<int>) {
+    out.push(ftype)
+    let mut i = 0
+    while i < len {
+        let x = row[off + i]
+        let a = if i >= bpp { row[off + i - bpp] } else { 0 }
+        let b = if has_prev { row[poff + i] } else { 0 }
+        let c = if has_prev && i >= bpp { row[poff + i - bpp] } else { 0 }
+        let mut v = x
+        if ftype == FILTER_SUB {
+            v = x - a
+        } else if ftype == FILTER_UP {
+            v = x - b
+        } else if ftype == FILTER_AVERAGE {
+            v = x - (a + b) / 2
+        } else if ftype == FILTER_PAETH {
+            v = x - paeth(a, b, c)
+        }
+        out.push(v & 255)
+        i += 1
+    }
+}
+
+fn abs_sum(bytes: Vec<int>, from: int) -> int {
+    let mut s = 0
+    let mut i = from
+    let n = bytes.len() as int
+    while i < n {
+        let b = bytes[i]
+        s += if b < 128 { b } else { 256 - b }
+        i += 1
+    }
+    s
+}
+
+/// The raw (unfiltered) scanlines of a packed RGBA image as bytes.
+pub fn pixels_to_bytes(pixels: Vec<int>) -> Vec<int> {
+    let mut out: Vec<int> = []
+    for p in pixels {
+        out.push((p >> 24) & 255)
+        out.push((p >> 16) & 255)
+        out.push((p >> 8) & 255)
+        out.push(p & 255)
+    }
+    out
+}
+
+/// Filters every scanline of an RGBA8 image (`bpp` 4) and returns the filtered stream the zlib layer compresses.
+pub fn filter_image(raw: Vec<int>, width: int, height: int, mode: int) -> Vec<int> {
+    let stride = width * 4
+    let mut out: Vec<int> = []
+    let mut y = 0
+    while y < height {
+        let off = y * stride
+        let poff = off - stride
+        let has_prev = y > 0
+        if mode == FILTER_ADAPTIVE {
+            let mut best: Vec<int> = []
+            let mut best_score = -1
+            let mut f = 0
+            while f < 5 {
+                let mut cand: Vec<int> = []
+                filter_row(f, raw, off, has_prev, poff, stride, 4, cand)
+                let score = abs_sum(cand, 1)
+                if best_score < 0 || score < best_score {
+                    best_score = score
+                    best = cand
+                }
+                f += 1
+            }
+            for b in best {
+                out.push(b)
+            }
+        } else {
+            filter_row(mode, raw, off, has_prev, poff, stride, 4, out)
+        }
+        y += 1
+    }
+    out
+}
+
+/// Encodes a packed-RGBA image as a PNG file: signature, IHDR (8-bit, color type 6, no interlace), one IDAT, IEND.
+pub fn encode_png(width: int, height: int, pixels: Vec<int>, opts: PngOptions) -> Vec<int> {
+    let table = crc_table()
+    let mut out: Vec<int> = signature()
+    let mut ihdr: Vec<int> = []
+    push_u32(ihdr, width)
+    push_u32(ihdr, height)
+    ihdr.push(8)
+    ihdr.push(6)
+    ihdr.push(0)
+    ihdr.push(0)
+    ihdr.push(0)
+    put_chunk(table, out, "IHDR", ihdr)
+    let filtered = filter_image(pixels_to_bytes(pixels), width, height, opts.filter)
+    let z = if opts.compress == 0 { zlib_stored(filtered) } else { zlib_fixed(filtered) }
+    put_chunk(table, out, "IDAT", z)
+    put_chunk(table, out, "IEND", [])
+    out
+}
+
+/// A decoded image: packed RGBA pixels, or an `error` (empty on success).
+pub struct PngImage {
+    pub width: int,
+    pub height: int,
+    pub pixels: Vec<int>,
+    pub error: string,
+}
+
+fn png_error(why: string) -> PngImage {
+    PngImage { width: 0, height: 0, pixels: [], error: why }
+}
+
+/// A four-letter chunk type as the big-endian int of its bytes.
+fn tag_code(tag: string) -> int {
+    let mut v = 0
+    for ch in tag.chars() {
+        v = v * 256 + (ch as int)
+    }
+    v
+}
+
+fn read_u32(b: Vec<int>, i: int) -> int {
+    b[i] * 16777216 + b[i + 1] * 65536 + b[i + 2] * 256 + b[i + 3]
+}
+
+/// Undoes the filters of one scanline in place inside `data` (the inflated stream), writing the result to `out`.
+fn unfilter_row(ftype: int, data: Vec<int>, src: int, out: Vec<int>, dst: int, has_prev: bool, pdst: int, len: int, bpp: int) -> bool {
+    let mut i = 0
+    while i < len {
+        let x = data[src + i]
+        let a = if i >= bpp { out[dst + i - bpp] } else { 0 }
+        let b = if has_prev { out[pdst + i] } else { 0 }
+        let c = if has_prev && i >= bpp { out[pdst + i - bpp] } else { 0 }
+        let mut v = x
+        if ftype == FILTER_SUB {
+            v = x + a
+        } else if ftype == FILTER_UP {
+            v = x + b
+        } else if ftype == FILTER_AVERAGE {
+            v = x + (a + b) / 2
+        } else if ftype == FILTER_PAETH {
+            v = x + paeth(a, b, c)
+        } else if ftype != FILTER_NONE {
+            return false
+        }
+        out[dst + i] = v & 255
+        i += 1
+    }
+    true
+}
+
+/// Decodes the PNG files this module writes (8-bit RGBA, no interlace), verifying the signature and every chunk CRC.
+/// Other color types, bit depths and interlacing are reported as errors here.
+pub fn decode_png(bytes: Vec<int>) -> PngImage {
+    let sig = signature()
+    if bytes.len() < 8 {
+        return png_error("not a PNG file")
+    }
+    let mut k = 0
+    while k < 8 {
+        if bytes[k] != sig[k] {
+            return png_error("bad PNG signature")
+        }
+        k += 1
+    }
+    let table = crc_table()
+    let mut pos = 8
+    let n = bytes.len() as int
+    let mut width = 0
+    let mut height = 0
+    let mut seen_ihdr = false
+    let mut idat: Vec<int> = []
+    let mut ended = false
+    while pos + 12 <= n && !ended {
+        let len = read_u32(bytes, pos)
+        if pos + 12 + len > n {
+            return png_error("truncated chunk")
+        }
+        let mut crc_in: Vec<int> = []
+        let mut j = 0
+        while j < 4 + len {
+            crc_in.push(bytes[pos + 4 + j])
+            j += 1
+        }
+        if crc32(table, crc_in) != read_u32(bytes, pos + 8 + len) {
+            return png_error("chunk CRC mismatch")
+        }
+        let name = read_u32(bytes, pos + 4)
+        let data0 = pos + 8
+        if name == tag_code("IHDR") {
+            if len != 13 {
+                return png_error("bad IHDR length")
+            }
+            width = read_u32(bytes, data0)
+            height = read_u32(bytes, data0 + 4)
+            if bytes[data0 + 8] != 8 || bytes[data0 + 9] != 6 || bytes[data0 + 12] != 0 {
+                return png_error("only non-interlaced 8-bit RGBA is supported")
+            }
+            seen_ihdr = true
+        } else if name == tag_code("IDAT") {
+            j = 0
+            while j < len {
+                idat.push(bytes[data0 + j])
+                j += 1
+            }
+        } else if name == tag_code("IEND") {
+            ended = true
+        }
+        pos += 12 + len
+    }
+    if !seen_ihdr || !ended {
+        return png_error("missing IHDR or IEND")
+    }
+    let z = zlib_decompress(idat)
+    if z.error != "" {
+        return png_error(z.error)
+    }
+    let stride = width * 4
+    if z.data.len() as int != height * (stride + 1) {
+        return png_error("decompressed size does not match the image size")
+    }
+    let mut raw: Vec<int> = []
+    let mut t = 0
+    while t < height * stride {
+        raw.push(0)
+        t += 1
+    }
+    let mut y = 0
+    while y < height {
+        let ft = z.data[y * (stride + 1)]
+        if !unfilter_row(ft, z.data, y * (stride + 1) + 1, raw, y * stride, y > 0, (y - 1) * stride, stride, 4) {
+            return png_error("unknown filter type")
+        }
+        y += 1
+    }
+    let mut pixels: Vec<int> = []
+    let mut p = 0
+    while p < width * height {
+        let o = p * 4
+        pixels.push(raw[o] * 16777216 + raw[o + 1] * 65536 + raw[o + 2] * 256 + raw[o + 3])
+        p += 1
+    }
+    PngImage { width: width, height: height, pixels: pixels, error: "" }
+}

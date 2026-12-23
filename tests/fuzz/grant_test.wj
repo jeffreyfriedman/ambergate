@@ -1,0 +1,28 @@
+use std::fs
+
+// The fuzz tool links the whole library, including the render command that writes files, so the dependency grant in
+// tools/fuzz/wj.toml must cover that write, and only that narrowly. A missing grant turns the CI fuzz job red with
+// WJ0040 before a single case runs; a blanket `fs.write = true` would let the engine write anywhere.
+
+fn fuzz_manifest() -> string {
+    match fs.read_to_string("tools/fuzz/wj.toml") { Ok(t) => t, Err(_) => "" }
+}
+
+fn dependency_section(text: string) -> string {
+    let marker = "[capabilities.dependencies.ambergate]"
+    let parts: Vec<string> = text.split(marker).collect()
+    if parts.len() < 2 { return "" }
+    // Up to the next table header, if any.
+    let rest: Vec<string> = parts[1].split("\n[").collect()
+    rest[0]
+}
+
+@test
+fn the_fuzz_tool_grants_the_engine_a_scoped_write_for_the_render_command() {
+    let section = dependency_section(fuzz_manifest())
+    assert(section != "", "tools/fuzz/wj.toml has a grant section for the ambergate dependency")
+    assert(section.contains("fs.write = [\".."), "the dependency's write grant is a scoped list, not a blanket true: ${section}")
+    assert(section.contains(".wj-cache/**"), "the write grant is the cache directory: ${section}")
+    assert(!section.contains("fs.write = true"), "no blanket write grant")
+    assert(!section.contains("\"./**\""), "no project-wide write grant")
+}

@@ -1,0 +1,78 @@
+// Bit-level readers and writers for DEFLATE (RFC 1951 section 3.1.1): bits are packed starting at the least
+// significant bit of each byte; Huffman codes are packed most significant bit first.
+
+pub struct BitWriter {
+    pub bytes: Vec<int>,
+    pub acc: int,
+    pub nbits: int,
+}
+
+pub fn bit_writer() -> BitWriter {
+    BitWriter { bytes: [], acc: 0, nbits: 0 }
+}
+
+/// Writes the low `count` bits of `value`, least significant bit first (extra bits, block headers, lengths).
+pub fn put_bits(w: BitWriter, value: int, count: int) {
+    w.acc = w.acc | ((value & ((1 << count) - 1)) << w.nbits)
+    w.nbits += count
+    while w.nbits >= 8 {
+        w.bytes.push(w.acc & 255)
+        w.acc = w.acc >> 8
+        w.nbits -= 8
+    }
+}
+
+/// Writes a Huffman code of `len` bits, most significant bit first.
+pub fn put_code(w: BitWriter, code: int, len: int) {
+    let mut rev = 0
+    let mut i = 0
+    while i < len {
+        rev = (rev << 1) | ((code >> i) & 1)
+        i += 1
+    }
+    put_bits(w, rev, len)
+}
+
+/// Pads to a byte boundary with zero bits.
+pub fn align_byte(w: BitWriter) {
+    if w.nbits > 0 {
+        w.bytes.push(w.acc & 255)
+        w.acc = 0
+        w.nbits = 0
+    }
+}
+
+pub struct BitReader {
+    pub bytes: Vec<int>,
+    pub pos: int,
+    pub acc: int,
+    pub nbits: int,
+    pub failed: bool,
+}
+
+pub fn bit_reader(bytes: Vec<int>, start: int) -> BitReader {
+    BitReader { bytes: bytes, pos: start, acc: 0, nbits: 0, failed: false }
+}
+
+/// Reads `count` bits (0 to 24), least significant first. Running past the end sets `failed` and yields zeros.
+pub fn get_bits(r: BitReader, count: int) -> int {
+    while r.nbits < count {
+        if r.pos >= r.bytes.len() as int {
+            r.failed = true
+            return 0
+        }
+        r.acc = r.acc | (r.bytes[r.pos] << r.nbits)
+        r.pos += 1
+        r.nbits += 8
+    }
+    let v = r.acc & ((1 << count) - 1)
+    r.acc = r.acc >> count
+    r.nbits -= count
+    v
+}
+
+/// Discards the bits left in the current byte.
+pub fn skip_to_byte(r: BitReader) {
+    r.acc = 0
+    r.nbits = 0
+}

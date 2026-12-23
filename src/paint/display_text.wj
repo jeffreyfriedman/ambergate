@@ -1,0 +1,119 @@
+// The text form of a display list, one command per line, read by `ambergate render --display-list <file>`.
+// Blank lines and lines starting with `//` are ignored. Numbers are decimal integers in device pixels; colors are
+// `#rrggbb` or `#rrggbbaa` (alpha defaults to ff).
+//
+//   size <width> <height>
+//   background <color>
+//   fill <x> <y> <w> <h> <color>
+//   border <x> <y> <w> <h> <top> <right> <bottom> <left> <top-color> <right-color> <bottom-color> <left-color>
+//   clip <x> <y> <w> <h>
+//   endclip
+use crate::paint::display_list::*
+
+pub struct ParsedList {
+    pub list: DisplayList,
+    /// Empty on success, otherwise "line N: what went wrong".
+    pub error: string,
+}
+
+fn hex_value(c: int) -> int {
+    if c >= 48 && c <= 57 { c - 48 } else if c >= 97 && c <= 102 { c - 87 } else if c >= 65 && c <= 70 { c - 55 } else { -1 }
+}
+
+/// Parses `#rrggbb` or `#rrggbbaa` into a packed color, or -1.
+pub fn parse_color(s: string) -> int {
+    let mut digits: Vec<int> = []
+    for ch in s.chars() {
+        digits.push(ch as int)
+    }
+    let n = digits.len() as int
+    if n != 7 && n != 9 || digits[0] != 35 {
+        return -1
+    }
+    let mut v = 0
+    let mut i = 1
+    while i < n {
+        let d = hex_value(digits[i])
+        if d < 0 {
+            return -1
+        }
+        v = v * 16 + d
+        i += 1
+    }
+    if n == 7 { v * 256 + 255 } else { v }
+}
+
+/// The largest magnitude of any number in the text form: 2^31 - 1, the limit the PNG specification puts on an image
+/// dimension. With every number bounded, a product or sum of two of them (width * height, x + w) cannot overflow.
+pub const MAX_NUMBER: int = 2147483647
+
+fn num(s: string) -> Option<int> {
+    match s.parse::<int>() {
+        Ok(v) => Some(v),
+        Err(_) => None,
+    }
+}
+
+pub fn parse_display_list(text: string) -> ParsedList {
+    let mut list = display_list(0, 0, 0)
+    let mut line_no = 0
+    let mut have_size = false
+    for line in text.split("\n") {
+        line_no += 1
+        let t = line.trim()
+        if t == "" || t.starts_with("//") {
+            continue
+        }
+        let words: Vec<string> = t.split(" ").filter(|w| w != "").collect()
+        let cmd = words[0]
+        let argc = words.len() as int - 1
+        let at = "line ${line_no}: "
+        let mut nums: Vec<int> = []
+        let mut cols: Vec<int> = []
+        let mut k = 1
+        while k <= argc {
+            let w = words[k]
+            if w.starts_with("#") {
+                let c = parse_color(w)
+                if c < 0 {
+                    return ParsedList { list: list, error: "${at}bad color `${w}`" }
+                }
+                cols.push(c)
+            } else {
+                match num(w) {
+                    Some(v) => {
+                        if v > MAX_NUMBER || v < -MAX_NUMBER {
+                            return ParsedList { list: list, error: "${at}number out of range `${w}`" }
+                        }
+                        nums.push(v)
+                    },
+                    None => return ParsedList { list: list, error: "${at}bad number `${w}`" },
+                }
+            }
+            k += 1
+        }
+        let nn = nums.len() as int
+        let nc = cols.len() as int
+        if cmd == "size" && nn == 2 && nc == 0 {
+            list.width = nums[0]
+            list.height = nums[1]
+            have_size = true
+        } else if cmd == "background" && nn == 0 && nc == 1 {
+            list.background = cols[0]
+        } else if cmd == "fill" && nn == 4 && nc == 1 {
+            list.items.push(DisplayItem::Fill { x: nums[0], y: nums[1], w: nums[2], h: nums[3], color: cols[0] })
+        } else if cmd == "border" && nn == 8 && nc == 4 {
+            list.items.push(DisplayItem::Border { x: nums[0], y: nums[1], w: nums[2], h: nums[3], top: nums[4], right: nums[5], bottom: nums[6], left: nums[7], top_color: cols[0], right_color: cols[1], bottom_color: cols[2], left_color: cols[3] })
+        } else if cmd == "clip" && nn == 4 && nc == 0 {
+            list.items.push(DisplayItem::PushClip { x: nums[0], y: nums[1], w: nums[2], h: nums[3] })
+        } else if cmd == "endclip" && nn == 0 && nc == 0 {
+            list.items.push(DisplayItem::PopClip)
+        } else {
+            return ParsedList { list: list, error: "${at}cannot read `${t}`" }
+        }
+    }
+    if !have_size || list.width <= 0 || list.height <= 0 {
+        return ParsedList { list: list, error: "the display list needs a `size <width> <height>` line with positive sizes" }
+    }
+    ParsedList { list: list, error: "" }
+}

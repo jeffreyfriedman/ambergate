@@ -1,0 +1,10 @@
+// A small display list: a card with a per-side border, a translucent badge, and a clipped stripe.
+size 64 40
+background #f4f1ea
+fill 4 4 56 32 #ffffff
+border 4 4 56 32 3 1 4 2 #c0392b #27ae60 #2980b9 #2c3e50
+fill 10 10 20 8 #ff990080
+clip 34 10 20 12
+fill 30 8 40 8 #8e44adff
+fill 30 18 40 8 #16a085ff
+endclip

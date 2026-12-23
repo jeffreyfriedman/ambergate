@@ -1,0 +1,62 @@
+// An RGBA8 framebuffer: one packed `0xRRGGBBAA` int per pixel, row by row, origin at the top left.
+
+pub struct Framebuffer {
+    pub width: int,
+    pub height: int,
+    pub pixels: Vec<int>,
+}
+
+pub fn framebuffer(width: int, height: int, color: int) -> Framebuffer {
+    let mut pixels: Vec<int> = []
+    let n = width * height
+    let mut i = 0
+    while i < n {
+        pixels.push(color)
+        i += 1
+    }
+    Framebuffer { width: width, height: height, pixels: pixels }
+}
+
+/// Packs four channels (each 0..=255) as `0xRRGGBBAA`.
+pub fn rgba(r: int, g: int, b: int, a: int) -> int {
+    r * 16777216 + g * 65536 + b * 256 + a
+}
+
+pub fn get_pixel(fb: Framebuffer, x: int, y: int) -> int {
+    fb.pixels[y * fb.width + x]
+}
+
+/// Divides by 255 with rounding to nearest (halves round up).
+fn div255(v: int) -> int {
+    (v + 127) / 255
+}
+
+/// Composites `src` over the pixel at (x, y) with straight (non-premultiplied) alpha, the "over" operator of
+/// Porter and Duff, in exact integer arithmetic. The caller guarantees the coordinates are inside the buffer.
+pub fn blend_pixel(fb: Framebuffer, x: int, y: int, src: int) {
+    let sa = src & 255
+    if sa == 0 {
+        return
+    }
+    let idx = y * fb.width + x
+    if sa == 255 {
+        fb.pixels[idx] = src
+        return
+    }
+    let dst = fb.pixels[idx]
+    let da = dst & 255
+    // Output alpha in units of 1/255 of 1/255: sa*255 + da*(255 - sa).
+    let ao = sa * 255 + da * (255 - sa)
+    let sr = (src >> 24) & 255
+    let sg = (src >> 16) & 255
+    let sb = (src >> 8) & 255
+    let dr = (dst >> 24) & 255
+    let dg = (dst >> 16) & 255
+    let db = (dst >> 8) & 255
+    let wd = da * (255 - sa)
+    let ws = sa * 255
+    let r = (sr * ws + dr * wd + ao / 2) / ao
+    let g = (sg * ws + dg * wd + ao / 2) / ao
+    let b = (sb * ws + db * wd + ao / 2) / ao
+    fb.pixels[idx] = rgba(r, g, b, div255(ao))
+}

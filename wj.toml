@@ -18,9 +18,10 @@ path = "src/main.wj"
 opt-level = 3
 lto = true
 
-# Files are read only inside the project for now; network access will go through the Fetcher port, never std.
+# Files are read, and render output written, only inside the project; network access will go through the Fetcher port, never std.
 [capabilities]
 fs.read = ["./**"]
+fs.write = ["./**"]
 
 # Windjammer compiler pin (see README.md, "Toolchain").
 # `wj` is the compiler's source key: the ten hex digits after `+` in `wj --version`. CI builds the public commit named

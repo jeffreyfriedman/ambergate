@@ -1,0 +1,174 @@
+// DEFLATE compression (RFC 1951) inside the zlib wrapper (RFC 1950): stored blocks (level 0) and fixed-Huffman
+// blocks with LZ77 matching (level 1). Dynamic-Huffman encoding is a follow-up; the decoder in `inflate` reads all
+// three block types.
+use crate::paint::bitio::*
+use crate::paint::checksum::adler32
+use crate::paint::inflate::{length_base, length_extra, dist_base, dist_extra}
+
+pub const WINDOW: int = 32768
+pub const MIN_MATCH: int = 3
+pub const MAX_MATCH: int = 258
+const HASH_SIZE: int = 32768
+const MAX_CHAIN: int = 8
+
+fn put_u32_be(out: Vec<int>, v: int) {
+    out.push((v >> 24) & 255)
+    out.push((v >> 16) & 255)
+    out.push((v >> 8) & 255)
+    out.push(v & 255)
+}
+
+/// The zlib header for 32 KiB windows, deflate, no dictionary: CMF 0x78, FLG chosen so the pair is a multiple of
+/// 31 (RFC 1950 section 2.2). `level` is the FLEVEL field, 0 (fastest) to 3.
+pub fn zlib_header(flevel: int) -> Vec<int> {
+    let cmf = 0x78
+    let mut flg = flevel << 6
+    flg = flg + (31 - (cmf * 256 + flg) % 31) % 31
+    [cmf, flg]
+}
+
+/// A zlib stream of stored blocks of at most 65535 bytes each (RFC 1951 section 3.2.4).
+pub fn zlib_stored(data: Vec<int>) -> Vec<int> {
+    let mut out: Vec<int> = zlib_header(0)
+    let n = data.len() as int
+    let mut pos = 0
+    if n == 0 {
+        out.push(1)
+        out.push(0)
+        out.push(0)
+        out.push(255)
+        out.push(255)
+    }
+    while pos < n {
+        let mut len = n - pos
+        if len > 65535 { len = 65535 }
+        let last = if pos + len >= n { 1 } else { 0 }
+        out.push(last)
+        out.push(len & 255)
+        out.push(len >> 8)
+        out.push((len ^ 0xFFFF) & 255)
+        out.push((len ^ 0xFFFF) >> 8)
+        let mut i = 0
+        while i < len {
+            out.push(data[pos + i])
+            i += 1
+        }
+        pos += len
+    }
+    put_u32_be(out, adler32(data))
+    out
+}
+
+/// Writes literal/length symbol `sym` with the fixed code of RFC 1951 section 3.2.6.
+fn put_fixed_symbol(w: BitWriter, sym: int) {
+    if sym < 144 {
+        put_code(w, 0x30 + sym, 8)
+    } else if sym < 256 {
+        put_code(w, 0x190 + (sym - 144), 9)
+    } else if sym < 280 {
+        put_code(w, sym - 256, 7)
+    } else {
+        put_code(w, 0xC0 + (sym - 280), 8)
+    }
+}
+
+fn hash3(data: Vec<int>, i: int) -> int {
+    ((data[i] * 506832829) ^ (data[i + 1] * 2654435) ^ (data[i + 2] * 40503)) & (HASH_SIZE - 1)
+}
+
+/// A zlib stream of one fixed-Huffman block with greedy LZ77 matching over hash chains (RFC 1951 section 3.2.5).
+pub fn zlib_fixed(data: Vec<int>) -> Vec<int> {
+    let mut w = bit_writer()
+    let lbase = length_base()
+    let lextra = length_extra()
+    let dbase = dist_base()
+    let dextra = dist_extra()
+    // Symbol index (0-based within 257..285) for each match length 3..258.
+    let mut len_index: Vec<int> = []
+    let mut l = 0
+    while l <= MAX_MATCH {
+        let mut s = 28
+        while s > 0 && lbase[s] > l {
+            s -= 1
+        }
+        len_index.push(s)
+        l += 1
+    }
+    // The last length code (285) means exactly 258; 284 covers 227..257 with five extra bits.
+    len_index[258] = 28
+    put_bits(w, 1, 1)
+    put_bits(w, 1, 2)
+    let n = data.len() as int
+    let mut head: Vec<int> = []
+    let mut h = 0
+    while h < HASH_SIZE {
+        head.push(-1)
+        h += 1
+    }
+    let mut prev: Vec<int> = []
+    h = 0
+    while h < WINDOW {
+        prev.push(-1)
+        h += 1
+    }
+    let mut i = 0
+    while i < n {
+        let mut best_len = 0
+        let mut best_dist = 0
+        if i + MIN_MATCH <= n {
+            let hv = hash3(data, i)
+            let mut cand = head[hv]
+            let mut tries = 0
+            let mut limit = MAX_MATCH
+            if n - i < limit { limit = n - i }
+            while cand >= 0 && i - cand <= WINDOW && tries < MAX_CHAIN {
+                let mut m = 0
+                while m < limit && data[cand + m] == data[i + m] {
+                    m += 1
+                }
+                if m > best_len {
+                    best_len = m
+                    best_dist = i - cand
+                    if m >= limit { break }
+                }
+                let nxt = prev[cand & (WINDOW - 1)]
+                if nxt >= cand { break }
+                cand = nxt
+                tries += 1
+            }
+        }
+        let mut advance = 1
+        if best_len >= MIN_MATCH {
+            let li = len_index[best_len]
+            put_fixed_symbol(w, 257 + li)
+            put_bits(w, best_len - lbase[li], lextra[li])
+            let mut di = 29
+            while dbase[di] > best_dist {
+                di -= 1
+            }
+            put_code(w, di, 5)
+            put_bits(w, best_dist - dbase[di], dextra[di])
+            advance = best_len
+        } else {
+            put_fixed_symbol(w, data[i])
+        }
+        let mut k = 0
+        while k < advance {
+            if i + k + MIN_MATCH <= n {
+                let hv2 = hash3(data, i + k)
+                prev[(i + k) & (WINDOW - 1)] = head[hv2]
+                head[hv2] = i + k
+            }
+            k += 1
+        }
+        i += advance
+    }
+    put_fixed_symbol(w, 256)
+    align_byte(w)
+    let mut out: Vec<int> = zlib_header(1)
+    for b in w.bytes {
+        out.push(b)
+    }
+    put_u32_be(out, adler32(data))
+    out
+}
