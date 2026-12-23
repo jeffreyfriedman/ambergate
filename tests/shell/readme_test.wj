@@ -1,0 +1,36 @@
+use std::fs
+use crate::shell::run_cli
+
+// The README's command examples must run as printed. Each `wj run --interpret --bin ambergate . <args>` line in the
+// README is run through the CLI from the repository root and must succeed, so an example naming a file that does not
+// exist (a usage that would end in an error) fails here, not on a reader's machine.
+
+fn readme_examples() -> Vec<Vec<string>> {
+    let text = match fs.read_to_string("README.md") { Ok(t) => t, Err(_) => "" }
+    let marker = "wj run --interpret --bin ambergate . "
+    let mut out: Vec<Vec<string>> = []
+    for line in text.split("\n") {
+        if !line.starts_with(marker) { continue }
+        let rest: Vec<string> = line.split("#").collect()
+        let command = rest[0].replace(marker, "")
+        let mut args: Vec<string> = []
+        for word in command.trim().split(" ") {
+            if word != "" { args.push(word.to_string()) }
+        }
+        out.push(args)
+    }
+    out
+}
+
+@test
+fn test_readme_names_its_examples() {
+    assert(readme_examples().len() >= 3, "the README lists the version, parse-html and extract examples")
+}
+
+@test
+fn test_every_readme_example_succeeds_from_the_repository_root() {
+    for args in readme_examples() {
+        let out = run_cli(args.clone())
+        assert_eq(out.status, 0)
+    }
+}

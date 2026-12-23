@@ -1,12 +1,22 @@
-//! Style resolution: selector matching against the DOM, the cascade (origins, layers, specificity, order),
+//! Style resolution (cascade and specified values are in; computed values, var(), calc() and @layer are not): selector matching against the DOM, the cascade (origins, layers, specificity, order),
 //! inheritance, custom properties and computed values. Output is one computed style per DOM node, kept in a side
 //! table keyed by node id. Selector matching is in place: `matcher` (right-to-left, iterative), `dom_state` (states
 //! read from the DOM), `state` (the provider for dynamic states) and `query` (querySelector, matches, closest), `testkit` (shared test fixtures) and `sel_conformance` (the WPT
 //! dom/nodes selectors.js runner: invalid, document, element and matches groups, 580 of 580, plus the 4 matches() asserts of the :has() nesting page).
 
+pub mod cascade
 pub mod dom_state
 pub mod matcher
+pub mod properties
 pub mod query
+pub mod sheet
 pub mod sel_conformance
+pub mod specified
 pub mod state
 pub mod testkit
+pub mod ua_sheet
+
+// The cascade (Cascading and Inheritance 4): `sheet` compiles style sheets and `style` attributes into rules with
+// specificity, `ua_sheet` is the user-agent origin as data, `properties` is the registry (name, inherited, initial),
+// `cascade` ranks declarations (origin and importance, style attribute, specificity, order) and resolves the
+// CSS-wide keywords, and `specified` walks the tree top-down without recursion into a `StyleMap`.

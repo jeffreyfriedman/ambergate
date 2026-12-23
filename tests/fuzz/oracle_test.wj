@@ -110,6 +110,12 @@ fn tildes_in_code_escapes_and_link_destinations_are_not_reported() {
     assert_eq(oracle_text::tilde_problem("`a~~~~b` and \\~\\~\\~\\~\n"), "")
     assert_eq(oracle_text::tilde_problem("[x](/~~~u/y)\n"), "")
     assert(oracle_text::tilde_problem("`a` then ~~~~b\n") != "")
+    // The extractor writes `<...>` destinations when the URL holds a parenthesis or a space.
+    assert_eq(oracle_text::tilde_problem("[x](</a(b)~~~>)\n"), "")
+    assert_eq(oracle_text::tilde_problem("![x](</a(b)~~~.png>)\n"), "")
+    assert_eq(oracle_text::tilde_problem("[x](</a b~~~>) ~~y~~\n"), "")
+    // Past the destination the scan resumes: a bad run after it is still found.
+    assert(oracle_text::tilde_problem("[x](</a(b)>) ~~~~y\n") != "")
 }
 
 @test

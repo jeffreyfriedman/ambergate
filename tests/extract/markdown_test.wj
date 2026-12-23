@@ -3,6 +3,7 @@ use crate::dom::document::Document
 use crate::dom::node::*
 use crate::extract::testkit::*
 use crate::extract::markdown
+use crate::fuzz::oracle_text
 
 fn md(d: Document, body: NodeId) -> string { markdown::render(d, body, "") }
 
@@ -490,4 +491,28 @@ fn an_empty_strike_between_two_strikes_does_not_break_the_merge() {
     e(d, p, "s")
     et(d, p, "s", "b")
     assert_eq(md(d, b), "~~ab~~\n")
+}
+
+// Review follow-up: a URL with a parenthesis is written as a `<...>` destination, and the tilde oracle must not read
+// a tilde run inside it as strikethrough.
+@test
+fn tildes_in_angle_bracket_link_destinations_pass_the_oracle() {
+    let mut d = Document::new()
+    let b = page(d)
+    let p = e(d, b, "p")
+    eat(d, p, "a", ["href", "/a(b)~~~"], "x")
+    let out = md(d, b)
+    assert(out.contains("(</a(b)~~~>)"), out)
+    assert_eq(oracle_text::tilde_problem(out), "", out)
+}
+
+@test
+fn tildes_in_angle_bracket_image_sources_pass_the_oracle() {
+    let mut d = Document::new()
+    let b = page(d)
+    let p = e(d, b, "p")
+    ea(d, p, "img", ["src", "/a(b)~~~.png", "alt", "x"])
+    let out = md(d, b)
+    assert(out.contains("(</a(b)~~~.png>)"), out)
+    assert_eq(oracle_text::tilde_problem(out), "", out)
 }

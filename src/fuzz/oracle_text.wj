@@ -126,8 +126,16 @@ pub fn tilde_problem(md: string) -> string {
                 }
                 i = if close < 0 { i + run } else { close }
             } else if c == ']' && i + 1 < n && cs[i + 1] == '(' {
-                // A link destination: skip to the closing parenthesis.
+                // A link destination: skip to the closing parenthesis. The extractor writes `<...>` when the URL
+                // holds a parenthesis or a space, so after `](<` skip to the first `>` and then to the `)`.
                 let mut j = i + 2
+                if j < n && cs[j] == '<' {
+                    j += 1
+                    while j < n && cs[j] != '>' {
+                        if cs[j] == '\\' { j += 1 }
+                        j += 1
+                    }
+                }
                 while j < n && cs[j] != ')' {
                     if cs[j] == '\\' { j += 1 }
                     j += 1

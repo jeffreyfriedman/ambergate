@@ -7,6 +7,10 @@
 // The ceiling is in the unit of the finding's value (steps per input unit for step findings). A finding of a listed
 // kind within its ceiling is KNOWN; past it, or of any kind that is not listed, it is a new finding and fails the run.
 // A line without a ceiling or without a construct is malformed and never matches.
+//
+// Only kinds that carry a measurement can be listed: the step budget (tree-steps-<site>) and time-budget. Every other
+// kind reports a value of 0, so a ceiling could never be exceeded and a line for it would exempt the whole oracle
+// (for example `url url-round-trip <= 0` would silence every URL round-trip finding). Those lines are refused.
 
 pub struct Known {
     pub target: string,
@@ -14,6 +18,10 @@ pub struct Known {
     pub ceiling: int,
     pub construct: string,
 }
+
+/// Whether findings of `kind` carry a measurement a ceiling can bound: the per-site and total step counts and the time
+/// budget. Every other kind has value 0.
+pub fn is_measured_kind(kind: string) -> bool { kind.starts_with("tree-steps-") || kind == "time-budget" }
 
 /// One line, or none for a blank, comment or malformed line.
 pub fn parse_line(line: string) -> Option<Known> {
@@ -27,6 +35,7 @@ pub fn parse_line(line: string) -> Option<Known> {
     if head.len() != 4 || head[2] != "<=" { return None }
     // The bare kind (the old, whole-target exemption) and unattributed work are never allowed.
     if head[1] == "tree-steps" || head[1].ends_with("-unattributed") { return None }
+    if !is_measured_kind(head[1]) { return None }
     let ceiling = match head[3].parse::<int>() {
         Ok(n) => n,
         Err(_) => return None,

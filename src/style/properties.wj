@@ -1,0 +1,68 @@
+// The property registry: one row per supported property (name, whether it inherits, initial value). Adding a
+// property is adding one row to `rows`. Values are kept as the text of the specified value; parsing them into typed
+// values is the job of the computed-values stage (a later change). Shorthands are not rows: they need the parser to
+// expand them into longhands first, which it does not do yet.
+
+pub struct Prop {
+    pub name: string,
+    pub inherited: bool,
+    pub initial: string,
+}
+
+fn row(name: string, inherited: bool, initial: string) -> Prop {
+    Prop { name: name, inherited: inherited, initial: initial }
+}
+
+pub fn rows() -> Vec<Prop> {
+    [
+        row("display", false, "inline"),
+        row("position", false, "static"),
+        row("float", false, "none"),
+        row("visibility", true, "visible"),
+        row("opacity", false, "1"),
+        row("overflow", false, "visible"),
+        row("box-sizing", false, "content-box"),
+        row("color", true, "canvastext"),
+        row("background-color", false, "transparent"),
+        row("font-size", true, "medium"),
+        row("font-family", true, "serif"),
+        row("font-weight", true, "normal"),
+        row("font-style", true, "normal"),
+        row("line-height", true, "normal"),
+        row("text-align", true, "start"),
+        row("white-space", true, "normal"),
+        row("cursor", true, "auto"),
+        row("width", false, "auto"),
+        row("height", false, "auto"),
+        row("margin-top", false, "0"),
+        row("margin-right", false, "0"),
+        row("margin-bottom", false, "0"),
+        row("margin-left", false, "0"),
+        row("padding-top", false, "0"),
+        row("padding-right", false, "0"),
+        row("padding-bottom", false, "0"),
+        row("padding-left", false, "0"),
+        row("border-top-width", false, "medium"),
+        row("border-right-width", false, "medium"),
+        row("border-bottom-width", false, "medium"),
+        row("border-left-width", false, "medium"),
+        row("border-top-style", false, "none"),
+        row("border-right-style", false, "none"),
+        row("border-bottom-style", false, "none"),
+        row("border-left-style", false, "none"),
+        row("border-top-color", false, "currentcolor"),
+        row("border-right-color", false, "currentcolor"),
+        row("border-bottom-color", false, "currentcolor"),
+        row("border-left-color", false, "currentcolor"),
+    ]
+}
+
+// Index of the property `name` (already lowercase) in `props`, or -1 when it is not registered.
+pub fn index_of(props: Vec<Prop>, name: string) -> int {
+    let mut i = 0
+    while i < props.len() as int {
+        if props[i].name == name { return i }
+        i += 1
+    }
+    -1
+}

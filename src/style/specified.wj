@@ -1,0 +1,85 @@
+// Specified styles for a document: the cascade run over every element, parents before children, with no recursion
+// (a 2000-deep tree is fine). The result is a `StyleMap` with a small query API for tests and, later, layout.
+// Not here yet (later changes): computed values, var(), calc(), @layer, @media, shorthand expansion, and value
+// validation (an invalid value is kept as written rather than dropped).
+use crate::dom::document::Document
+use crate::dom::node::NodeId
+use crate::dom::traverse
+use crate::style::cascade::{collect, specified}
+use crate::style::matcher::MatchCtx
+use crate::style::properties::{Prop, index_of, rows}
+use crate::style::sheet::Sheet
+use crate::style::state::no_states
+use crate::style::ua_sheet::ua_sheet
+
+pub struct StyleMap {
+    pub props: Vec<Prop>,
+    // Node arena index to row in `values`, or -1 for a node with no style (not an element, or outside the walk).
+    pub slot: Vec<int>,
+    pub values: Vec<Vec<string>>,
+    pub declared: Vec<Vec<bool>>,
+}
+
+impl StyleMap {
+    pub fn has_style(self, el: NodeId) -> bool { el.index >= 0 && el.index < self.slot.len() as int && self.slot[el.index] >= 0 }
+
+    // The specified value of the property `name` (lowercase) on `el`; None for an unknown property or an element
+    // without style.
+    pub fn get(self, el: NodeId, name: string) -> Option<string> {
+        let p = index_of(self.props, name)
+        if p < 0 || !self.has_style(el) { return None }
+        Some(self.values[self.slot[el.index]][p])
+    }
+
+    // `get`, or "" when there is none.
+    pub fn value(self, el: NodeId, name: string) -> string {
+        match self.get(el, name) { Some(v) => v, None => "" }
+    }
+
+    // True when a declaration (or keyword) set the property on this element, as opposed to a default.
+    pub fn is_declared(self, el: NodeId, name: string) -> bool {
+        let p = index_of(self.props, name)
+        if p < 0 || !self.has_style(el) { return false }
+        self.declared[self.slot[el.index]][p]
+    }
+}
+
+// Styles for every element under `root` (inclusive), with the built-in user-agent sheet first and then `sheets`
+// (user and author origins, in order of appearance).
+pub fn compute_styles(doc: Document, root: NodeId, sheets: Vec<Sheet>) -> StyleMap {
+    let mut all: Vec<Sheet> = [ua_sheet()]
+    for s in sheets { all.push(s) }
+    compute_styles_with(doc, root, all)
+}
+
+// As `compute_styles`, with exactly the given sheets (no user-agent sheet added).
+pub fn compute_styles_with(doc: Document, root: NodeId, sheets: Vec<Sheet>) -> StyleMap {
+    let props = rows()
+    let ctx = MatchCtx { doc: doc, scope: root, states: Box::new(no_states()) }
+    let mut map = StyleMap { props: props, slot: [], values: [], declared: [] }
+    let n = props.len() as int
+    let mut cur = root
+    while cur.is_some() {
+        if doc.is_element(cur) {
+            let par = doc.parent(cur)
+            let mut parent_vals: Vec<string> = []
+            if doc.is_element(par) && map.has_style(par) { parent_vals = map.values[map.slot[par.index]] }
+            let cands = collect(ctx, props, sheets, cur)
+            let mut vals: Vec<string> = []
+            let mut decl: Vec<bool> = []
+            let mut p = 0
+            while p < n {
+                let r = specified(props, cands, p, parent_vals)
+                vals.push(r.0)
+                decl.push(r.1)
+                p += 1
+            }
+            while map.slot.len() as int <= cur.index { map.slot.push(-1) }
+            map.slot[cur.index] = map.values.len() as int
+            map.values.push(vals)
+            map.declared.push(decl)
+        }
+        cur = traverse::following(doc, cur, root)
+    }
+    map
+}

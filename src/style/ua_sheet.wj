@@ -1,0 +1,25 @@
+// The user-agent origin as data: default display, weights, sizes and margins for common HTML elements. It is a
+// style sheet like any other, so the cascade treats it uniformly; extending it is editing this text.
+use crate::style::sheet::{ORIGIN_UA, Sheet, compile_sheet}
+
+pub fn ua_text() -> string {
+    let lines: Vec<string> = [
+        "html, body, div, p, h1, h2, h3, h4, h5, h6, ul, ol, dl, dt, dd, pre, blockquote, address, article, aside, details, figure, footer, header, main, nav, section, form, fieldset, hr, table, caption { display: block }",
+        "head, script, style, title, meta, link, base, template, noscript, area, datalist { display: none }",
+        "[hidden] { display: none }",
+        "li { display: list-item }",
+        "b, strong, th, h1, h2, h3, h4, h5, h6 { font-weight: bold }",
+        "i, em, cite, var, address { font-style: italic }",
+        "h1 { font-size: 2em }",
+        "h2 { font-size: 1.5em }",
+        "h3 { font-size: 1.17em }",
+        "h5 { font-size: 0.83em }",
+        "h6 { font-size: 0.67em }",
+        "body { margin-top: 8px; margin-right: 8px; margin-bottom: 8px; margin-left: 8px }",
+        "p, ul, ol, dl, blockquote, pre { margin-top: 1em; margin-bottom: 1em }",
+        "pre { white-space: pre; font-family: monospace }",
+    ]
+    lines.join("\n")
+}
+
+pub fn ua_sheet() -> Sheet { compile_sheet(ua_text(), ORIGIN_UA) }

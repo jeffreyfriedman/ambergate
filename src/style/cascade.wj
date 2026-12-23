@@ -1,0 +1,114 @@
+// The cascade for one element (Cascade 4, section 6): which declaration wins each property, and what a CSS-wide
+// keyword then means. Sorting criteria, in order: origin and importance, the style attribute, specificity, then
+// order of appearance. Layers (@layer) and animation/transition origins are not modeled yet.
+use crate::css::chars::ascii_lower
+use crate::css::selector::Specificity
+use crate::dom::attrs
+use crate::dom::document::Document
+use crate::dom::node::NodeId
+use crate::style::matcher::{MatchCtx, matches_complex}
+use crate::style::properties::{Prop, index_of}
+use crate::style::sheet::*
+
+// One declaration that applies to the element, with everything the ordering needs.
+pub struct Cand {
+    pub prop: int,
+    pub value: string,
+    pub origin: int,
+    pub important: bool,
+    pub inline: bool,
+    pub spec: Specificity,
+    pub order: int,
+}
+
+// Precedence of an (origin, importance) pair, higher wins: normal UA < user < author < important author < important
+// user < important UA (Cascade 4, 6.1: `!important` reverses the origins).
+pub fn rank(origin: int, important: bool) -> int {
+    if important { 5 - origin } else { origin }
+}
+
+// True when `x` outranks `y` in the cascade.
+pub fn beats(x: Cand, y: Cand) -> bool {
+    let rx = rank(x.origin, x.important)
+    let ry = rank(y.origin, y.important)
+    if rx != ry { return rx > ry }
+    if x.inline != y.inline { return x.inline }
+    let c = x.spec.compare(y.spec)
+    if c != 0 { return c > 0 }
+    x.order > y.order
+}
+
+fn push_decls(props: Vec<Prop>, out: Vec<Cand>, decls: Vec<Decl>, origin: int, inline: bool, spec: Specificity) {
+    for d in decls {
+        let p = index_of(props, d.name)
+        if p >= 0 {
+            out.push(Cand { prop: p, value: d.value, origin: origin, important: d.important, inline: inline, spec: spec, order: out.len() as int })
+        }
+    }
+}
+
+// Every declaration that applies to `el`, in order of appearance: sheets in the given order, then the `style`
+// attribute. A rule whose selector list matches through several complex selectors counts with the most specific
+// one that matches.
+pub fn collect(ctx: MatchCtx, props: Vec<Prop>, sheets: Vec<Sheet>, el: NodeId) -> Vec<Cand> {
+    let mut out: Vec<Cand> = []
+    for sheet in sheets {
+        for rule in sheet.rules {
+            let mut best = Specificity { a: -1, b: 0, c: 0 }
+            let mut i = 0
+            while i < rule.sels.len() as int {
+                if rule.specs[i].compare(best) > 0 && matches_complex(ctx, rule.sels[i], el) { best = rule.specs[i] }
+                i += 1
+            }
+            if best.a >= 0 { push_decls(props, out, rule.decls, sheet.origin, false, best) }
+        }
+    }
+    match attrs::get_attribute_ns(ctx.doc, el, "", "style") {
+        Some(text) => push_decls(props, out, parse_inline(text), ORIGIN_AUTHOR, true, Specificity::zero()),
+        None => {},
+    }
+    out
+}
+
+// The winning candidate for property `p` among those of origin `max_origin` or lower; None when there is none.
+fn pick(cands: Vec<Cand>, p: int, max_origin: int) -> Option<Cand> {
+    let mut best: Option<Cand> = None
+    for c in cands {
+        if c.prop == p && c.origin <= max_origin {
+            match best {
+                Some(b) => { if beats(c, b) { best = Some(c) } },
+                None => { best = Some(c) },
+            }
+        }
+    }
+    best
+}
+
+// The specified value of property `p`: the cascaded value with CSS-wide keywords resolved (Cascade 4, section 7).
+// `parent` holds the parent's specified values by property index, or is empty for the root. A property with no
+// declaration inherits when it is an inherited property and takes its initial value otherwise.
+// Returns the value and whether some declaration set it.
+pub fn specified(props: Vec<Prop>, cands: Vec<Cand>, p: int, parent: Vec<string>) -> (string, bool) {
+    let inherited_value = if parent.len() > 0 { parent[p] } else { props[p].initial }
+    let unset_value = if props[p].inherited { inherited_value } else { props[p].initial }
+    let mut limit = ORIGIN_AUTHOR
+    loop {
+        match pick(cands, p, limit) {
+            None => { return (unset_value, false) },
+            Some(w) => {
+                let kw = ascii_lower(w.value)
+                if kw == "initial" { return (props[p].initial, true) }
+                if kw == "inherit" { return (inherited_value, true) }
+                if kw == "unset" { return (unset_value, true) }
+                if kw == "revert" {
+                    // Roll back to the origins below the one that set it; nothing there means unset.
+                    limit = w.origin - 1
+                    if limit < ORIGIN_UA { return (unset_value, true) }
+                } else {
+                    return (w.value, true)
+                }
+            },
+        }
+    }
+    (unset_value, false)
+}
