@@ -42,8 +42,9 @@ Reads are bounded by the project directory (the nearest `wj.toml` above the work
 subdirectory. Symbolic links are resolved first: a link that leaves a granted directory is denied, and a dangling link or a
 link loop is refused. A `file://host/...` URL with a host other than `localhost` is refused, and `--allow file:///` (the whole
 disk) is a usage error. One toolchain limit: a link that leaves the whole project is stopped by the runtime's own `fs.read`
-gate (exit 126) before the program can print a message. Running from a directory outside the project is stopped by the
-same gate. A hard link cannot be told apart from an ordinary file, so a hard link inside a granted directory is read
+gate (exit 126) before the program can print a message. Reading a file while running from a directory outside the project is stopped by
+the same gate. A project reached through a symbolic-link spelling of its directory (on macOS, `/tmp/x` for `/private/tmp/x`)
+is read by the real path only: the other spelling is refused, and the refusal names the project directory to use. A hard link cannot be told apart from an ordinary file, so a hard link inside a granted directory is read
 like any other file in it. The commands above are checked by `tests/shell/readme_test.wj`, which runs each one from the
 repository root.
 

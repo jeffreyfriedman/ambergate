@@ -7,12 +7,18 @@ use crate::shell::run_cli
 
 fn readme_examples() -> Vec<Vec<string>> {
     let text = match fs.read_to_string("README.md") { Ok(t) => t, Err(_) => "" }
+    examples_in(text)
+}
+
+fn examples_in(text: string) -> Vec<Vec<string>> {
     let marker = "wj run --interpret --bin ambergate . "
     let mut out: Vec<Vec<string>> = []
     for line in text.split("\n") {
-        if !line.starts_with(marker) { continue }
+        // The marker may start the line, be indented (a code block inside a list), or sit inside prose.
+        if !line.contains(marker) { continue }
         let rest: Vec<string> = line.split("#").collect()
-        let command = rest[0].replace(marker, "")
+        let at = rest[0].find(marker).unwrap_or(0)
+        let command = rest[0][at as usize + marker.len()..].to_string().replace("`", "")
         let mut args: Vec<string> = []
         for word in command.trim().split(" ") {
             if word != "" { args.push(word.to_string()) }
@@ -31,6 +37,14 @@ fn test_readme_names_its_examples() {
 fn test_every_readme_example_succeeds_from_the_repository_root() {
     for args in readme_examples() {
         let out = run_cli(args.clone())
-        assert_eq(out.status, 0)
+        assert(out.status == 0, "README example failed: ${args.join(" ")} (status ${out.status})")
     }
+}
+
+@test
+fn test_examples_are_found_at_column_zero_indented_and_in_prose() {
+    let found = examples_in("wj run --interpret --bin ambergate . version   # c\n    wj run --interpret --bin ambergate . bogus\nRun `wj run --interpret --bin ambergate . nope` now\nno example here\n")
+    assert_eq(found.len() as int, 3)
+    assert_eq(found[1][0], "bogus")
+    assert_eq(found[2][0], "nope")
 }

@@ -270,7 +270,7 @@ pub fn run_extract_in<F: Fetcher>(args: Vec<string>, inner: F, cwd: string, root
         origins.push(g)
     }
     if url.to_lowercase().starts_with("file:") && !grants(read_dirs).covers(url) {
-        return failure("ambergate: ${url}: outside the readable directories (the project directory); add --allow fs.read=<dir> for a directory that holds it", 1)
+        return failure("ambergate: ${url}: outside the readable directories (the project directory ${root}); write the path as it is spelled under that directory (a symbolic-link alias such as /tmp for /private/tmp on macOS is a different path), or add --allow fs.read=<dir> for a directory that holds it", 1)
     }
     let port = guarded(inner, grants(origins))
     let response = match fetch::fetch(port, new_request(url)) {

@@ -263,6 +263,10 @@ run_mutant src/encoding/prescan.wj "        if bytes[j] <= 32 { return \"\" }
 run_mutant tools/private_names_gate.wj "if tracker_at(c, i) {
                 return line_no" "if false && tracker_at(c, i) {
                 return line_no" tracker-id-check-disabled tools/private_names_gate.wj
+# README examples: matching only a marker at column 0 lets an indented or prose example go unchecked.
+run_mutant tests/shell/readme_test.wj 'if !line.contains(marker) { continue }' 'if !line.starts_with(marker) { continue }' readme-indented-example-not-checked tests/shell/readme_test.wj
+# Outside-the-project refusal: the message must name the project directory, so an alias spelling can be told apart.
+run_mutant src/shell/extract_cmd.wj 'the project directory ${root})' 'the project directory)' outside-message-omits-project-directory tests/shell/file_boundary_test.wj
 # Fuzz known list: a line for an unmeasured kind must be refused, or it exempts the whole oracle.
 run_mutant src/fuzz/known.wj '    if !is_measured_kind(head[1]) { return None }
 ' '' known-line-for-unmeasured-kind-accepted tests/fuzz/budget_test.wj
