@@ -1,0 +1,73 @@
+// Compiled style sheets: a sheet's qualified rules as selector lists with precomputed specificity plus their
+// declarations (name, value text, importance). Also the declarations of a `style` attribute. At-rules (@media,
+// @layer, @import, ...) and nested rules are skipped for now. Custom properties (`--x`) are skipped until var().
+use crate::css::chars::ascii_lower
+use crate::css::cv::Item
+use crate::css::parse::{parse_block_contents_of, parse_declaration_list, parse_stylesheet}
+use crate::css::sel_parse::parse_selector_list
+use crate::css::sel_specificity::of_complex
+use crate::css::selector::{Complex, Specificity}
+use crate::css::serialize::serialize_values
+
+// Origins (Cascade 4, section 6.1), lowest precedence first for normal declarations.
+pub const ORIGIN_UA: int = 0
+pub const ORIGIN_USER: int = 1
+pub const ORIGIN_AUTHOR: int = 2
+
+pub struct Decl {
+    pub name: string,
+    pub value: string,
+    pub important: bool,
+}
+
+pub struct Rule {
+    pub sels: Vec<Complex>,
+    pub specs: Vec<Specificity>,
+    pub decls: Vec<Decl>,
+}
+
+pub struct Sheet {
+    pub origin: int,
+    pub rules: Vec<Rule>,
+}
+
+pub fn decls_of(items: Vec<Item>) -> Vec<Decl> {
+    let mut out: Vec<Decl> = []
+    for it in items {
+        match it {
+            Item::Declaration { name, value, important } => {
+                if !name.starts_with("--") {
+                    out.push(Decl { name: ascii_lower(name), value: serialize_values(value).trim(), important: important })
+                }
+            },
+            _ => {},
+        }
+    }
+    out
+}
+
+// The declarations of a `style` attribute value.
+pub fn parse_inline(text: string) -> Vec<Decl> { decls_of(parse_declaration_list(text)) }
+
+pub fn compile_sheet(text: string, origin: int) -> Sheet {
+    let mut rules: Vec<Rule> = []
+    for it in parse_stylesheet(text) {
+        match it {
+            Item::QualifiedRule { prelude, block } => {
+                match parse_selector_list(serialize_values(prelude)) {
+                    Some(list) => {
+                        let decls = decls_of(parse_block_contents_of(block))
+                        if decls.len() > 0 {
+                            let mut specs: Vec<Specificity> = []
+                            for cx in list { specs.push(of_complex(cx)) }
+                            rules.push(Rule { sels: list, specs: specs, decls: decls })
+                        }
+                    },
+                    None => {},
+                }
+            },
+            _ => {},
+        }
+    }
+    Sheet { origin: origin, rules: rules }
+}
