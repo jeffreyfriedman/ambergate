@@ -441,3 +441,53 @@ fn nested_strikethrough_writes_one_pair_of_markers() {
     t(d, inner, "x")
     assert_eq(md(d, b), "~~x~~\n")
 }
+
+// Review follow-up on the parser fuzzing PR: two adjacent struck runs wrote "~~a~~~~b~~". Under GFM a closing run must
+// be as long as its opener, so the four-tilde run in the middle neither closes the first strike nor opens the second,
+// and the paragraph parsed as one strike over `a~~~~b`. Adjacent strikes are now one strike.
+@test
+fn adjacent_strikes_are_merged_into_one() {
+    let mut d = Document::new()
+    let b = page(d)
+    let p = e(d, b, "p")
+    et(d, p, "s", "a")
+    et(d, p, "s", "b")
+    assert_eq(md(d, b), "~~ab~~\n")
+}
+
+@test
+fn adjacent_strikes_of_different_elements_and_three_in_a_row_merge() {
+    let mut d = Document::new()
+    let b = page(d)
+    let p = e(d, b, "p")
+    et(d, p, "del", "a")
+    et(d, p, "strike", "b")
+    et(d, p, "s", "c")
+    assert_eq(md(d, b), "~~abc~~\n")
+}
+
+@test
+fn strikes_separated_by_text_or_other_spans_stay_apart() {
+    let mut d = Document::new()
+    let b = page(d)
+    let p = e(d, b, "p")
+    et(d, p, "s", "a")
+    t(d, p, " ")
+    et(d, p, "s", "b")
+    t(d, p, "c")
+    et(d, p, "s", "d")
+    et(d, p, "em", "e")
+    et(d, p, "s", "f")
+    assert_eq(md(d, b), "~~a~~ ~~b~~c~~d~~*e*~~f~~\n")
+}
+
+@test
+fn an_empty_strike_between_two_strikes_does_not_break_the_merge() {
+    let mut d = Document::new()
+    let b = page(d)
+    let p = e(d, b, "p")
+    et(d, p, "s", "a")
+    e(d, p, "s")
+    et(d, p, "s", "b")
+    assert_eq(md(d, b), "~~ab~~\n")
+}

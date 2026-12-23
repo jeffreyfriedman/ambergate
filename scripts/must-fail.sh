@@ -263,5 +263,7 @@ run_mutant src/encoding/prescan.wj "        if bytes[j] <= 32 { return \"\" }
 run_mutant tools/private_names_gate.wj "if tracker_at(c, i) {
                 return line_no" "if false && tracker_at(c, i) {
                 return line_no" tracker-id-check-disabled tools/private_names_gate.wj
+# Markdown: adjacent struck runs must merge, or the output carries a four-tilde run that GFM pairs wrongly.
+run_mutant src/extract/md_writer.wj 'self.strike_end == self.cur.len() as int && self.cur.ends_with("~~")' 'false' markdown-adjacent-strikes-not-merged tests/extract/markdown_test.wj
 if [ "$FAIL" -ne 0 ]; then echo "must-fail gate: FAILED"; exit 1; fi
 echo "must-fail gate: ok"

@@ -94,3 +94,27 @@ fn fences_inside_list_items_and_quotes_are_balanced_fences() {
     assert_eq(oracle_text::fence_problem("> ```\n> a\n> ```\n"), "")
     assert(oracle_text::fence_problem("- ```\n  a\n") != "")
 }
+
+@test
+fn a_run_of_three_or_more_tildes_outside_code_is_reported() {
+    assert(oracle_text::tilde_problem("~~a~~~~b~~\n") != "")
+    assert(oracle_text::tilde_problem("x ~~~ y\n") != "")
+    assert_eq(oracle_text::tilde_problem("~~a~~ ~~b~~\n"), "")
+    assert_eq(oracle_text::tilde_problem("~~a~~**~~b~~**\n"), "")
+}
+
+@test
+fn tildes_in_code_escapes_and_link_destinations_are_not_reported() {
+    assert_eq(oracle_text::tilde_problem("```\n~~~~\n```\n"), "")
+    assert_eq(oracle_text::tilde_problem("~~~~\ncode\n~~~~\n"), "")
+    assert_eq(oracle_text::tilde_problem("`a~~~~b` and \\~\\~\\~\\~\n"), "")
+    assert_eq(oracle_text::tilde_problem("[x](/~~~u/y)\n"), "")
+    assert(oracle_text::tilde_problem("`a` then ~~~~b\n") != "")
+}
+
+@test
+fn check_outputs_names_the_tilde_finding() {
+    let bad = oracle_text::check_outputs("t", "~~a~~~~b~~\n", "[]")
+    assert_eq(bad.len() as int, 1)
+    assert_eq(bad[0].kind, "markdown-tildes")
+}
