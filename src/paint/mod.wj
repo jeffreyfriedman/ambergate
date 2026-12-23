@@ -1,3 +1,20 @@
 //! Painting: turns the fragment tree into a display list (backgrounds, borders, text runs, images) in paint order,
 //! then rasterizes and composites it through windjammer-ui paint backends onto a RenderSurface. Also derives the
 //! accessibility tree from the same fragments.
+//!
+//! In place so far (independent of layout):
+//! - `checksum` (CRC-32, Adler-32), `bitio`, `inflate` (stored, fixed and dynamic blocks), `deflate` (zlib with
+//!   stored and fixed-Huffman blocks) and `png` (an RGBA8 encoder and a decoder for our own output).
+//! - `framebuffer` (an RGBA8 pixel store), `display_list` (the drawing commands) and `raster` (exact integer pixel
+//!   coverage: solid fills, solid borders with per-side widths and colors, clip rects), plus `display_text`, the
+//!   text form of a display list that `ambergate render` reads.
+
+pub mod bitio
+pub mod checksum
+pub mod deflate
+pub mod display_list
+pub mod display_text
+pub mod framebuffer
+pub mod inflate
+pub mod png
+pub mod raster

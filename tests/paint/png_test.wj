@@ -1,0 +1,115 @@
+// PNG encoder and decoder. Fixtures in tests/paint/fixtures were verified when written with an independent decoder
+// (Python's zlib plus a separate unfilter loop) against the formula in `gradient`; ui-golden.png was written by a
+// different encoder (the Rust `png` crate, via windjammer-ui's golden images) and its pixel checksum below comes
+// from Python's zlib.crc32 over the decoded bytes.
+use std::fs
+use crate::paint::checksum::*
+use crate::paint::png::*
+use crate::paint::inflate::zlib_decompress
+
+fn gradient(w: int, h: int) -> Vec<int> {
+    let mut v: Vec<int> = []
+    let mut y = 0
+    while y < h {
+        let mut x = 0
+        while x < w {
+            let a = if (x + y) % 3 != 0 { 255 } else { 128 }
+            v.push(((x * 40 + y * 3) % 256) * 16777216 + ((y * 50 + x * 7) % 256) * 65536 + ((x * y * 9 + 17) % 256) * 256 + a)
+            x += 1
+        }
+        y += 1
+    }
+    v
+}
+
+fn read_fixture(name: string) -> Vec<int> {
+    let raw = match fs.read_bytes("tests/paint/fixtures/${name}") {
+        Ok(b) => b,
+        Err(e) => return [],
+    }
+    let mut out: Vec<int> = []
+    for b in raw {
+        out.push(b as int)
+    }
+    out
+}
+
+@test
+fn encoder_reproduces_the_verified_fixtures_for_every_filter() {
+    let names = ["none", "sub", "up", "average", "paeth", "adaptive"]
+    let mut f = 0
+    while f < 6 {
+        let png = encode_png(12, 9, gradient(12, 9), PngOptions { filter: f, compress: 1 })
+        assert_eq(png, read_fixture("gradient-${names[f]}.png"))
+        f += 1
+    }
+    let stored = encode_png(12, 9, gradient(12, 9), PngOptions { filter: FILTER_UP, compress: 0 })
+    assert_eq(stored, read_fixture("gradient-stored.png"))
+}
+
+@test
+fn decoder_reads_every_filter_back_to_the_formula() {
+    let names = ["none", "sub", "up", "average", "paeth", "adaptive", "stored"]
+    for name in names {
+        let img = decode_png(read_fixture("gradient-${name}.png"))
+        assert_eq(img.error, "")
+        assert_eq(img.width, 12)
+        assert_eq(img.height, 9)
+        assert_eq(img.pixels, gradient(12, 9))
+    }
+}
+
+@test
+fn decoder_reads_a_png_from_another_encoder() {
+    let img = decode_png(read_fixture("ui-golden.png"))
+    assert_eq(img.error, "")
+    assert_eq(img.width, 96)
+    assert_eq(img.height, 64)
+    assert_eq(crc32(crc_table(), pixels_to_bytes(img.pixels)), 0x074ACD02)
+    assert_eq(img.pixels[0], 0xFFFFFFFF)
+    assert_eq(img.pixels[32 * 96 + 48], 0xD3AA63FF)
+}
+
+@test
+fn round_trip_of_a_larger_image_under_each_compression() {
+    let src = gradient(37, 29)
+    let a = decode_png(encode_png(37, 29, src, default_options()))
+    assert_eq(a.error, "")
+    assert_eq(a.pixels, src)
+    let b = decode_png(encode_png(37, 29, src, PngOptions { filter: FILTER_PAETH, compress: 0 }))
+    assert_eq(b.pixels, src)
+}
+
+@test
+fn the_file_structure_follows_the_specification() {
+    let png = encode_png(2, 1, [0xFF0000FF, 0x00FF0080], PngOptions { filter: FILTER_NONE, compress: 0 })
+    assert_eq(png[0..8].to_vec(), [137, 80, 78, 71, 13, 10, 26, 10])
+    // IHDR: length 13, "IHDR", width 2, height 1, depth 8, color type 6, compression 0, filter 0, interlace 0.
+    assert_eq(png[8..33].to_vec(), [0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 2, 0, 0, 0, 1, 8, 6, 0, 0, 0, 244, 34, 127, 138])
+    // The file ends with the IEND chunk: length 0, "IEND", and its fixed CRC.
+    let n = png.len() as int
+    assert_eq(png[n - 12..n].to_vec(), [0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130])
+    let idat_len = png[33] * 16777216 + png[34] * 65536 + png[35] * 256 + png[36]
+    assert_eq(png[37..41].to_vec(), [73, 68, 65, 84])
+    // The IDAT payload is one zlib stream holding the filter byte and the eight RGBA bytes.
+    let z = zlib_decompress(png[41..41 + idat_len].to_vec())
+    assert_eq(z.error, "")
+    assert_eq(z.data, [0, 255, 0, 0, 255, 0, 255, 0, 128])
+}
+
+@test
+fn decoder_rejects_bad_files() {
+    let good = read_fixture("gradient-sub.png")
+    assert_eq(decode_png([1, 2, 3]).error, "not a PNG file")
+    let mut sig = read_fixture("gradient-sub.png")
+    sig[1] = 81
+    assert_eq(decode_png(sig).error, "bad PNG signature")
+    // Flip one bit inside IDAT: its chunk CRC no longer matches.
+    let mut crc = read_fixture("gradient-sub.png")
+    crc[50] = crc[50] ^ 1
+    assert_eq(decode_png(crc).error, "chunk CRC mismatch")
+    let cut = good[0..60].to_vec()
+    assert_eq(decode_png(cut).error, "truncated chunk")
+    let no_end = good[0..good.len() as int - 12].to_vec()
+    assert_eq(decode_png(no_end).error, "missing IHDR or IEND")
+}

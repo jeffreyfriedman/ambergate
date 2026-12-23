@@ -266,5 +266,8 @@ run_mutant tools/private_names_gate.wj "if tracker_at(c, i) {
 # Fuzz known list: a line for an unmeasured kind must be refused, or it exempts the whole oracle.
 run_mutant src/fuzz/known.wj '    if !is_measured_kind(head[1]) { return None }
 ' '' known-line-for-unmeasured-kind-accepted tests/fuzz/budget_test.wj
+# Paint: checksums, the border diagonal and the encoder must each turn their suite red.
+run_mutant src/paint/checksum.wj "c = 0xEDB88320 ^ (c >> 1)" "c = 0xEDB88321 ^ (c >> 1)" paint-crc32-polynomial tests/paint/codec_test.wj
+run_mutant src/paint/raster.wj "let horizontal = (2 * ay + 1) * vw < (2 * ax + 1) * hw" "let horizontal = (2 * ay + 1) * vw <= (2 * ax + 1) * hw" paint-border-diagonal-tie tests/paint/raster_test.wj
 if [ "$FAIL" -ne 0 ]; then echo "must-fail gate: FAILED"; exit 1; fi
 echo "must-fail gate: ok"

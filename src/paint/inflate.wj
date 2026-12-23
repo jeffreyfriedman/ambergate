@@ -1,0 +1,322 @@
+// DEFLATE decompression (RFC 1951) and the zlib wrapper (RFC 1950): stored, fixed-Huffman and dynamic-Huffman
+// blocks. Decoding is canonical-code lookup by code length (RFC 1951 section 3.2.2), one bit at a time.
+use crate::paint::bitio::*
+use crate::paint::checksum::adler32
+
+pub struct Huffman {
+    /// count[len] is the number of codes of that length (index 0 unused).
+    pub count: Vec<int>,
+    /// Symbols ordered by code length, then by symbol value.
+    pub symbol: Vec<int>,
+}
+
+/// The decoder's outcome: `error` is empty on success.
+pub struct Inflated {
+    pub data: Vec<int>,
+    /// The index of the first byte after the DEFLATE stream.
+    pub end: int,
+    pub error: string,
+}
+
+// RFC 1951 3.2.5: base lengths and extra bits for length codes 257..285, base distances and extra bits for 0..29.
+pub fn length_base() -> Vec<int> {
+    [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+}
+
+pub fn length_extra() -> Vec<int> {
+    [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
+}
+
+pub fn dist_base() -> Vec<int> {
+    [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577]
+}
+
+pub fn dist_extra() -> Vec<int> {
+    [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13]
+}
+
+/// The order in which code length code lengths are stored (RFC 1951 3.2.7).
+pub fn clen_order() -> Vec<int> {
+    [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+}
+
+/// Builds a canonical Huffman decoder from code lengths (0 means unused). Returns None when the lengths are
+/// over-subscribed (more codes than the bit length allows). Incomplete sets are accepted.
+pub fn build_huffman(lengths: Vec<int>) -> Option<Huffman> {
+    let mut count: Vec<int> = []
+    let mut i = 0
+    while i < 16 {
+        count.push(0)
+        i += 1
+    }
+    for l in lengths {
+        count[l] = count[l] + 1
+    }
+    let mut left = 1
+    let mut len = 1
+    while len < 16 {
+        left = left * 2 - count[len]
+        if left < 0 {
+            return None
+        }
+        len += 1
+    }
+    // offs[len] is where the symbols of that length start in `symbol`.
+    let mut offs: Vec<int> = [0, 0]
+    len = 1
+    while len < 15 {
+        offs.push(offs[len] + count[len])
+        len += 1
+    }
+    let n = lengths.len() as int
+    let mut symbol: Vec<int> = []
+    i = 0
+    while i < n {
+        symbol.push(0)
+        i += 1
+    }
+    let mut s = 0
+    while s < n {
+        let l = lengths[s]
+        if l != 0 {
+            symbol[offs[l]] = s
+            offs[l] = offs[l] + 1
+        }
+        s += 1
+    }
+    Some(Huffman { count: count, symbol: symbol })
+}
+
+/// Decodes one symbol, or returns -1 when the input ends or no code matches.
+pub fn decode_symbol(r: BitReader, h: Huffman) -> int {
+    let mut code = 0
+    let mut first = 0
+    let mut index = 0
+    let mut len = 1
+    while len < 16 {
+        code = code | get_bits(r, 1)
+        if r.failed {
+            return -1
+        }
+        let c = h.count[len]
+        if code - c < first {
+            return h.symbol[index + (code - first)]
+        }
+        index += c
+        first += c
+        first = first << 1
+        code = code << 1
+        len += 1
+    }
+    -1
+}
+
+/// The fixed code lengths of RFC 1951 3.2.6: 0..143 are 8 bits, 144..255 are 9, 256..279 are 7, 280..287 are 8.
+pub fn fixed_literal_lengths() -> Vec<int> {
+    let mut l: Vec<int> = []
+    let mut i = 0
+    while i < 288 {
+        if i < 144 { l.push(8) } else if i < 256 { l.push(9) } else if i < 280 { l.push(7) } else { l.push(8) }
+        i += 1
+    }
+    l
+}
+
+fn fail(out: Vec<int>, r: BitReader, why: string) -> Inflated {
+    Inflated { data: out, end: r.pos, error: why }
+}
+
+/// Inflates the DEFLATE stream that starts at `bytes[start]`.
+pub fn inflate(bytes: Vec<int>, start: int) -> Inflated {
+    let mut r = bit_reader(bytes, start)
+    let mut out: Vec<int> = []
+    let lbase = length_base()
+    let lextra = length_extra()
+    let dbase = dist_base()
+    let dextra = dist_extra()
+    let fixed_lit = match build_huffman(fixed_literal_lengths()) {
+        Some(h) => h,
+        None => return fail(out, r, "internal: fixed literal code"),
+    }
+    let mut fd: Vec<int> = []
+    let mut k = 0
+    while k < 30 {
+        fd.push(5)
+        k += 1
+    }
+    let fixed_dist = match build_huffman(fd) {
+        Some(h) => h,
+        None => return fail(out, r, "internal: fixed distance code"),
+    }
+    let mut last = 0
+    while last == 0 {
+        last = get_bits(r, 1)
+        let kind = get_bits(r, 2)
+        if r.failed {
+            return fail(out, r, "truncated block header")
+        }
+        if kind == 0 {
+            skip_to_byte(r)
+            if r.pos + 4 > bytes.len() as int {
+                return fail(out, r, "truncated stored block")
+            }
+            let len = bytes[r.pos] | (bytes[r.pos + 1] << 8)
+            let nlen = bytes[r.pos + 2] | (bytes[r.pos + 3] << 8)
+            if (len ^ nlen) != 0xFFFF {
+                return fail(out, r, "stored block length check failed")
+            }
+            r.pos += 4
+            if r.pos + len > bytes.len() as int {
+                return fail(out, r, "truncated stored block")
+            }
+            let mut i = 0
+            while i < len {
+                out.push(bytes[r.pos + i])
+                i += 1
+            }
+            r.pos += len
+        } else if kind == 3 {
+            return fail(out, r, "reserved block type")
+        } else {
+            let mut lit = fixed_lit
+            let mut dist = fixed_dist
+            if kind == 2 {
+                let nlen = get_bits(r, 5) + 257
+                let ndist = get_bits(r, 5) + 1
+                let ncode = get_bits(r, 4) + 4
+                if r.failed {
+                    return fail(out, r, "truncated dynamic header")
+                }
+                if nlen > 286 || ndist > 30 {
+                    return fail(out, r, "too many length or distance codes")
+                }
+                let order = clen_order()
+                let mut cl: Vec<int> = []
+                let mut i = 0
+                while i < 19 {
+                    cl.push(0)
+                    i += 1
+                }
+                i = 0
+                while i < ncode {
+                    cl[order[i]] = get_bits(r, 3)
+                    i += 1
+                }
+                let clh = match build_huffman(cl) {
+                    Some(h) => h,
+                    None => return fail(out, r, "bad code length code"),
+                }
+                let mut lengths: Vec<int> = []
+                while (lengths.len() as int) < nlen + ndist {
+                    let sym = decode_symbol(r, clh)
+                    if sym < 0 {
+                        return fail(out, r, "bad code length symbol")
+                    }
+                    if sym < 16 {
+                        lengths.push(sym)
+                    } else {
+                        let mut rep = 0
+                        let mut val = 0
+                        if sym == 16 {
+                            if lengths.len() == 0 {
+                                return fail(out, r, "repeat with no previous length")
+                            }
+                            val = lengths[lengths.len() - 1]
+                            rep = 3 + get_bits(r, 2)
+                        } else if sym == 17 {
+                            rep = 3 + get_bits(r, 3)
+                        } else {
+                            rep = 11 + get_bits(r, 7)
+                        }
+                        if (lengths.len() as int) + rep > nlen + ndist {
+                            return fail(out, r, "code length repeat overruns")
+                        }
+                        while rep > 0 {
+                            lengths.push(val)
+                            rep -= 1
+                        }
+                    }
+                }
+                if lengths[256] == 0 {
+                    return fail(out, r, "no end-of-block code")
+                }
+                match build_huffman(lengths[0..nlen].to_vec()) {
+                    Some(h) => lit = h,
+                    None => return fail(out, r, "over-subscribed literal/length code"),
+                }
+                match build_huffman(lengths[nlen..nlen + ndist].to_vec()) {
+                    Some(h) => dist = h,
+                    None => return fail(out, r, "over-subscribed distance code"),
+                }
+            }
+            let lh2 = lit
+            let dh2 = dist
+            let mut done = false
+            while !done {
+                let sym = decode_symbol(r, lh2)
+                if sym < 0 {
+                    return fail(out, r, "bad literal/length code")
+                }
+                if sym < 256 {
+                    out.push(sym)
+                } else if sym == 256 {
+                    done = true
+                } else {
+                    let li = sym - 257
+                    if li >= 29 {
+                        return fail(out, r, "bad length symbol")
+                    }
+                    let length = lbase[li] + get_bits(r, lextra[li])
+                    let ds = decode_symbol(r, dh2)
+                    if ds < 0 || ds >= 30 {
+                        return fail(out, r, "bad distance code")
+                    }
+                    let d = dbase[ds] + get_bits(r, dextra[ds])
+                    if r.failed {
+                        return fail(out, r, "truncated match")
+                    }
+                    if d > out.len() as int {
+                        return fail(out, r, "distance too far back")
+                    }
+                    let mut j = 0
+                    let base = out.len() as int - d
+                    while j < length {
+                        out.push(out[base + j])
+                        j += 1
+                    }
+                }
+            }
+        }
+    }
+    Inflated { data: out, end: r.pos, error: "" }
+}
+
+/// Decompresses a zlib stream (RFC 1950): checks the two header bytes, inflates, and verifies the Adler-32.
+pub fn zlib_decompress(bytes: Vec<int>) -> Inflated {
+    if bytes.len() < 6 {
+        return Inflated { data: [], end: 0, error: "zlib stream too short" }
+    }
+    let cmf = bytes[0]
+    let flg = bytes[1]
+    if (cmf & 15) != 8 || (cmf >> 4) > 7 {
+        return Inflated { data: [], end: 0, error: "unsupported zlib compression method" }
+    }
+    if (cmf * 256 + flg) % 31 != 0 {
+        return Inflated { data: [], end: 0, error: "zlib header check failed" }
+    }
+    if (flg & 32) != 0 {
+        return Inflated { data: [], end: 0, error: "preset dictionary not supported" }
+    }
+    let res = inflate(bytes, 2)
+    if res.error != "" {
+        return res
+    }
+    if res.end + 4 > bytes.len() as int {
+        return Inflated { data: res.data, end: res.end, error: "missing Adler-32" }
+    }
+    let stored = bytes[res.end] * 16777216 + bytes[res.end + 1] * 65536 + bytes[res.end + 2] * 256 + bytes[res.end + 3]
+    if stored != adler32(res.data) {
+        return Inflated { data: res.data, end: res.end, error: "Adler-32 mismatch" }
+    }
+    Inflated { data: res.data, end: res.end + 4, error: "" }
+}

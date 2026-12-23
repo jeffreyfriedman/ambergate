@@ -1,0 +1,76 @@
+// `ambergate render --display-list <file> --out <file.png>`: reads a display list in its text form (see
+// `paint::display_text`), paints it, and writes the result as a PNG. Reads and writes stay inside the project (the
+// `fs.read` and `fs.write` grants in wj.toml).
+use std::fs
+use crate::paint::display_text::parse_display_list
+use crate::paint::raster::paint
+use crate::paint::png::{encode_png, default_options}
+
+pub struct RenderResult {
+    pub stdout: string,
+    pub stderr: string,
+    pub status: int,
+}
+
+pub const RENDER_USAGE: string = "usage: ambergate render --display-list <file> --out <file.png>"
+
+/// The largest canvas the command will allocate: 8192 by 8192 pixels.
+pub const MAX_PIXELS: int = 67108864
+
+fn failure(text: string, status: int) -> RenderResult {
+    RenderResult { stdout: "", stderr: text, status: status }
+}
+
+/// The output path when it stays inside the working directory: relative, with no `..` segment. Anything else is
+/// refused (empty result), so a path that came from untrusted text can never name a file outside the project.
+/// wj-taint: sanitizer
+fn safe_output_path(path: string) -> string {
+    if path.starts_with("/") || path.contains("\\") || path.contains(":") { return "" }
+    for part in path.split("/") {
+        if part == ".." { return "" }
+    }
+    path.to_string()
+}
+
+pub fn run_render(args: Vec<string>) -> RenderResult {
+    let mut input = ""
+    let mut output = ""
+    let mut i = 0
+    while i < args.len() as int {
+        let a = args[i]
+        if (a == "--display-list" || a == "--out") && i + 1 < args.len() as int {
+            if a == "--out" { output = args[i + 1] } else { input = args[i + 1] }
+            i += 2
+        } else {
+            return failure(RENDER_USAGE, 2)
+        }
+    }
+    if input == "" || output == "" {
+        return failure(RENDER_USAGE, 2)
+    }
+    let output = safe_output_path(output)
+    if output == "" {
+        return failure("ambergate: --out must be a relative path inside the working directory", 2)
+    }
+    let text = match fs.read_to_string(input) {
+        Ok(t) => t,
+        Err(e) => return failure("ambergate: cannot read ${input}: ${e}", 1),
+    }
+    let parsed = parse_display_list(text)
+    if parsed.error != "" {
+        return failure("ambergate: ${input}: ${parsed.error}", 1)
+    }
+    if parsed.list.width * parsed.list.height > MAX_PIXELS {
+        return failure("ambergate: ${input}: canvas larger than ${MAX_PIXELS} pixels", 1)
+    }
+    let fb = paint(parsed.list)
+    let png = encode_png(fb.width, fb.height, fb.pixels, default_options())
+    let mut bytes: Vec<u8> = []
+    for b in png {
+        bytes.push(b as u8)
+    }
+    match fs.write_bytes(output, bytes) {
+        Ok(_) => RenderResult { stdout: "wrote ${output} (${fb.width}x${fb.height}, ${png.len()} bytes)", stderr: "", status: 0 },
+        Err(e) => failure("ambergate: cannot write ${output}: ${e}", 1),
+    }
+}

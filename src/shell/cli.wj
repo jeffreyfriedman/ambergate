@@ -5,6 +5,7 @@ use std::fs
 use std::env
 use crate::ports::Fetcher
 use crate::shell::extract_cmd
+use crate::shell::render_cmd
 use crate::shell::file_fetcher::file_fetcher_within
 
 pub struct CliOutcome {
@@ -15,7 +16,7 @@ pub struct CliOutcome {
 
 pub const VERSION: string = "0.1.0"
 
-pub const USAGE: string = "usage: ambergate <command>\n\ncommands:\n  version            print the engine version\n  parse-html <file>  parse an HTML file (the parser lands in milestone M0)\n  extract <url-or-file> [--format text|markdown|outline|json] [--allow <origin|file|fs.read=dir>]...\n                     fetch, parse and extract a page"
+pub const USAGE: string = "usage: ambergate <command>\n\ncommands:\n  version            print the engine version\n  parse-html <file>  parse an HTML file (the parser lands in milestone M0)\n  extract <url-or-file> [--format text|markdown|outline|json] [--allow <origin|file|fs.read=dir>]...\n                     fetch, parse and extract a page\n  render --display-list <file> --out <file.png>\n                     paint a display list and write a PNG"
 
 fn ok(text: string) -> CliOutcome {
     CliOutcome { stdout: text, stderr: "", status: 0 }
@@ -103,6 +104,10 @@ pub fn run_cli_in<F: Fetcher>(args: Vec<string>, fetcher: F, cwd: string, root: 
     if cmd == "extract" {
         let rest = args[1..args.len()].to_vec()
         let r = extract_cmd::run_extract_in(rest, fetcher, cwd, root, decoder)
+        return CliOutcome { stdout: r.stdout, stderr: r.stderr, status: r.status }
+    }
+    if cmd == "render" {
+        let r = render_cmd::run_render(args[1..args.len()].to_vec())
         return CliOutcome { stdout: r.stdout, stderr: r.stderr, status: r.status }
     }
     fail("ambergate: unknown command `${cmd}`\n${USAGE}", 2)

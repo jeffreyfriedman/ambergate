@@ -1,0 +1,92 @@
+// The text form of display lists and the `render` command.
+use std::fs
+use crate::paint::display_list::*
+use crate::paint::display_text::*
+use crate::paint::framebuffer::*
+use crate::paint::png::decode_png
+use crate::paint::raster::paint
+use crate::shell::run_cli
+
+@test
+fn colors_parse_with_and_without_alpha() {
+    assert_eq(parse_color("#ff8000"), 0xFF8000FF)
+    assert_eq(parse_color("#FF800080"), 0xFF800080)
+    assert_eq(parse_color("ff8000"), -1)
+    assert_eq(parse_color("#ff80"), -1)
+    assert_eq(parse_color("#gg8000"), -1)
+}
+
+@test
+fn a_list_parses_into_items_in_order() {
+    let p = parse_display_list("// c\nsize 8 4\n\nbackground #102030\nfill 1 2 3 4 #ff000080\nclip 0 0 4 4\nendclip\nborder 0 0 8 4 1 2 3 4 #000000 #111111 #222222 #333333\n")
+    assert_eq(p.error, "")
+    assert_eq(p.list.width, 8)
+    assert_eq(p.list.height, 4)
+    assert_eq(p.list.background, 0x102030FF)
+    assert_eq(p.list.items.len() as int, 4)
+    match p.list.items[0] {
+        DisplayItem::Fill { x, y, w, h, color } => {
+            assert_eq(x, 1)
+            assert_eq(h, 4)
+            assert_eq(color, 0xFF000080)
+        },
+        _ => assert(false, "first item is a fill"),
+    }
+}
+
+@test
+fn errors_name_the_line() {
+    assert_eq(parse_display_list("size 4 4\nfill 1 2 3 #ffffff").error, "line 2: cannot read `fill 1 2 3 #ffffff`")
+    assert_eq(parse_display_list("size 4 x").error, "line 1: bad number `x`")
+    assert_eq(parse_display_list("size 4 4\nfill 0 0 1 1 #12").error, "line 2: bad color `#12`")
+    assert(parse_display_list("fill 0 0 1 1 #ffffff").error.contains("size"), "a size line is required")
+    assert(parse_display_list("size 0 4").error.contains("positive"), "sizes must be positive")
+}
+
+@test
+fn render_writes_a_png_that_decodes_to_the_painted_list() {
+    let out = run_cli(["render", "--display-list", "tests/paint/fixtures/demo.dl", "--out", ".cache/paint-demo.png"])
+    assert_eq(out.status, 0)
+    assert(out.stdout.starts_with("wrote .cache/paint-demo.png (64x40, "), out.stdout)
+    let raw = match fs.read_bytes(".cache/paint-demo.png") {
+        Ok(b) => b,
+        Err(e) => return,
+    }
+    let mut bytes: Vec<int> = []
+    for b in raw {
+        bytes.push(b as int)
+    }
+    let img = decode_png(bytes)
+    assert_eq(img.error, "")
+    let text = match fs.read_to_string("tests/paint/fixtures/demo.dl") {
+        Ok(t) => t,
+        Err(e) => return,
+    }
+    assert_eq(img.pixels, paint(parse_display_list(text).list).pixels)
+    // Spot checks (blend value from exact rational arithmetic in Python): the page background, the card, the blended badge,
+    // and the clipped stripe (visible only at x 34..54, y 10..22).
+    assert_eq(img.pixels[0], 0xF4F1EAFF)
+    assert_eq(img.pixels[20 * 64 + 20], 0xFFFFFFFF)
+    assert_eq(img.pixels[12 * 64 + 12], rgba(255, 204, 127, 255))
+    assert_eq(img.pixels[11 * 64 + 40], 0x8E44ADFF)
+    assert_eq(img.pixels[11 * 64 + 53], 0x8E44ADFF)
+    assert_eq(img.pixels[11 * 64 + 54], 0xFFFFFFFF)
+    assert_eq(img.pixels[9 * 64 + 40], 0xFFFFFFFF)
+}
+
+@test
+fn render_reports_usage_and_input_errors() {
+    assert_eq(run_cli(["render"]).status, 2)
+    assert_eq(run_cli(["render", "--display-list", "x"]).status, 2)
+    let missing = run_cli(["render", "--display-list", "tests/paint/fixtures/none.dl", "--out", ".cache/x.png"])
+    assert_eq(missing.status, 1)
+    assert(missing.stderr.contains("cannot read"), missing.stderr)
+}
+
+@test
+fn render_refuses_an_output_path_outside_the_working_directory() {
+    for bad in ["/tmp/out.png", "../out.png", "a/../../out.png", "C:out.png"] {
+        let out = run_cli(["render", "--display-list", "tests/paint/fixtures/demo.dl", "--out", bad])
+        assert_eq(out.status, 2)
+    }
+}

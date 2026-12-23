@@ -1,0 +1,26 @@
+// The display list: paint-ordered drawing commands in device pixels (integers), independent of layout. Colors are
+// packed `0xRRGGBBAA`. Layout turns fragments into these items; `raster` draws them.
+
+pub enum DisplayItem {
+    /// A solid rectangle.
+    Fill { x: int, y: int, w: int, h: int, color: int },
+    /// A solid-style border drawn inside the border box (x, y, w, h), with a width and a color per side. Adjacent
+    /// sides meet along the diagonal from the outer corner to the inner corner, as in CSS Backgrounds and Borders 3
+    /// section 5.2 (the corner of two borders is split by that line).
+    Border { x: int, y: int, w: int, h: int, top: int, right: int, bottom: int, left: int, top_color: int, right_color: int, bottom_color: int, left_color: int },
+    /// Restricts later items to the intersection of the current clip and this rectangle, until the matching PopClip.
+    PushClip { x: int, y: int, w: int, h: int },
+    PopClip,
+}
+
+pub struct DisplayList {
+    pub width: int,
+    pub height: int,
+    /// The canvas color before any item is drawn.
+    pub background: int,
+    pub items: Vec<DisplayItem>,
+}
+
+pub fn display_list(width: int, height: int, background: int) -> DisplayList {
+    DisplayList { width: width, height: height, background: background, items: [] }
+}

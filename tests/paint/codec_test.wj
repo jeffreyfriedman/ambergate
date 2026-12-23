@@ -1,0 +1,191 @@
+// Checksums, inflate and deflate. Every known answer below was computed by Python's zlib module (an independent
+// implementation) when the test was written; the generator is the LCG in `lcg_bytes`, replicated line for line.
+use std::fs
+use crate::paint::checksum::*
+use crate::paint::inflate::*
+use crate::paint::deflate::*
+
+/// s = (s * 1103515245 + 12345) & 0x7fffffff; each byte is (s >> 16) % modulus.
+fn lcg_bytes(seed: int, n: int, modulus: int) -> Vec<int> {
+    let mut s = seed
+    let mut out: Vec<int> = []
+    let mut i = 0
+    while i < n {
+        s = (s * 1103515245 + 12345) & 0x7fffffff
+        out.push((s >> 16) % modulus)
+        i += 1
+    }
+    out
+}
+
+fn text(s: string) -> Vec<int> {
+    let mut out: Vec<int> = []
+    for ch in s.chars() {
+        out.push(ch as int)
+    }
+    out
+}
+
+@test
+fn crc32_known_answers() {
+    let t = crc_table()
+    assert_eq(crc32(t, text("123456789")), 0xCBF43926)
+    assert_eq(crc32(t, []), 0)
+    assert_eq(crc32(t, lcg_bytes(7, 1000, 256)), 0xBEB7EBE8)
+    assert_eq(crc32(t, lcg_bytes(99, 70000, 256)), 0xB638CE60)
+}
+
+@test
+fn crc32_update_matches_one_shot() {
+    let t = crc_table()
+    let a = lcg_bytes(7, 1000, 256)
+    let mut c = crc32_update(t, 0xFFFFFFFF, a[0..400].to_vec())
+    c = crc32_update(t, c, a[400..1000].to_vec())
+    assert_eq(c ^ 0xFFFFFFFF, 0xBEB7EBE8)
+}
+
+@test
+fn adler32_known_answers() {
+    assert_eq(adler32(text("Wikipedia")), 0x11E60398)
+    assert_eq(adler32([]), 1)
+    assert_eq(adler32(lcg_bytes(7, 1000, 256)), 0x5058F3B3)
+    assert_eq(adler32(lcg_bytes(99, 70000, 256)), 0x68191DA2)
+}
+
+// zlib.compress(b"hello, stored block", 0)
+fn stored_fixture() -> Vec<int> {
+    [120, 1, 1, 19, 0, 236, 255, 104, 101, 108, 108, 111, 44, 32, 115, 116, 111, 114, 101, 100, 32, 98, 108, 111, 99, 107, 70, 206, 7, 29]
+}
+
+// zlib.compress(b"abcabcabcabc hello hello", 9): one fixed-Huffman block (BTYPE 1).
+fn fixed_fixture() -> Vec<int> {
+    [120, 218, 75, 76, 74, 78, 132, 33, 133, 140, 212, 156, 156, 124, 8, 9, 0, 112, 18, 9, 1]
+}
+
+fn read_fixture(name: string) -> Vec<int> {
+    let raw = match fs.read_bytes("tests/paint/fixtures/${name}") {
+        Ok(b) => b,
+        Err(e) => return [],
+    }
+    let mut out: Vec<int> = []
+    for b in raw {
+        out.push(b as int)
+    }
+    out
+}
+
+@test
+fn inflate_stored_block() {
+    let r = zlib_decompress(stored_fixture())
+    assert_eq(r.error, "")
+    assert_eq(r.data, text("hello, stored block"))
+    assert_eq(r.end, 30)
+}
+
+@test
+fn inflate_fixed_block() {
+    let z = fixed_fixture()
+    assert_eq((z[2] >> 1) & 3, 1)
+    let r = zlib_decompress(z)
+    assert_eq(r.error, "")
+    assert_eq(r.data, text("abcabcabcabc hello hello"))
+}
+
+@test
+fn inflate_dynamic_block() {
+    let z = read_fixture("dynamic.zlib")
+    assert_eq(z.len() as int, 1423)
+    assert_eq((z[2] >> 1) & 3, 2)
+    let alphabet = text("etaoinsh")
+    let mut expect: Vec<int> = []
+    for k in lcg_bytes(5, 3000, 8) {
+        expect.push(alphabet[k])
+    }
+    let r = zlib_decompress(z)
+    assert_eq(r.error, "")
+    assert_eq(r.data, expect)
+}
+
+@test
+fn inflate_rejects_damaged_streams() {
+    let mut bad_adler = fixed_fixture()
+    bad_adler[20] = bad_adler[20] ^ 1
+    assert_eq(zlib_decompress(bad_adler).error, "Adler-32 mismatch")
+    let mut bad_header = fixed_fixture()
+    bad_header[1] = 218 ^ 1
+    assert_eq(zlib_decompress(bad_header).error, "zlib header check failed")
+    let truncated = fixed_fixture()[0..12].to_vec()
+    assert(zlib_decompress(truncated).error != "", "truncated stream is an error")
+    // BTYPE 3 is reserved.
+    assert_eq(inflate([0x07, 0x00], 0).error, "reserved block type")
+    // A stored block whose NLEN is not the complement of LEN.
+    assert_eq(inflate([0x01, 0x05, 0x00, 0x00, 0x00, 1, 2, 3, 4, 5], 0).error, "stored block length check failed")
+}
+
+@test
+fn stored_encoder_matches_zlib_level_0_exactly() {
+    assert_eq(zlib_stored(text("hello, stored block")), stored_fixture())
+    assert_eq(zlib_stored([]), [120, 1, 1, 0, 0, 255, 255, 0, 0, 0, 1])
+    assert_eq(zlib_stored(lcg_bytes(3, 1, 256)), [120, 1, 1, 1, 0, 254, 255, 83, 0, 84, 0, 84])
+    assert_eq(zlib_stored(lcg_bytes(3, 5, 256)), [120, 1, 1, 5, 0, 250, 255, 83, 195, 125, 120, 142, 7, 165, 2, 154])
+}
+
+@test
+fn stored_encoder_splits_blocks_at_65535() {
+    let z = zlib_stored(lcg_bytes(99, 70000, 256))
+    // Python's zlib.decompress accepted these bytes and returned the 70000 input bytes when the test was written,
+    // and its CRC-32 of the stream is 0x542899FA. (zlib's own level 0 splits blocks elsewhere, so the stream
+    // differs from zlib.compress(..., 0) even though both are valid.)
+    assert_eq(z.len() as int, 70016)
+    assert_eq(crc32(crc_table(), z), 0x542899FA)
+    // First block: not final, LEN 65535, NLEN 0.
+    assert_eq(z[2..7].to_vec(), [0, 255, 255, 0, 0])
+    let back = zlib_decompress(z)
+    assert_eq(back.error, "")
+    assert_eq(back.data.len() as int, 70000)
+}
+
+@test
+fn fixed_encoder_round_trips_and_pins_its_bytes() {
+    let src = text("abcabcabcabc hello hello")
+    let z = zlib_fixed(src)
+    // Verified when written: Python's zlib.decompress(z) == src. The bytes are pinned (CRC-32 0xB235DDB8).
+    assert_eq(z, [120, 94, 75, 76, 74, 134, 35, 133, 140, 212, 156, 156, 124, 8, 9, 0, 112, 18, 9, 1])
+    let r = zlib_decompress(z)
+    assert_eq(r.error, "")
+    assert_eq(r.data, src)
+}
+
+@test
+fn fixed_encoder_round_trips_random_and_repetitive_data() {
+    let noise = lcg_bytes(11, 3000, 256)
+    let z1 = zlib_fixed(noise)
+    assert_eq(zlib_decompress(z1).data, noise)
+    // Few distinct symbols repeat, so matches (including distance 1 and the maximum length 258) must pay off.
+    let runs = lcg_bytes(13, 6000, 3)
+    let z2 = zlib_fixed(runs)
+    assert_eq(zlib_decompress(z2).data, runs)
+    assert((z2.len() as int) < 3000, "repetitive data shrinks")
+    let mut flat: Vec<int> = []
+    let mut i = 0
+    while i < 5000 {
+        flat.push(7)
+        i += 1
+    }
+    let z3 = zlib_fixed(flat)
+    assert_eq(zlib_decompress(z3).data, flat)
+    assert((z3.len() as int) < 100, "a flat run is a few matches")
+}
+
+@test
+fn fixed_encoder_handles_tiny_inputs() {
+    assert_eq(zlib_decompress(zlib_fixed([])).data, [])
+    assert_eq(zlib_decompress(zlib_fixed([200])).data, [200])
+    assert_eq(zlib_decompress(zlib_fixed([1, 2])).data, [1, 2])
+}
+
+@test
+fn huffman_rejects_oversubscribed_lengths() {
+    assert(build_huffman([1, 1, 1]).is_none(), "three 1-bit codes cannot exist")
+    assert(build_huffman([1, 1]).is_some(), "two 1-bit codes are complete")
+}
