@@ -235,7 +235,7 @@ pub struct Page {
 
 /// Fetches `target` (a URL or a file path) under the capability grants the command line implies, sniffs its type and
 /// decodes it. Err carries the failure result, ready to return from a command. Shared by `extract` and `layout`.
-pub fn fetch_page<F: Fetcher>(target: string, allow: Vec<string>, inner: F, cwd: string, root: string, decoder: Decoder) -> Result<Page, ExtractResult> {
+pub fn fetch_page<F: Fetcher>(target: string, allow: Vec<string>, inner: F, cwd: string, root: string, decoder: Decoder, command: string, usage: string) -> Result<Page, ExtractResult> {
     let url = if has_url_scheme(target) { target } else { file_url_for_path(target, cwd) }
     // Reading a file takes a read directory: the working directory (the program's `fs.read` grant) and any
     // `--allow fs.read=<dir>`. A file target outside all of them is refused here, before anything is read.
@@ -246,7 +246,7 @@ pub fn fetch_page<F: Fetcher>(target: string, allow: Vec<string>, inner: F, cwd:
     for a in allow {
         let g = match parse_allow(a, cwd) {
             Ok(g) => g,
-            Err(m) => return Err(failure("ambergate extract: --allow ${a}: ${m}\n${EXTRACT_USAGE}", 2)),
+            Err(m) => return Err(failure("ambergate ${command}: --allow ${a}: ${m}\n${usage}", 2)),
         }
         if a.starts_with("fs.read=") { read_dirs.push(g) }
         origins.push(g)
@@ -300,7 +300,7 @@ pub fn run_extract_in<F: Fetcher>(args: Vec<string>, inner: F, cwd: string, root
     if format != "text" && format != "markdown" && format != "outline" && format != "json" {
         return failure("ambergate extract: unknown format `${format}` (text, markdown, outline or json)", 2)
     }
-    let page = match fetch_page(target, allow, inner, cwd, root, decoder) {
+    let page = match fetch_page(target, allow, inner, cwd, root, decoder, "extract", EXTRACT_USAGE) {
         Ok(p) => p,
         Err(f) => return f,
     }

@@ -71,3 +71,10 @@ fn a_wrong_value_count_drops_the_declaration() {
 fn var_in_a_shorthand_is_not_expanded() {
     assert_eq(edges("#a { margin: var(--m) }", "margin", ""), "0px 0px 0px 0px")
 }
+
+@test
+fn border_with_a_multibyte_value_does_not_abort() {
+    // Backgrounds 3, 4: an unrecognized token is a color candidate, never a crash.
+    assert_eq(on_a("#a { border: 2px solid éx }", "border-top-width"), "2px")
+    assert_eq(on_a("#a { border: é }", "border-top-width"), "0px")
+}

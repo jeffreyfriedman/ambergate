@@ -73,7 +73,7 @@ pub fn run_layout_in<F: Fetcher>(args: Vec<string>, inner: F, cwd: string, root:
         }
     }
     if target == "" { return failure(LAYOUT_USAGE, 2) }
-    let page = match fetch_page(target, allow, inner, cwd, root, decoder) {
+    let page = match fetch_page(target, allow, inner, cwd, root, decoder, "layout", LAYOUT_USAGE) {
         Ok(p) => p,
         Err(f) => return f,
     }

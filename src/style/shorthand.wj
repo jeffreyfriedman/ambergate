@@ -64,8 +64,11 @@ fn is_border_style(w: string) -> bool {
 fn is_border_width(w: string) -> bool {
     let l = ascii_lower(w)
     if l == "thin" || l == "medium" || l == "thick" { return true }
-    let c = l[0..1]
-    l.starts_with("calc(") || l.starts_with("min(") || l.starts_with("max(") || l.starts_with("clamp(") || c == "." || c == "+" || c == "-" || (c >= "0" && c <= "9")
+    // Compared by prefix: a byte slice such as l[0..1] panics when the first character is multi-byte.
+    if l.starts_with("calc(") || l.starts_with("min(") || l.starts_with("max(") || l.starts_with("clamp(") { return true }
+    if l.starts_with(".") || l.starts_with("+") || l.starts_with("-") { return true }
+    for d in ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"] { if l.starts_with(d) { return true } }
+    false
 }
 
 // `border` and `border-<side>`: width, style and color in any order, each at most once; the missing ones are reset to
@@ -136,7 +139,7 @@ pub fn is_shorthand(name: string) -> bool { longhands_of(name).len() > 0 }
 // The longhand declarations for `name: value`, or None when `name` is not a shorthand.
 pub fn expand(name: string, value: string) -> Option<Vec<Pair>> {
     if !is_shorthand(name) { return None }
-    if value.contains("var(") { return Some([]) }
+    if ascii_lower(value).contains("var(") { return Some([]) }
     let parts = parts_of(value)
     if parts.len() == 0 { return Some([]) }
     if parts.len() == 1 && is_wide_keyword(parts[0]) { return Some(wide(name, ascii_lower(parts[0]))) }

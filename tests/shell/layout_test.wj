@@ -54,3 +54,24 @@ fn usage_errors_exit_with_status_2() {
     assert_eq(run_cli(["layout", "a.html", "--viewport", "bad"]).status, 2)
     assert_eq(run_cli(["layout", "a.html", "--nope"]).status, 2)
 }
+
+@test
+fn layout_survives_a_multibyte_border_value() {
+    // A border value that starts with a multi-byte character used to abort the whole command (a byte slice off a
+    // character boundary in the border width check).
+    let page = "<style>body{margin:0} #a { border: 2px solid éx; height: 10px; width: 20px }</style><div id=a></div>"
+    let out = run_cli_with(["layout", "https://site.example/"], site(page), "/work", decode_utf8)
+    assert_eq(out.status, 0)
+    assert(out.stdout.contains("div#a"), out.stdout)
+    let page2 = "<style>#a { border: é; border-width: é; border-top: éx 1px }</style><div id=a></div>"
+    let out2 = run_cli_with(["layout", "https://site.example/"], site(page2), "/work", decode_utf8)
+    assert_eq(out2.status, 0)
+}
+
+@test
+fn layout_allow_error_names_the_layout_command() {
+    let out = run_cli_with(["layout", "https://site.example/", "--allow", "bogus"], site("<p>x"), "/work", decode_utf8)
+    assert_eq(out.status, 2)
+    assert(out.stderr.contains("ambergate layout: --allow bogus"), out.stderr)
+    assert(!out.stderr.contains("ambergate extract"), out.stderr)
+}
