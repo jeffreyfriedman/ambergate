@@ -6,7 +6,7 @@ use crate::css::selector::Complex
 use crate::dom::document::Document
 use crate::dom::node::*
 use crate::dom::traverse
-use crate::style::matcher::{MatchCtx, matches_list}
+use crate::style::matcher::{MatchCtx, matches_list, matches_list_memo, new_memos}
 use crate::style::state::{StateProvider, no_states}
 
 fn ctx_for(doc: Document, scope: NodeId, states: Box<dyn StateProvider>) -> MatchCtx {
@@ -16,9 +16,10 @@ fn ctx_for(doc: Document, scope: NodeId, states: Box<dyn StateProvider>) -> Matc
 // First descendant element of `root` in tree order matching `list`; NodeId::none() when there is none.
 pub fn first_match(doc: Document, root: NodeId, list: Vec<Complex>, states: Box<dyn StateProvider>) -> NodeId {
     let ctx = ctx_for(doc, root, states)
+    let mut memos = new_memos(doc, list)
     let mut n = traverse::following(doc, root, root)
     while n.is_some() {
-        if doc.is_element(n) && matches_list(ctx, list, n) { return n }
+        if doc.is_element(n) && matches_list_memo(ctx, list, n, memos) { return n }
         n = traverse::following(doc, n, root)
     }
     NodeId::none()
@@ -26,10 +27,11 @@ pub fn first_match(doc: Document, root: NodeId, list: Vec<Complex>, states: Box<
 
 pub fn all_matches(doc: Document, root: NodeId, list: Vec<Complex>, states: Box<dyn StateProvider>) -> Vec<NodeId> {
     let ctx = ctx_for(doc, root, states)
+    let mut memos = new_memos(doc, list)
     let mut out: Vec<NodeId> = []
     let mut n = traverse::following(doc, root, root)
     while n.is_some() {
-        if doc.is_element(n) && matches_list(ctx, list, n) { out.push(n) }
+        if doc.is_element(n) && matches_list_memo(ctx, list, n, memos) { out.push(n) }
         n = traverse::following(doc, n, root)
     }
     out

@@ -263,5 +263,7 @@ run_mutant src/encoding/prescan.wj "        if bytes[j] <= 32 { return \"\" }
 run_mutant tools/private_names_gate.wj "if tracker_at(c, i) {
                 return line_no" "if false && tracker_at(c, i) {
                 return line_no" tracker-id-check-disabled tools/private_names_gate.wj
+# Selector query memo: not recording the answers makes `html div` over a deep chain quadratic again.
+run_mutant src/style/matcher.wj "    for idx in path { memo.known[j][idx] = mark }" "" query-memo-answers-not-recorded tests/style/query_perf_test.wj
 if [ "$FAIL" -ne 0 ]; then echo "must-fail gate: FAILED"; exit 1; fi
 echo "must-fail gate: ok"

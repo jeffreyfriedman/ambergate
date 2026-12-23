@@ -148,6 +148,111 @@ fn chain_run(ctx: MatchCtx, cx: Complex, el: NodeId, anchor: NodeId) -> (bool, i
 
 fn match_chain(ctx: MatchCtx, cx: Complex, el: NodeId, anchor: NodeId) -> bool { chain_run(ctx, cx, el, anchor).0 }
 
+// ---- Whole-query memo for ancestor-only selectors ----
+//
+// chain_run costs O(depth) per element for a descendant combinator, so a query over a d-deep chain costs O(d^2) in
+// total (`html div` over 2000 nested divs took about 34 s interpreted). A selector made only of descendant and child
+// combinators asks, per descendant step j, "does a proper ancestor of this element match the selector's first j + 1
+// compounds?". That answer depends on the element alone, and for a parent p it follows from p's own answer:
+//   A_j(n) = S_j(parent(n)) or A_j(parent(n)), where S_j(x) = "x matches compounds 0..=j as the rightmost compound".
+// ChainMemo keeps A_j per node for one query (the document does not change during it, and :scope and the state
+// provider are fixed), so each node is resolved once per step and the whole query is O(nodes x compounds). Selectors
+// with a sibling combinator or a relative leading combinator keep using chain_run.
+pub struct ChainMemo {
+    pub pure: bool,
+    // known[j][node index]: 0 not yet known, 1 an ancestor satisfies compounds 0..=j, 2 none does.
+    pub known: Vec<Vec<int>>,
+    // Compound evaluations spent through this memo (a deterministic cost measure for tests).
+    pub evals: int,
+}
+
+pub fn new_memo(doc: Document, cx: Complex) -> ChainMemo {
+    let n = cx.compounds.len() as int
+    let mut pure = cx.rel == COMB_NONE && n >= 2
+    let mut k = 0
+    while k < cx.combs.len() as int {
+        if cx.combs[k] != COMB_DESCENDANT && cx.combs[k] != COMB_CHILD { pure = false }
+        k += 1
+    }
+    let mut known: Vec<Vec<int>> = []
+    if pure {
+        let size = doc.kinds.len() as int
+        let mut j = 0
+        while j < n - 1 {
+            let mut row: Vec<int> = []
+            let mut i = 0
+            while i < size {
+                row.push(0)
+                i += 1
+            }
+            known.push(row)
+            j += 1
+        }
+    }
+    ChainMemo { pure: pure, known: known, evals: 0 }
+}
+
+pub fn new_memos(doc: Document, list: Vec<Complex>) -> Vec<ChainMemo> {
+    let mut out: Vec<ChainMemo> = []
+    for cx in list { out.push(new_memo(doc, cx)) }
+    out
+}
+
+// Whether `el` matches compounds 0..=j of `cx` with compound j on `el` (a pure selector: only ancestors matter).
+fn prefix_matches(ctx: MatchCtx, cx: Complex, j: int, el: NodeId, memo: ChainMemo) -> bool {
+    memo.evals += 1
+    if !match_compound(ctx, cx.compounds[j], el) { return false }
+    if j == 0 { return true }
+    if cx.combs[j - 1] == COMB_CHILD {
+        let p = traverse::parent_element(ctx.doc, el)
+        return p.is_some() && prefix_matches(ctx, cx, j - 1, p, memo)
+    }
+    ancestor_matches(ctx, cx, j - 1, el, memo)
+}
+
+// A_j(el): whether a proper ancestor element of `el` matches compounds 0..=j. Walks up until the first ancestor that
+// settles it (a match, the root, or a node whose answer is already known), then records the answer for every node
+// walked, so a later element that starts below one of them stops there.
+fn ancestor_matches(ctx: MatchCtx, cx: Complex, j: int, el: NodeId, memo: ChainMemo) -> bool {
+    let doc = ctx.doc
+    let mut path: Vec<int> = []
+    let mut cur = el
+    let mut result = false
+    loop {
+        let k = memo.known[j][cur.index]
+        if k != 0 {
+            result = k == 1
+            break
+        }
+        path.push(cur.index)
+        let p = traverse::parent_element(doc, cur)
+        if p.is_none() { break }
+        if prefix_matches(ctx, cx, j, p, memo) {
+            result = true
+            break
+        }
+        cur = p
+    }
+    let mark = if result { 1 } else { 2 }
+    for idx in path { memo.known[j][idx] = mark }
+    result
+}
+
+// matches_list with one memo per complex selector (from new_memos), shared by every element of one query.
+pub fn matches_list_memo(ctx: MatchCtx, list: Vec<Complex>, el: NodeId, memos: Vec<ChainMemo>) -> bool {
+    let mut i = 0
+    while i < list.len() as int {
+        let cx = list[i]
+        if memos[i].pure {
+            if prefix_matches(ctx, cx, cx.compounds.len() as int - 1, el, memos[i]) { return true }
+        } else if match_chain(ctx, cx, el, NodeId::none()) {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
 // Compound evaluations spent matching `list` against every element of `els` (stopping at the first matching
 // complex selector of each). A deterministic cost measure, so tests bound the work without timing it.
 pub fn count_steps(ctx: MatchCtx, list: Vec<Complex>, els: Vec<NodeId>) -> int {
