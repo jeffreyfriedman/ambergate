@@ -135,32 +135,41 @@ fn contour_edges(edges: Vec<int>, xs: Vec<int>, ys: Vec<int>, on: Vec<int>, s: i
 /// Adds one row's share of an edge to the accumulation buffer. `dyv` is the signed height the edge spans in this row
 /// (positive for a downward edge). Cell `c` receives the area to the right of the edge inside it; cell `c + 1` the rest,
 /// so a running sum along the row gives the covered area at each pixel (full pixel = SUB * SUB).
-fn add_row(acc: Vec<int>, base: int, xa: int, xb: int, dyv: int) {
+fn add_row(acc: Vec<int>, base: int, stride: int, xa: int, xb: int, dyv: int) {
     let xl = if xa < xb { xa } else { xb }
     let xr = if xa < xb { xb } else { xa }
     if xl == xr {
-        let c = xl / SUB
+        let c = floor_div(xl, SUB)
         let xm = xl - c * SUB
-        acc[base + c] += dyv * (SUB - xm)
-        acc[base + c + 1] += dyv * xm
+        acc_add(acc, base, stride, c, dyv * (SUB - xm))
+        acc_add(acc, base, stride, c + 1, dyv * xm)
         return
     }
     let dx = xr - xl
     let dyabs = abs_int(dyv)
     let sgn = if dyv < 0 { -1 } else { 1 }
-    let mut c = xl / SUB
-    while c * SUB < xr {
+    let mut c = floor_div(xl, SUB)
+    while c * SUB < xr && c < stride {
         let a = if xl > c * SUB { xl } else { c * SUB }
         let b = if xr < (c + 1) * SUB { xr } else { (c + 1) * SUB }
         let dyc = sgn * ((dyabs * (b - xl)) / dx - (dyabs * (a - xl)) / dx)
         let xm = (a + b) / 2 - c * SUB
-        acc[base + c] += dyc * (SUB - xm)
-        acc[base + c + 1] += dyc * xm
+        acc_add(acc, base, stride, c, dyc * (SUB - xm))
+        acc_add(acc, base, stride, c + 1, dyc * xm)
         c += 1
     }
 }
 
-fn add_edge(acc: Vec<int>, stride: int, x0: int, y0: int, x1: int, y1: int) {
+/// Adds to cell `c` of a row. The buffer covers only the clipped window: a cell left of it folds into the first cell
+/// (the running sum along the row carries it into the window, so the area is unchanged), and a cell right of it is
+/// dropped (nothing inside the window sums over it).
+fn acc_add(acc: Vec<int>, base: int, stride: int, c: int, v: int) {
+    if c >= stride { return }
+    let k = if c < 0 { 0 } else { c }
+    acc[base + k] += v
+}
+
+fn add_edge(acc: Vec<int>, stride: int, rows: int, x0: int, y0: int, x1: int, y1: int) {
     if y0 == y1 { return }
     let mut ax = x0
     let mut ay = y0
@@ -176,20 +185,36 @@ fn add_edge(acc: Vec<int>, stride: int, x0: int, y0: int, x1: int, y1: int) {
     }
     let dy_total = by - ay
     let dx_total = bx - ax
-    let mut r = ay / SUB
-    let r_last = (by - 1) / SUB
+    // Only the rows inside the window exist in the buffer.
+    let mut r = floor_div(ay, SUB)
+    if r < 0 { r = 0 }
+    let mut r_last = floor_div(by - 1, SUB)
+    if r_last > rows - 1 { r_last = rows - 1 }
     while r <= r_last {
         let ya = if ay > r * SUB { ay } else { r * SUB }
         let yb = if by < (r + 1) * SUB { by } else { (r + 1) * SUB }
         let xa = ax + round_div(dx_total * (ya - ay), dy_total)
         let xb = ax + round_div(dx_total * (yb - ay), dy_total)
-        add_row(acc, r * stride, xa, xb, dir * (yb - ya))
+        add_row(acc, r * stride, stride, xa, xb, dir * (yb - ya))
         r += 1
     }
 }
 
+/// A window that no glyph can exceed: the unclipped rasterization.
+pub const NO_WINDOW: int = 1073741824
+
+/// The largest font size accepted, in pixels per em. Larger requests rasterize nothing.
+pub const MAX_SIZE_PX: int = 1024
+
 /// Rasterizes an outline already scaled to subpixel units (y down, relative to the pen origin).
 pub fn rasterize_edges(edges: Vec<int>) -> GlyphBitmap {
+    rasterize_edges_in(edges, -NO_WINDOW, -NO_WINDOW, NO_WINDOW, NO_WINDOW)
+}
+
+/// As `rasterize_edges`, keeping only the pixels inside the window wx0..wx1 by wy0..wy1 (device pixels relative to
+/// the same origin as the edges). The coverage buffer is sized to the part of the glyph inside the window, so a
+/// caller that passes its canvas bounds caps the memory a glyph can take, whatever its size.
+pub fn rasterize_edges_in(edges: Vec<int>, wx0: int, wy0: int, wx1: int, wy1: int) -> GlyphBitmap {
     let n = edges.len() as int
     if n < 8 { return empty_bitmap() }
     let mut minx = edges[0]
@@ -206,10 +231,14 @@ pub fn rasterize_edges(edges: Vec<int>) -> GlyphBitmap {
         if y > maxy { maxy = y }
         i += 2
     }
-    let px0 = floor_div(minx, SUB)
-    let py0 = floor_div(miny, SUB)
-    let px1 = floor_div(maxx + SUB - 1, SUB)
-    let py1 = floor_div(maxy + SUB - 1, SUB)
+    let mut px0 = floor_div(minx, SUB)
+    let mut py0 = floor_div(miny, SUB)
+    let mut px1 = floor_div(maxx + SUB - 1, SUB)
+    let mut py1 = floor_div(maxy + SUB - 1, SUB)
+    if px0 < wx0 { px0 = wx0 }
+    if py0 < wy0 { py0 = wy0 }
+    if px1 > wx1 { px1 = wx1 }
+    if py1 > wy1 { py1 = wy1 }
     let w = px1 - px0
     let h = py1 - py0
     if w <= 0 || h <= 0 { return empty_bitmap() }
@@ -225,7 +254,7 @@ pub fn rasterize_edges(edges: Vec<int>) -> GlyphBitmap {
     let oy = py0 * SUB
     i = 0
     while i < n {
-        add_edge(acc, stride, edges[i] - ox, edges[i + 1] - oy, edges[i + 2] - ox, edges[i + 3] - oy)
+        add_edge(acc, stride, h, edges[i] - ox, edges[i + 1] - oy, edges[i + 2] - ox, edges[i + 3] - oy)
         i += 4
     }
     let mut cov: Vec<int> = []
@@ -249,6 +278,13 @@ pub fn rasterize_edges(edges: Vec<int>) -> GlyphBitmap {
 /// Rasterizes glyph `gid` at `size64` (1/64 pixel per em) with the pen origin `ox`, `oy` subpixel units (0..255) past a
 /// whole pixel. No hinting is applied.
 pub fn rasterize_glyph(f: Font, gid: int, size64: int, ox: int, oy: int) -> GlyphBitmap {
+    rasterize_glyph_in(f, gid, size64, ox, oy, -NO_WINDOW, -NO_WINDOW, NO_WINDOW, NO_WINDOW)
+}
+
+/// As `rasterize_glyph`, keeping only the window wx0..wx1 by wy0..wy1 (device pixels relative to the pen origin). A
+/// size above `MAX_SIZE_PX` pixels per em rasterizes nothing.
+pub fn rasterize_glyph_in(f: Font, gid: int, size64: int, ox: int, oy: int, wx0: int, wy0: int, wx1: int, wy1: int) -> GlyphBitmap {
+    if size64 <= 0 || size64 > MAX_SIZE_PX * 64 { return empty_bitmap() }
     let o = glyph_outline(f, gid)
     let np = o.xs.len() as int
     if np == 0 { return empty_bitmap() }
@@ -267,5 +303,5 @@ pub fn rasterize_glyph(f: Font, gid: int, size64: int, ox: int, oy: int) -> Glyp
         contour_edges(edges, xs, ys, o.on, s, e)
         s = e + 1
     }
-    rasterize_edges(edges)
+    rasterize_edges_in(edges, wx0, wy0, wx1, wy1)
 }

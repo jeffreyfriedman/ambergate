@@ -269,12 +269,15 @@ run_mutant src/fuzz/known.wj '    if !is_measured_kind(head[1]) { return None }
 # Paint: checksums, the border diagonal and the encoder must each turn their suite red.
 run_mutant src/paint/checksum.wj "c = 0xEDB88320 ^ (c >> 1)" "c = 0xEDB88321 ^ (c >> 1)" paint-crc32-polynomial tests/paint/codec_test.wj
 run_mutant src/paint/raster.wj "let horizontal = (2 * ay + 1) * vw < (2 * ax + 1) * hw" "let horizontal = (2 * ay + 1) * vw <= (2 * ax + 1) * hw" paint-border-diagonal-tie tests/paint/raster_test.wj
-if [ "$FAIL" -ne 0 ]; then echo "must-fail gate: FAILED"; exit 1; fi
-echo "must-fail gate: ok"
 # Fonts: the coverage accumulator and the cmap segment search must each turn their suite red.
-run_mutant src/font/scan.wj "        acc[base + c] += dyv * (SUB - xm)" "        acc[base + c] += dyv * xm" font-coverage-edge-weight tests/font/scan_test.wj
+run_mutant src/font/scan.wj "acc_add(acc, base, stride, c, dyv * (SUB - xm))" "acc_add(acc, base, stride, c, dyv * xm)" font-coverage-edge-weight tests/font/scan_test.wj
 run_mutant src/font/ttf.wj "if u16_at(d, end_codes + mid * 2) < cp { lo = mid + 1 } else { hi = mid }" "if u16_at(d, end_codes + mid * 2) <= cp { lo = mid + 1 } else { hi = mid }" font-cmap-segment-search-skips-end-code tests/font/font_test.wj
+# Fonts: contour ends must strictly increase and the shared component budget must hold.
+run_mutant src/font/outline.wj "if ends[c2] <= ends[c2 - 1] { return }" "if ends[c2] < ends[c2 - 1] { return }" font-contour-ends-not-strict tests/font/hostile_test.wj
+run_mutant src/font/outline.wj "if budget[0] > MAX_COMPONENTS {" "if budget[0] > 100000000 {" font-component-budget-unbounded tests/font/hostile_test.wj
 # Image decoding: the Paeth tie-break, the Adam7 pass origins and the sample scaling must each turn the independent PNG fixtures red.
 run_mutant src/paint/png.wj "if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }" "if pa <= pb && pa < pc { a } else if pb <= pc { b } else { c }" png-paeth-left-corner-tie tests/paint/png_decode_test.wj
 run_mutant src/paint/png.wj "fn adam7_x0() -> Vec<int> { [0, 4, 0, 2, 0, 1, 0] }" "fn adam7_x0() -> Vec<int> { [0, 4, 0, 2, 0, 0, 0] }" png-adam7-pass-origin tests/paint/png_decode_test.wj
 run_mutant src/paint/png.wj "(v * 255 + top / 2) / top" "v * 255 / top" png-sample-scaling-truncates tests/paint/png_decode_test.wj
+if [ "$FAIL" -ne 0 ]; then echo "must-fail gate: FAILED"; exit 1; fi
+echo "must-fail gate: ok"

@@ -1,0 +1,76 @@
+// Text size limits and window clipping: a huge text size must not allocate more than the canvas can show, and a
+// clipped rasterization keeps exactly the pixels of the unclipped one.
+use crate::font::ttf::{parse_font, Font}
+use crate::font::scan::{rasterize_glyph, rasterize_glyph_in, MAX_SIZE_PX}
+use crate::font::testfont::build_test_font
+use crate::paint::display_list::*
+use crate::paint::display_text::parse_display_list
+use crate::paint::framebuffer::*
+use crate::paint::raster::paint_with_fonts
+
+fn font_with(extra: Vec<Vec<int>>) -> Font {
+    let r = parse_font(build_test_font(false, false, true))
+    assert_eq(r.error, "")
+    r.font
+}
+
+@test
+fn a_window_keeps_exactly_the_pixels_of_the_unclipped_glyph() {
+    let f = font_with([])
+    // The arch (glyph 4) and the ring (glyph 5) at 40 px per em, windows that cut the left, top and right edges.
+    for gid in [2, 3, 4, 5, 6] {
+        let full = rasterize_glyph(f, gid, 2560, 64, 0)
+        assert(full.width > 4 && full.height > 4, "the glyph has ink")
+        for w in [[-100, -100, 100, 100], [full.left + 3, full.top + 2, full.left + full.width - 2, full.top + full.height - 3], [full.left - 5, full.top + 4, full.left + 6, full.top + full.height + 5]] {
+            let part = rasterize_glyph_in(f, gid, 2560, 64, 0, w[0], w[1], w[2], w[3])
+            let mut row = 0
+            while row < part.height {
+                let mut col = 0
+                while col < part.width {
+                    let fx = part.left + col - full.left
+                    let fy = part.top + row - full.top
+                    assert_eq(part.coverage[row * part.width + col], full.coverage[fy * full.width + fx])
+                    col += 1
+                }
+                row += 1
+            }
+            // The part is the whole intersection of the window and the glyph box.
+            let x0 = if w[0] > full.left { w[0] } else { full.left }
+            let x1 = if w[2] < full.left + full.width { w[2] } else { full.left + full.width }
+            assert_eq(part.width, x1 - x0)
+        }
+    }
+}
+
+@test
+fn a_huge_text_size_is_bounded_by_the_window_and_the_limit() {
+    let f = font_with([])
+    // At the largest size the glyph is about 1000 px, but a 16 by 16 window keeps the bitmap to 16 by 16 at most.
+    let b = rasterize_glyph_in(f, 2, MAX_SIZE_PX * 64, 0, 0, 0, -16, 16, 0)
+    assert(b.width <= 16 && b.height <= 16, "the bitmap is no larger than the window")
+    assert(b.width > 0, "the window shows ink")
+    // Above the limit, nothing is rasterized (and size * 64 or * 4 cannot overflow).
+    assert_eq(rasterize_glyph(f, 2, (MAX_SIZE_PX + 1) * 64, 0, 0).width, 0)
+    assert_eq(rasterize_glyph(f, 2, 9223372036854775807, 0, 0).width, 0)
+}
+
+@test
+fn the_text_command_refuses_a_size_past_the_limit_at_parse_time() {
+    let big = parse_display_list("size 10 10\ntext 0 5 1025 0 #000000 B\n")
+    assert(big.error.contains("above the limit"), big.error)
+    let huge = parse_display_list("size 10 10\ntext 0 5 9223372036854775807 0 #000000 B\n")
+    assert(huge.error.contains("out of range"), huge.error)
+    assert_eq(parse_display_list("size 10 10\ntext 0 5 1024 0 #000000 B\n").error, "")
+}
+
+@test
+fn painting_text_at_the_largest_size_on_a_small_canvas_stays_on_the_canvas() {
+    let f = font_with([])
+    let mut l = display_list(12, 12, 0xFFFFFFFF)
+    // 1024 px per em: the box glyph B is 512 px square, covering the whole canvas from the baseline up.
+    l.items.push(DisplayItem::Text { x: 0, y: 12, size64: 1024 * 64, color: 0x000000FF, font: 0, text: "B" })
+    let fb = paint_with_fonts(l, [f])
+    assert_eq(fb.width, 12)
+    assert_eq(fb.pixels[0], 0x000000FF)
+    assert_eq(fb.pixels[11 * 12 + 11], 0x000000FF)
+}

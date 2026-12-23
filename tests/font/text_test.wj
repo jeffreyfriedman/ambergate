@@ -122,6 +122,7 @@ fn a_thousand_glyph_run_paints() {
 
 @test
 fn render_with_a_font_file_draws_the_text_command() {
+    assert(fs.create_dir_all(".cache").is_ok(), "the output folder can be created")
     let mut raw: Vec<u8> = []
     for b in build_test_font(false, false, true) {
         raw.push(b as u8)
@@ -132,7 +133,7 @@ fn render_with_a_font_file_draws_the_text_command() {
     assert_eq(out.status, 0)
     let png = match fs.read_bytes(".cache/font-test.png") {
         Ok(b) => b,
-        Err(e) => return,
+        Err(e) => { assert(false, "the PNG can be read back: ${e}"); return },
     }
     let mut bytes: Vec<int> = []
     for b in png {
