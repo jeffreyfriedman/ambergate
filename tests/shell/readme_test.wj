@@ -18,7 +18,9 @@ fn examples_in(text: string) -> Vec<Vec<string>> {
         if !line.contains(marker) { continue }
         let rest: Vec<string> = line.split("#").collect()
         let at = rest[0].find(marker).unwrap_or(0)
-        let command = rest[0][at as usize + marker.len()..].to_string().replace("`", "")
+        // A prose example ends at its closing backtick: the words after it are not arguments.
+        let tail = rest[0][at as usize + marker.len()..].to_string()
+        let command = tail.split("`").collect::<Vec<string>>()[0]
         let mut args: Vec<string> = []
         for word in command.trim().split(" ") {
             if word != "" { args.push(word.to_string()) }
@@ -47,4 +49,5 @@ fn test_examples_are_found_at_column_zero_indented_and_in_prose() {
     assert_eq(found.len() as int, 3)
     assert_eq(found[1][0], "bogus")
     assert_eq(found[2][0], "nope")
+    assert_eq(found[2].len() as int, 1)
 }

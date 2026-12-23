@@ -265,6 +265,8 @@ run_mutant tools/private_names_gate.wj "if tracker_at(c, i) {
                 return line_no" tracker-id-check-disabled tools/private_names_gate.wj
 # README examples: matching only a marker at column 0 lets an indented or prose example go unchecked.
 run_mutant tests/shell/readme_test.wj 'if !line.contains(marker) { continue }' 'if !line.starts_with(marker) { continue }' readme-indented-example-not-checked tests/shell/readme_test.wj
+# README examples: a prose example must end at its closing backtick, or the words after it become arguments.
+run_mutant tests/shell/readme_test.wj 'tail.split("`").collect::<Vec<string>>()[0]' 'tail' readme-prose-example-runs-past-backtick tests/shell/readme_test.wj
 # Outside-the-project refusal: the message must name the project directory, so an alias spelling can be told apart.
 run_mutant src/shell/extract_cmd.wj 'the project directory ${root})' 'the project directory)' outside-message-omits-project-directory tests/shell/file_boundary_test.wj
 # Markdown: adjacent struck runs must merge, or the output carries a four-tilde run that GFM pairs wrongly.
