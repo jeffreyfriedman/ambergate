@@ -66,7 +66,7 @@ pub fn type_for_path(path: string) -> string {
 
 /// The disk path a `file:` URL names: its percent-decoded path, minus the leading slash of a drive-letter path.
 /// None for a URL that is not a local file URL, including one with a foreign host.
-pub fn path_of_file_url(url: string) -> Option<string> {
+pub fn path_of_file_url(url: string) -> string? {
     match parse(url) {
         Err(_) => None,
         Ok(u) => {
@@ -115,7 +115,7 @@ fn url_of_real(real: string, dir: bool) -> string {
 /// A grant resolved to its real location. `safe` says the grant lies inside the program's own read capability, so
 /// resolving it cannot trip the runtime; a grant outside that (or the whole-disk root) stays as written. A grant
 /// that cannot be resolved (missing directory, link loop) is dropped, which grants nothing.
-fn resolve_grant(g: string, safe: bool) -> Option<string> {
+fn resolve_grant(g: string, safe: bool) -> string? {
     if !g.starts_with("file://") || g == "file:///" || !safe { return Some(g) }
     let path = match path_of_file_url(g) {
         Some(p) => p,

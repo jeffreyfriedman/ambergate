@@ -1,0 +1,90 @@
+// calc(), min(), max() and clamp() (CSS Values 4, section 10), evaluated against a 16px font and an 800 by 600 viewport.
+use crate::style::testkit::math_text
+
+fn m(t: string) -> string { math_text(t) }
+
+@test
+fn arithmetic_on_numbers_and_lengths() {
+    // 10.1: a number operand, the four operators, precedence and parentheses.
+    assert_eq(m("calc(1 + 2 * 3)"), "7")
+    assert_eq(m("calc((1 + 2) * 3)"), "9")
+    assert_eq(m("calc(10 / 4)"), "2.5")
+    assert_eq(m("calc(10px + 5px)"), "15px")
+    assert_eq(m("calc(10px - 15px)"), "-5px")
+    assert_eq(m("calc(2 * 10px)"), "20px")
+    assert_eq(m("calc(10px * 2)"), "20px")
+    assert_eq(m("calc(100px / 4)"), "25px")
+    assert_eq(m("calc(1px + 2px * 3)"), "7px")
+}
+
+@test
+fn mixed_units_fold_to_pixels() {
+    assert_eq(m("calc(1in + 4px)"), "100px")
+    assert_eq(m("calc(2em + 3px)"), "35px")
+    assert_eq(m("calc(1rem + 1em)"), "32px")
+    assert_eq(m("calc(10vw + 1px)"), "81px")
+    assert_eq(m("calc(10vh)"), "60px")
+}
+
+@test
+fn percentages_stay_symbolic() {
+    // 10.9.1: a percentage with a length is a mixed value resolved against the basis at layout.
+    assert_eq(m("calc(50% + 10px)"), "calc((10px + 50%))")
+    assert_eq(m("calc(100% - 20px)"), "calc((-20px + 100%))")
+    assert_eq(m("calc(50% * 2)"), "100%")
+    assert_eq(m("calc(10% + 5%)"), "15%")
+    assert_eq(m("calc(2 * (10px + 5%))"), "calc((20px + 10%))")
+}
+
+@test
+fn operators_need_whitespace_and_matching_types() {
+    // 10.2: + and - must be surrounded by whitespace; adding a number to a length is invalid.
+    assert_eq(m("calc(1px+2px)"), "INVALID")
+    assert_eq(m("calc(1px +2px)"), "INVALID")
+    assert_eq(m("calc(1px + 2)"), "INVALID")
+    assert_eq(m("calc(1px * 2px)"), "INVALID")
+    assert_eq(m("calc(1px / 2px)"), "INVALID")
+    assert_eq(m("calc(1px / 0)"), "INVALID")
+    assert_eq(m("calc(1 +)"), "INVALID")
+    assert_eq(m("calc()"), "INVALID")
+    assert_eq(m("calc(1px 2px)"), "INVALID")
+    assert_eq(m("calc(1foo)"), "INVALID")
+}
+
+@test
+fn nested_functions() {
+    assert_eq(m("calc(calc(1px + 2px) * 2)"), "6px")
+    assert_eq(m("calc(1px + (2px + (3px)))"), "6px")
+    assert_eq(m("calc(2 * pi)"), "6.283185")
+}
+
+@test
+fn min_max_clamp() {
+    // 10.4: comparison functions over numbers, lengths and, when the comparison depends on the percentage basis,
+    // kept as an expression.
+    assert_eq(m("min(10px, 5px, 20px)"), "5px")
+    assert_eq(m("max(10px, 5px, 20px)"), "20px")
+    assert_eq(m("clamp(10px, 5px, 20px)"), "10px")
+    assert_eq(m("clamp(10px, 15px, 20px)"), "15px")
+    assert_eq(m("clamp(10px, 50px, 20px)"), "20px")
+    assert_eq(m("clamp(30px, 15px, 20px)"), "30px")
+    assert_eq(m("min(1, 2)"), "1")
+    assert_eq(m("max(1em, 10px)"), "16px")
+    assert_eq(m("min(10px, 50%)"), "min(10px, 50%)")
+    assert_eq(m("clamp(1rem, 5%, 3rem)"), "max(16px, min(5%, 48px))")
+    assert_eq(m("min(10px, 2)"), "INVALID")
+    assert_eq(m("clamp(1px, 2px)"), "INVALID")
+    assert_eq(m("min()"), "INVALID")
+}
+
+@test
+fn deep_nesting_is_refused_not_crashed() {
+    let mut s = "1px"
+    let mut i = 0
+    while i < 60 { s = "calc(${s})"; i += 1 }
+    assert_eq(m(s), "INVALID")
+    let mut ok = "1px"
+    i = 0
+    while i < 10 { ok = "calc(${ok})"; i += 1 }
+    assert_eq(m(ok), "1px")
+}

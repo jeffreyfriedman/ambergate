@@ -1,0 +1,84 @@
+//! `ambergate layout <url-or-file> [--viewport WxH] [--allow <origin|file-url|fs.read=dir>]...`: fetch, parse, style,
+//! lay out, and print the box tree with each box's border box (x, y, w, h in px). The viewport defaults to 800x600.
+//! Author style comes from the page's `<style>` elements; linked sheets are not fetched yet.
+
+use crate::dom::document::Document
+use crate::dom::traverse::{descendant_text, get_elements_by_tag_name}
+use crate::html::parse::parse_document
+use crate::layout::dump::dump_tree
+use crate::layout::engine::layout_document
+use crate::ports::fetcher::Fetcher
+use crate::shell::extract_cmd::{ExtractResult, Decoder, fetch_page}
+use crate::style::sheet::{ORIGIN_AUTHOR, Sheet, compile_sheet}
+use crate::style::specified::compute_styles_in
+
+pub const LAYOUT_USAGE: string = "usage: ambergate layout <url-or-file> [--viewport WxH] [--allow <origin|file-url|fs.read=dir>]..."
+
+fn failure(text: string, status: int) -> ExtractResult {
+    ExtractResult { stdout: "", stderr: text, status: status }
+}
+
+/// A viewport `WxH` of two positive whole numbers, as (width, height), or None.
+pub fn parse_viewport(text: string) -> Option<(float, float)> {
+    let parts = text.split("x").collect()
+    if parts.len() != 2 { return None }
+    let w = parts[0].parse::<int>().unwrap_or(0)
+    let h = parts[1].parse::<int>().unwrap_or(0)
+    if w <= 0 || h <= 0 { return None }
+    Some((w as float, h as float))
+}
+
+/// Every `<style>` element's text as an author sheet, in document order.
+fn author_sheets(doc: Document, root: crate::dom::node::NodeId) -> Vec<Sheet> {
+    let mut out: Vec<Sheet> = []
+    for el in get_elements_by_tag_name(doc, root, "style") {
+        out.push(compile_sheet(descendant_text(doc, el), ORIGIN_AUTHOR))
+    }
+    out
+}
+
+/// The layout of an HTML text: the dump of its box tree for the viewport.
+pub fn layout_html(html: string, vw: float, vh: float) -> string {
+    let r = parse_document(html)
+    let sheets = author_sheets(r.dom, r.root)
+    let map = compute_styles_in(r.dom, r.root, sheets, vw, vh)
+    let tree = layout_document(r.dom, r.root, map, vw, vh)
+    dump_tree(r.dom, tree)
+}
+
+pub fn run_layout_in<F: Fetcher>(args: Vec<string>, inner: F, cwd: string, root: string, decoder: Decoder) -> ExtractResult {
+    let mut target = ""
+    let mut vw = 800.0
+    let mut vh = 600.0
+    let mut allow: Vec<string> = []
+    let mut i = 0
+    while i < args.len() as int {
+        let a = args[i]
+        if a == "--viewport" || a == "--allow" {
+            if i + 1 >= args.len() as int { return failure("ambergate layout: ${a} needs a value\n${LAYOUT_USAGE}", 2) }
+            if a == "--allow" { allow.push(args[i + 1]) } else {
+                match parse_viewport(args[i + 1]) {
+                    Some(v) => { vw = v.0; vh = v.1 },
+                    None => return failure("ambergate layout: --viewport needs WxH in whole pixels, such as 800x600", 2),
+                }
+            }
+            i += 2
+        } else if a.starts_with("--") {
+            return failure("ambergate layout: unknown option `${a}`\n${LAYOUT_USAGE}", 2)
+        } else if target == "" {
+            target = a
+            i += 1
+        } else {
+            return failure("ambergate layout: more than one target\n${LAYOUT_USAGE}", 2)
+        }
+    }
+    if target == "" { return failure(LAYOUT_USAGE, 2) }
+    let page = match fetch_page(target, allow, inner, cwd, root, decoder, "layout", LAYOUT_USAGE) {
+        Ok(p) => p,
+        Err(f) => return f,
+    }
+    if !page.kind.is_html() && !page.kind.is_xml() {
+        return failure("ambergate: ${page.response.url}: cannot lay out content type ${page.computed}", 1)
+    }
+    ExtractResult { stdout: layout_html(page.decoded, vw, vh), stderr: "", status: 0 }
+}

@@ -1,3 +1,24 @@
-//! Layout: builds the box tree from the DOM and computed styles, then runs block and inline flow (line breaking,
-//! floats) here, and hands flex and grid containers to the layout engine of windjammer-ui where it fits. Output is a
-//! fragment tree with geometry for every box.
+//! Layout: builds the box tree from the DOM and computed styles, then runs block flow here (inline flow, floats and
+//! flex follow), and hands flex and grid containers to the layout engine of windjammer-ui where it fits. Output is a
+//! box tree with geometry for every box.
+//!
+//! - `lstyle`: the computed values layout reads, gathered once per box.
+//! - `boxes`: the box tree (arena, parallel vectors, like the DOM) and its geometry.
+//! - `build`: box generation from the styled DOM: display none, block and inline boxes, anonymous block boxes
+//!   (CSS 2.1, 9.2.1.1) and the splitting of an inline box around a block (9.2.1.1, "block-in-inline").
+//! - `flow`: the margin-collapsing state of a block formatting context (CSS 2.1, 8.3.1).
+//! - `block`: block formatting context layout: widths and margins (10.3.3), heights (10.6.3), min and max (10.4,
+//!   10.7), collapsing margins.
+//! - `inline_run`: the inline content of a block as one unbroken line, with the text measure placeholder
+//!   (`text_measure`). Line breaking is a later change.
+//! - `dump`: the box tree as text, for the `layout` command and for tests.
+pub mod block
+pub mod boxes
+pub mod build
+pub mod dump
+pub mod engine
+pub mod flow
+pub mod inline_run
+pub mod lstyle
+pub mod testkit
+pub mod text_measure

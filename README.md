@@ -35,6 +35,7 @@ wj test --interpret                                   # run the test suite in th
 wj run --interpret --bin ambergate . version           # ambergate 0.1.0
 wj run --interpret --bin ambergate . parse-html tests/shell/fixtures/page.html
 wj run --interpret --bin ambergate . extract tests/shell/fixtures/page.html --format markdown   # or a URL; text|markdown|outline|json
+wj run --interpret --bin ambergate . layout tests/shell/fixtures/page.html --viewport 800x600   # box tree with x, y, w, h
 tools/fetch-conformance.sh                            # html5lib-tests and WPT subsets into .cache/
 ```
 

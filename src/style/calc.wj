@@ -1,0 +1,207 @@
+// calc(), min(), max() and clamp() (CSS Values 4, section 10): a recursive-descent parser over component values and
+// an evaluator in one pass. A result is either a <number> or a <length-percentage> (`Len`); a sum needs both sides
+// of one type, a product needs a number on at least one side, and a divisor must be a nonzero number. A percentage
+// stays symbolic inside the `Len`. Nesting is capped so a hostile value cannot exhaust the stack.
+use crate::css::chars::ascii_lower
+use crate::css::cv::CV
+use crate::css::token::Token
+use crate::style::len::{Len, clamp_len, lin, min_max, px_len}
+use crate::style::units::{Ctx, unit_px}
+
+const MAX_DEPTH: int = 32
+
+pub struct CalcVal {
+    pub is_num: bool,
+    pub n: float,
+    pub len: Len,
+}
+
+fn num_val(n: float) -> CalcVal { CalcVal { is_num: true, n: n, len: px_len(0.0) } }
+fn len_val(l: Len) -> CalcVal { CalcVal { is_num: false, n: 0.0, len: l } }
+
+// calc(...) with these arguments, or None when the expression is invalid.
+pub fn eval_calc(args: Vec<CV>, ctx: Ctx) -> Option<CalcVal> { eval_sum_all(args, ctx, 0) }
+
+// calc(), min(), max() or clamp() by (lowercase) name.
+pub fn eval_math(name: string, args: Vec<CV>, ctx: Ctx) -> Option<CalcVal> { eval_func(name, args, ctx, 0) }
+
+pub fn is_math_name(name: string) -> bool {
+    let n = ascii_lower(name)
+    n == "calc" || n == "min" || n == "max" || n == "clamp"
+}
+
+struct Parser {
+    items: Vec<CV>,
+    pos: int,
+    ctx: Ctx,
+}
+
+fn eval_sum_all(items: Vec<CV>, ctx: Ctx, depth: int) -> Option<CalcVal> {
+    if depth > MAX_DEPTH { return None }
+    let p = Parser { items: items, pos: 0, ctx: ctx }
+    let r = p.sum(depth)
+    p.skip_ws()
+    match r {
+        Some(v) => { if p.pos == p.items.len() as int { Some(v) } else { None } },
+        None => None,
+    }
+}
+
+fn eval_func(name: string, args: Vec<CV>, ctx: Ctx, depth: int) -> Option<CalcVal> {
+    if depth > MAX_DEPTH { return None }
+    let n = ascii_lower(name)
+    if n == "calc" { return eval_sum_all(args, ctx, depth + 1) }
+    let mut vals: Vec<CalcVal> = []
+    for part in split_commas(args) {
+        match eval_sum_all(part, ctx, depth + 1) {
+            Some(v) => vals.push(v),
+            None => return None,
+        }
+    }
+    if vals.len() == 0 { return None }
+    let want_num = vals[0].is_num
+    for v in vals { if v.is_num != want_num { return None } }
+    if n == "clamp" { if vals.len() != 3 { return None } } else if n != "min" && n != "max" { return None }
+    if want_num { return fold_numbers(n, vals) }
+    let mut lens: Vec<Len> = []
+    for v in vals { lens.push(v.len) }
+    if n == "clamp" { return Some(len_val(clamp_len(lens[0], lens[1], lens[2]))) }
+    Some(len_val(min_max(n, lens)))
+}
+
+fn fold_numbers(n: string, vals: Vec<CalcVal>) -> Option<CalcVal> {
+    if n == "clamp" {
+        let lo = vals[0].n
+        let hi = vals[2].n
+        let inner = if vals[1].n < hi { vals[1].n } else { hi }
+        return Some(num_val(if inner > lo { inner } else { lo }))
+    }
+    let mut best = vals[0].n
+    for v in vals {
+        if n == "min" { if v.n < best { best = v.n } } else { if v.n > best { best = v.n } }
+    }
+    Some(num_val(best))
+}
+
+fn split_commas(items: Vec<CV>) -> Vec<Vec<CV>> {
+    let mut parts: Vec<Vec<CV>> = []
+    let mut cur: Vec<CV> = []
+    for it in items {
+        let is_comma = match it { CV::Tok(t) => t.is_comma(), _ => false }
+        if is_comma { parts.push(cur); cur = [] } else { cur.push(it) }
+    }
+    parts.push(cur)
+    parts
+}
+
+impl Parser {
+    fn done(self) -> bool { self.pos >= self.items.len() as int }
+
+    // Skips whitespace; true when some was skipped.
+    fn skip_ws(self) -> bool {
+        let start = self.pos
+        while !self.done() && self.items[self.pos].is_whitespace() { self.pos += 1 }
+        self.pos > start
+    }
+
+    // The code point of the delimiter token at the cursor, or -1.
+    fn delim(self) -> int {
+        if self.done() { return -1 }
+        match self.items[self.pos] {
+            CV::Tok(t) => match t { Token::Delim(c) => c, _ => -1 },
+            _ => -1,
+        }
+    }
+
+    // sum = product (("+" | "-") product)*, with whitespace required on both sides of the operator.
+    fn sum(self, depth: int) -> Option<CalcVal> {
+        self.skip_ws()
+        let mut left = match self.product(depth) { Some(v) => v, None => return None }
+        loop {
+            let save = self.pos
+            let had_ws = self.skip_ws()
+            let d = self.delim()
+            if had_ws && (d == 43 || d == 45) {
+                self.pos += 1
+                if !self.skip_ws() { return None }
+                let right = match self.product(depth) { Some(v) => v, None => return None }
+                left = match add(left, right, if d == 43 { 1.0 } else { -1.0 }) { Some(v) => v, None => return None }
+            } else {
+                self.pos = save
+                break
+            }
+        }
+        Some(left)
+    }
+
+    // product = factor (("*" | "/") factor)*
+    fn product(self, depth: int) -> Option<CalcVal> {
+        let mut left = match self.factor(depth) { Some(v) => v, None => return None }
+        loop {
+            let save = self.pos
+            self.skip_ws()
+            let d = self.delim()
+            if d == 42 || d == 47 {
+                self.pos += 1
+                self.skip_ws()
+                let right = match self.factor(depth) { Some(v) => v, None => return None }
+                left = match mul_div(left, right, d == 47) { Some(v) => v, None => return None }
+            } else {
+                self.pos = save
+                break
+            }
+        }
+        Some(left)
+    }
+
+    fn factor(self, depth: int) -> Option<CalcVal> {
+        self.skip_ws()
+        if self.done() || depth > MAX_DEPTH { return None }
+        let it = self.items[self.pos]
+        self.pos += 1
+        match it {
+            CV::Tok(t) => self.leaf(t),
+            CV::Block { open, items } => {
+                if open != 40 { return None }
+                eval_sum_all(items, self.ctx, depth + 1)
+            },
+            CV::Func { name, args } => eval_func(name, args, self.ctx, depth + 1),
+        }
+    }
+
+    fn leaf(self, t: Token) -> Option<CalcVal> {
+        match t {
+            Token::Number { repr, value, is_int } => Some(num_val(value)),
+            Token::Percentage { repr, value, is_int } => Some(len_val(lin(0.0, value))),
+            Token::Dimension { repr, value, is_int, unit } => match unit_px(unit, self.ctx) {
+                Some(f) => Some(len_val(px_len(value * f))),
+                None => None,
+            },
+            Token::Ident(name) => {
+                let n = ascii_lower(name)
+                if n == "pi" { return Some(num_val(3.141592653589793)) }
+                if n == "e" { return Some(num_val(2.718281828459045)) }
+                None
+            },
+            _ => None,
+        }
+    }
+}
+
+fn add(a: CalcVal, b: CalcVal, sign: float) -> Option<CalcVal> {
+    if a.is_num != b.is_num { return None }
+    if a.is_num { return Some(num_val(a.n + sign * b.n)) }
+    Some(len_val(a.len.add(b.len, sign)))
+}
+
+fn mul_div(a: CalcVal, b: CalcVal, div: bool) -> Option<CalcVal> {
+    if div {
+        if !b.is_num || b.n == 0.0 { return None }
+        if a.is_num { return Some(num_val(a.n / b.n)) }
+        return Some(len_val(a.len.scale(1.0 / b.n)))
+    }
+    if a.is_num && b.is_num { return Some(num_val(a.n * b.n)) }
+    if a.is_num { return Some(len_val(b.len.scale(a.n))) }
+    if b.is_num { return Some(len_val(a.len.scale(b.n))) }
+    None
+}

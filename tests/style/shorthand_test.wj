@@ -1,0 +1,80 @@
+// Box shorthands (CSS 2.1 8.3 margin, 8.4 padding, 8.5.4 border-width/style/color, 8.5.4 border) expand to longhands
+// at parse time; CSS-wide keywords apply to every longhand (Cascade 4, 7.3). Edges are top, right, bottom, left.
+use crate::style::testkit::computed_of
+
+fn page() -> string { "<!DOCTYPE html><html><body><div id=a></div></body></html>" }
+
+fn on_a(css: string, prop: string) -> string { computed_of(page(), css, "a", prop) }
+
+fn edges(css: string, prefix: string, suffix: string) -> string {
+    let t = on_a(css, "${prefix}-top${suffix}")
+    let r = on_a(css, "${prefix}-right${suffix}")
+    let b = on_a(css, "${prefix}-bottom${suffix}")
+    let l = on_a(css, "${prefix}-left${suffix}")
+    "${t} ${r} ${b} ${l}"
+}
+
+@test
+fn margin_takes_one_to_four_values() {
+    assert_eq(edges("#a { margin: 1px }", "margin", ""), "1px 1px 1px 1px")
+    assert_eq(edges("#a { margin: 1px 2px }", "margin", ""), "1px 2px 1px 2px")
+    assert_eq(edges("#a { margin: 1px 2px 3px }", "margin", ""), "1px 2px 3px 2px")
+    assert_eq(edges("#a { margin: 1px 2px 3px 4px }", "margin", ""), "1px 2px 3px 4px")
+}
+
+@test
+fn padding_takes_one_to_four_values() {
+    assert_eq(edges("#a { padding: 5px 6px }", "padding", ""), "5px 6px 5px 6px")
+}
+
+@test
+fn a_later_longhand_overrides_the_shorthand() {
+    assert_eq(edges("#a { margin: 1px; margin-left: 9px }", "margin", ""), "1px 1px 1px 9px")
+    assert_eq(edges("#a { margin-left: 9px; margin: 1px }", "margin", ""), "1px 1px 1px 1px")
+}
+
+@test
+fn auto_margins_expand() {
+    assert_eq(on_a("#a { margin: 0 auto }", "margin-left"), "auto")
+}
+
+@test
+fn border_width_style_and_color_shorthands() {
+    assert_eq(edges("#a { border-style: solid; border-width: 1px 2px 3px 4px }", "border", "-width"), "1px 2px 3px 4px")
+    assert_eq(edges("#a { border-style: solid dashed }", "border", "-style"), "solid dashed solid dashed")
+}
+
+@test
+fn border_shorthand_sets_all_sides_and_resets_the_rest() {
+    assert_eq(edges("#a { border: 2px solid }", "border", "-width"), "2px 2px 2px 2px")
+    assert_eq(edges("#a { border: 2px solid }", "border", "-style"), "solid solid solid solid")
+    // Omitted parts reset to their initial values: the width falls back to medium (3px) once a style is given.
+    assert_eq(on_a("#a { border-width: 9px; border: solid }", "border-top-width"), "3px")
+}
+
+@test
+fn border_side_shorthand_touches_one_side() {
+    assert_eq(edges("#a { border-left: 5px solid }", "border", "-width"), "0px 0px 0px 5px")
+}
+
+@test
+fn css_wide_keyword_applies_to_every_longhand() {
+    assert_eq(edges("#a { margin: 7px } #a { margin: initial }", "margin", ""), "0px 0px 0px 0px")
+}
+
+@test
+fn a_wrong_value_count_drops_the_declaration() {
+    assert_eq(edges("#a { margin: 1px 2px 3px 4px 5px }", "margin", ""), "0px 0px 0px 0px")
+}
+
+@test
+fn var_in_a_shorthand_is_not_expanded() {
+    assert_eq(edges("#a { margin: var(--m) }", "margin", ""), "0px 0px 0px 0px")
+}
+
+@test
+fn border_with_a_multibyte_value_does_not_abort() {
+    // Backgrounds 3, 4: an unrecognized token is a color candidate, never a crash.
+    assert_eq(on_a("#a { border: 2px solid éx }", "border-top-width"), "2px")
+    assert_eq(on_a("#a { border: é }", "border-top-width"), "0px")
+}
