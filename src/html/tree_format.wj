@@ -1,5 +1,6 @@
 // The list of active formatting elements (WHATWG HTML 13.2.4.3): push with the Noah's Ark clause, clear back to
 // the last marker, and "reconstruct the active formatting elements". A none id in the list is a marker.
+use std::collections::HashSet
 use crate::dom::node::*
 use crate::html::tree_sites
 use crate::html::tree_insert
@@ -10,14 +11,25 @@ pub fn push_marker(tb: TreeBuilder) {
     tb.fmt.push(NodeId::none())
 }
 
-fn same_attrs(a: Vec<Attr>, b: Vec<Attr>) -> bool {
-    if a.len() != b.len() { return false }
-    for x in a {
-        let mut found = false
-        for y in b {
-            if x.local == y.local && x.value == y.value && x.ns == y.ns && x.prefix == y.prefix { found = true }
-        }
-        if !found { return false }
+// One attribute as a string that is equal exactly when namespace, prefix, name and value are equal (each part is
+// length-prefixed, so no value can imitate a boundary).
+fn attr_key(a: Attr) -> string {
+    "${a.ns.len()}:${a.ns}${a.prefix.len()}:${a.prefix}${a.local.len()}:${a.local}${a.value.len()}:${a.value}"
+}
+
+// The new element's attribute set, hashed once per push; each candidate is then checked with one lookup per
+// attribute instead of a pairwise comparison.
+fn attr_set(attrs: Vec<Attr>) -> HashSet<string> {
+    let mut set: HashSet<string> = HashSet::new()
+    for a in attrs { set.insert(attr_key(a)) }
+    set
+}
+
+fn matches_set(tb: TreeBuilder, set: HashSet<string>, count: int, attrs: Vec<Attr>) -> bool {
+    if attrs.len() as int != count { return false }
+    for a in attrs {
+        tb.step(tree_sites::FORMAT_PUSH)
+        if !set.contains(attr_key(a)) { return false }
     }
     true
 }
@@ -28,6 +40,8 @@ pub fn push_formatting(tb: TreeBuilder, el: NodeId) {
     let name = tb.dom.local_name(el)
     let ns = tb.dom.namespace(el)
     let attrs = tb.dom.attributes(el)
+    let set = attr_set(attrs)
+    let nattrs = attrs.len() as int
     let mut count = 0
     let mut earliest = -1
     let mut i = tb.fmt.len() as int - 1
@@ -35,7 +49,7 @@ pub fn push_formatting(tb: TreeBuilder, el: NodeId) {
         let e = tb.fmt[i]
         if e.is_none() { break }
         tb.step(tree_sites::FORMAT_PUSH)
-        if tb.dom.local_name(e) == name && tb.dom.namespace(e) == ns && same_attrs(tb.dom.attributes(e), attrs) {
+        if tb.dom.local_name(e) == name && tb.dom.namespace(e) == ns && matches_set(tb, set, nattrs, tb.dom.attributes(e)) {
             count += 1
             earliest = i
         }
