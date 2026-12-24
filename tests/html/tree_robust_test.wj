@@ -2,6 +2,7 @@
 // recursion on tree depth. The checks walk the tree iteratively.
 use crate::dom::node::*
 use crate::html::parse
+use crate::html::tree_sites
 
 fn depth_of_last_chain(r: parse::ParseResult, start: NodeId) -> int {
     let mut depth = 0
@@ -42,4 +43,20 @@ fn hundred_thousand_misnested_formatting_tags_run_in_linear_time() {
     let r = parse::parse_document(repeat("<b><i></b>", n / 3))
     assert(r.scan_steps < 40 * n, "scan steps ${r.scan_steps}")
     assert(r.tokens >= n - 3)
+}
+
+@test
+fn foster_parenting_without_a_template_open_does_not_scan_the_stack() {
+    // N open divs, a table, then N images: each image is foster parented. Looking for an open template on every
+    // insertion walked the whole stack (N * N steps); with no template open the scan is skipped.
+    let n = 2000
+    let r = parse::parse_document("${repeat("<div>", n)}<table>${repeat("<img>", n)}")
+    assert(r.site_steps[tree_sites::INSERT_LAST_KEY] < 8 * n, "insert scan steps ${r.site_steps[tree_sites::INSERT_LAST_KEY]}")
+    assert(r.scan_steps < 8 * n, "scan steps ${r.scan_steps}")
+}
+
+@test
+fn foster_parenting_still_finds_an_open_template() {
+    let r = parse::parse_document("<template><table><img>")
+    assert(r.site_steps[tree_sites::INSERT_LAST_KEY] > 0)
 }
