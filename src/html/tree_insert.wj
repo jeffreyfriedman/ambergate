@@ -40,7 +40,8 @@ pub fn place(tb: TreeBuilder) -> InsertLocation {
 pub fn place_for(tb: TreeBuilder, target: NodeId) -> InsertLocation {
     let mut loc = InsertLocation { parent: target, before: NodeId::none() }
     if tb.foster && is_table_part_key(tb.key_of(target)) {
-        let tmpl = last_key_index(tb, "template")
+        // No template open means no template scan: the common table case stays free of a whole-stack walk.
+        let tmpl = if tb.template_count == 0 { -1 } else { last_key_index(tb, "template") }
         let table = last_key_index(tb, "table")
         if tmpl >= 0 && (table < 0 || tmpl > table) {
             loc = InsertLocation { parent: tb.open[tmpl], before: NodeId::none() }
