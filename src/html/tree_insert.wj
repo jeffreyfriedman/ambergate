@@ -10,6 +10,12 @@ use crate::html::tree_stack
 use crate::html::tree_state::*
 use crate::html::tree_token::TbToken
 
+// The deepest element nesting the tree builder produces, counting html as depth 1. This is the browser convention
+// (the HTML standard sets no limit, and engines cap the parser's DOM depth at 512 so that recursive consumers of the
+// tree stay bounded). Past the cap an element is still created, pushed on the stack of open elements and balanced by
+// its end tag, but it is attached to the deepest allowed ancestor, so the tree itself never gets deeper.
+pub const MAX_DEPTH: int = 512
+
 fn is_table_part_key(k: string) -> bool {
     k == "table" || k == "tbody" || k == "tfoot" || k == "thead" || k == "tr"
 }
@@ -68,7 +74,10 @@ pub fn insert_html_element(tb: TreeBuilder, t: TbToken) -> NodeId {
 }
 
 pub fn insert_element_ns(tb: TreeBuilder, local: string, ns: string, attrs: Vec<Attr>) -> NodeId {
-    let loc = place(tb)
+    let mut loc = place(tb)
+    if tb.open.len() as int >= MAX_DEPTH && loc.parent.same(tb.current()) {
+        loc = InsertLocation { parent: tb.open[MAX_DEPTH - 2], before: NodeId::none() }
+    }
     let el = html_ops::insert_element(tb.dom, loc, ns, local, attrs)
     tree_stack::push_open(tb, el)
     el

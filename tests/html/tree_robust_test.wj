@@ -2,6 +2,7 @@
 // recursion on tree depth. The checks walk the tree iteratively.
 use crate::dom::node::*
 use crate::html::parse
+use crate::html::tree_insert
 
 fn depth_of_last_chain(r: parse::ParseResult, start: NodeId) -> int {
     let mut depth = 0
@@ -29,8 +30,8 @@ fn repeat(s: string, n: int) -> string {
 fn hundred_thousand_unclosed_divs_run_in_linear_time() {
     let n = 100000
     let r = parse::parse_document(repeat("<div>", n))
-    // html, body and the divs: one chain, built without recursion.
-    assert_eq(depth_of_last_chain(r, r.root), n + 2)
+    // html, body and the divs form one chain, built without recursion, and the tree is capped at MAX_DEPTH.
+    assert_eq(depth_of_last_chain(r, r.root), tree_insert::MAX_DEPTH)
     // Stack scans stay a small constant per token (a quadratic parser would reach billions here).
     assert(r.scan_steps < 4 * n, "scan steps ${r.scan_steps}")
     assert(r.tokens >= n)
