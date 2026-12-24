@@ -48,37 +48,64 @@ fn sorted_attrs(list: Vec<Attr>) -> Vec<Attr> {
     out
 }
 
+// Pushes `parent`'s children on the worklist so that they pop in document order.
+fn push_children(doc: Document, parent: NodeId, depth: int, nodes: Vec<NodeId>, depths: Vec<int>) {
+    let kids = doc.children(parent)
+    let mut i = kids.len() as int - 1
+    while i >= 0 {
+        nodes.push(kids[i])
+        depths.push(depth)
+        i -= 1
+    }
+}
+
 fn write_children(doc: Document, parent: NodeId, depth: int, lines: Vec<string>) {
-    for c in doc.children(parent) { write_node(doc, c, depth, lines) }
+    let mut nodes: Vec<NodeId> = []
+    let mut depths: Vec<int> = []
+    push_children(doc, parent, depth, nodes, depths)
+    write_worklist(doc, nodes, depths, lines)
 }
 
 fn write_node(doc: Document, id: NodeId, depth: int, lines: Vec<string>) {
-    let k = doc.kind(id)
-    let pad = indent(depth)
-    if k == ELEMENT_NODE {
-        lines.push("${pad}<${element_label(doc, id)}>")
-        for a in sorted_attrs(doc.attributes(id)) {
-            lines.push("${indent(depth + 1)}${attr_label(a)}=\"${a.value}\"")
-        }
-        let contents = doc.template_contents(id)
-        if contents.is_some() {
-            lines.push("${indent(depth + 1)}content")
-            write_children(doc, contents, depth + 2, lines)
-        }
-        write_children(doc, id, depth + 1, lines)
-    } else if k == TEXT_NODE {
-        lines.push("${pad}\"${doc.data(id)}\"")
-    } else if k == COMMENT_NODE {
-        lines.push("${pad}<!-- ${doc.data(id)} -->")
-    } else if k == PROCESSING_INSTRUCTION_NODE {
-        lines.push("${pad}<?${doc.local_name(id)} ${doc.data(id)}?>")
-    } else if k == DOCUMENT_TYPE_NODE {
-        let pub_id = doc.data(id)
-        let sys_id = doc.extras[id.index]
-        if pub_id.len() > 0 || sys_id.len() > 0 {
-            lines.push("${pad}<!DOCTYPE ${doc.local_name(id)} \"${pub_id}\" \"${sys_id}\">")
-        } else {
-            lines.push("${pad}<!DOCTYPE ${doc.local_name(id)}>")
+    let mut nodes: Vec<NodeId> = [id]
+    let mut depths: Vec<int> = [depth]
+    write_worklist(doc, nodes, depths, lines)
+}
+
+// Writes the nodes on the worklist and everything below them in document order. An explicit worklist replaces
+// recursion, so the nesting depth of the tree is not limited by the call stack.
+fn write_worklist(doc: Document, nodes: Vec<NodeId>, depths: Vec<int>, lines: Vec<string>) {
+    while nodes.len() > 0 {
+        let id = nodes.pop().unwrap_or(NodeId::none())
+        let depth = depths.pop().unwrap_or(0)
+        let k = doc.kind(id)
+        let pad = indent(depth)
+        if k == ELEMENT_NODE {
+            lines.push("${pad}<${element_label(doc, id)}>")
+            for a in sorted_attrs(doc.attributes(id)) {
+                lines.push("${indent(depth + 1)}${attr_label(a)}=\"${a.value}\"")
+            }
+            // The children pop after the template contents, so they are pushed first.
+            push_children(doc, id, depth + 1, nodes, depths)
+            let contents = doc.template_contents(id)
+            if contents.is_some() {
+                lines.push("${indent(depth + 1)}content")
+                push_children(doc, contents, depth + 2, nodes, depths)
+            }
+        } else if k == TEXT_NODE {
+            lines.push("${pad}\"${doc.data(id)}\"")
+        } else if k == COMMENT_NODE {
+            lines.push("${pad}<!-- ${doc.data(id)} -->")
+        } else if k == PROCESSING_INSTRUCTION_NODE {
+            lines.push("${pad}<?${doc.local_name(id)} ${doc.data(id)}?>")
+        } else if k == DOCUMENT_TYPE_NODE {
+            let pub_id = doc.data(id)
+            let sys_id = doc.extras[id.index]
+            if pub_id.len() > 0 || sys_id.len() > 0 {
+                lines.push("${pad}<!DOCTYPE ${doc.local_name(id)} \"${pub_id}\" \"${sys_id}\">")
+            } else {
+                lines.push("${pad}<!DOCTYPE ${doc.local_name(id)}>")
+            }
         }
     }
 }

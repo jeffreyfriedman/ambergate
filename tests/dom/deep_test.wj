@@ -1,0 +1,93 @@
+// Deep trees: cloning and serializing walk the tree with an explicit worklist, so depth is limited only by memory.
+use crate::dom::testkit
+use crate::dom::document::Document
+use crate::dom::node::*
+use crate::dom::clone
+use crate::dom::serialize
+use crate::dom::tree
+use crate::dom::attrs
+
+// A chain of `depth` nested elements under a fresh html document, linked directly (the checked insert walks the
+// ancestors on every call). Returns the outermost element and sets `leaf` through the returned pair's second id.
+fn chain(d: Document, doc: NodeId, depth: int) -> Vec<NodeId> {
+    let mut ends: Vec<NodeId> = []
+    let top = testkit::el(d, doc, "div")
+    let mut cur = top
+    let mut i = 1
+    while i < depth {
+        let n = testkit::el(d, doc, "div")
+        tree::link_before(d, cur.index, n.index, -1)
+        cur = n
+        i += 1
+    }
+    ends.push(top)
+    ends.push(cur)
+    ends
+}
+
+fn depth_below(d: Document, start: NodeId) -> int {
+    let mut depth = 1
+    let mut cur = start
+    loop {
+        let kids = d.children(cur)
+        if kids.len() == 0 { break }
+        cur = kids[0]
+        depth += 1
+    }
+    depth
+}
+
+@test
+fn deep_clone_of_a_long_chain() {
+    let mut d = Document::new()
+    let doc = testkit::html_doc(d)
+    let n = 1200000
+    let ends = chain(d, doc, n)
+    let c = testkit::must(clone::clone_node(d, ends[0], true))
+    assert(!c.same(ends[0]))
+    assert_eq(depth_below(d, c), n)
+}
+
+// Document order: attributes, then "content" and the template contents, then the element's own children.
+@test
+fn serialize_orders_template_contents_before_children_and_siblings_after() {
+    let mut d = Document::new()
+    let doc = testkit::html_doc(d)
+    let t = testkit::add(d, doc, testkit::el(d, doc, "template"))
+    testkit::must(attrs::set_attribute(d, t, "id", "t"))
+    testkit::add(d, t, testkit::el(d, doc, "i"))
+    let contents = d.template_contents(t)
+    let p = testkit::add(d, contents, testkit::el(d, doc, "p"))
+    testkit::add(d, p, testkit::txt(d, doc, "in"))
+    testkit::add(d, doc, d.new_comment(doc, "after"))
+    assert_eq(serialize::serialize_children(d, doc),
+        "| <template>\n|   id=\"t\"\n|   content\n|     <p>\n|       \"in\"\n|   <i>\n| <!-- after -->")
+}
+
+@test
+fn serialize_walks_a_deep_chain_in_order() {
+    let mut d = Document::new()
+    let doc = testkit::html_doc(d)
+    let n = 2000
+    let ends = chain(d, doc, n)
+    testkit::add(d, ends[1], testkit::txt(d, doc, "leaf"))
+    let text = serialize::serialize_node(d, ends[0])
+    let mut count = 0
+    for _line in text.split("\n") { count += 1 }
+    assert_eq(count, n + 1)
+    assert(text.ends_with("\"leaf\""))
+    assert(text.starts_with("| <div>\n|   <div>\n"))
+}
+
+@test
+fn clone_keeps_template_contents_order_for_a_deep_clone() {
+    let mut d = Document::new()
+    let doc = testkit::html_doc(d)
+    let t = testkit::add(d, doc, testkit::el(d, doc, "template"))
+    testkit::add(d, t, testkit::el(d, doc, "i"))
+    let contents = d.template_contents(t)
+    let p = testkit::add(d, contents, testkit::el(d, doc, "p"))
+    testkit::add(d, p, testkit::txt(d, doc, "in"))
+    let c = testkit::must(clone::clone_node(d, t, true))
+    assert_eq(serialize::serialize_node(d, c), serialize::serialize_node(d, t))
+}
