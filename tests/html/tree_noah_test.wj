@@ -1,0 +1,63 @@
+// Noah's Ark clause (WHATWG HTML 13.2.4.3): attribute sets are compared by hashing, so the work per candidate grows
+// with the attribute count, not with its square.
+use crate::html::parse
+use crate::html::tree_conformance::render_document
+use crate::html::tree_sites
+
+fn count_lines(tree: string, needle: string) -> int {
+    let mut n = 0
+    for line in tree.split("\n") {
+        if line.contains(needle) { n += 1 }
+    }
+    n
+}
+
+// `<b a0="x" a1="x" ... a{attrs-1}="v{k}">`: every attribute but the last is shared, so each earlier entry is a
+// candidate that matches on name and nearly all attributes, but never on the last one.
+fn wide_b(attrs: int, k: int) -> string {
+    let mut parts: Vec<string> = ["<b"]
+    let mut i = 0
+    while i < attrs - 1 {
+        parts.push(" a${i}=\"x\"")
+        i += 1
+    }
+    parts.push(" a${attrs - 1}=\"v${k}\">")
+    parts.join("")
+}
+
+@test
+fn identical_attributes_in_a_different_order_still_count_as_the_same_element() {
+    // The fourth identical <b> evicts the first, whatever the attribute order.
+    let tree = render_document("<p><b x=1 y=2><b y=2 x=1><b x=1 y=2><b y=2 x=1>t</p>u")
+    assert_eq(count_lines(tree, "<b>"), 4 + 3)
+}
+
+@test
+fn a_differing_attribute_value_is_not_the_same_element() {
+    let tree = render_document("<p><b x=1><b x=2><b x=1><b x=2>t</p>u")
+    assert_eq(count_lines(tree, "<b>"), 4 + 4)
+}
+
+@test
+fn a_differing_attribute_count_is_not_the_same_element() {
+    let tree = render_document("<p><b x=1><b x=1 y=2><b x=1><b x=1 y=2>t</p>u")
+    assert_eq(count_lines(tree, "<b>"), 4 + 4)
+}
+
+@test
+fn comparing_wide_attribute_sets_costs_one_lookup_per_attribute() {
+    // 24 formatting elements with 120 attributes each, all candidates for each other. A pairwise comparison costs
+    // about 120 * 120 / 2 steps per candidate; hashing costs 120.
+    let attrs = 120
+    let n = 24
+    let mut src = ""
+    let mut k = 0
+    while k < n {
+        src = "${src}${wide_b(attrs, k)}"
+        k += 1
+    }
+    let r = parse::parse_document(src)
+    let steps = r.site_steps[tree_sites::FORMAT_PUSH]
+    // About n * n / 2 candidates, each at most attrs + 1 steps.
+    assert(steps < n * n * (attrs + 2) / 2 + n * attrs, "format push steps ${steps}")
+}

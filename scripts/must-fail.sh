@@ -81,6 +81,7 @@ run_mutant src/extract/markdown.wj "code_span(if w.cell > 0 { flat.replace" "cod
 # HTML tree builder: each mutant must turn its focused test file red.
 run_mutant src/html/tree_adoption.wj "pub const OUTER_LOOP_LIMIT: int = 8" "pub const OUTER_LOOP_LIMIT: int = 9" adoption-outer-loop-limit tests/html/tree_adoption_test.wj
 run_mutant src/html/tree_adoption.wj "pub const OUTER_LOOP_LIMIT: int = 8" "pub const OUTER_LOOP_LIMIT: int = 7" adoption-outer-loop-limit-low tests/html/tree_adoption_test.wj
+run_mutant src/html/tree_format.wj "if !set.contains(attr_key(a)) { return false }" "let mut f = false; for q in attrs { tb.step(tree_sites::FORMAT_PUSH); if attr_key(q) == attr_key(a) && set.contains(attr_key(q)) { f = true } }; if !f { return false }" noahs-ark-pairwise-compare tests/html/tree_noah_test.wj
 run_mutant src/html/tree_insert.wj "loc = InsertLocation { parent: tb.dom.parent(tb.open[table]), before: tb.open[table] }" "loc = InsertLocation { parent: tb.dom.parent(tb.open[table]), before: NodeId::none() }" foster-parent-placement tests/html/tree_foster_test.wj
 run_mutant src/html/tree_insert.wj "if tb.template_count == 0 { -1 } else { last_key_index(tb, \"template\") }" "last_key_index(tb, \"template\")" foster-template-scan-always tests/html/tree_robust_test.wj
 run_mutant src/html/tree_insert.wj "if tb.foster && is_table_part_key(tb.key_of(target)) {" "if false && is_table_part_key(tb.key_of(target)) {" foster-parenting-disabled tests/html/tree_foster_test.wj
