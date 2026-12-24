@@ -24,4 +24,4 @@ mutation records into `Document.records` (feed for MutationObserver and the reco
 | `iter.wj` | NodeIterator, TreeWalker |
 | `serialize.wj` | html5lib tree-construction test format serializer |
 | `html_ops.wj` | Tree-builder operations: appropriate place, foster parenting, insert character, insert processing instruction, move children |
-| `testkit.wj` | fixture builders and the link-invariant checker used by `tests/dom/` |
+| `testkit.wj` | fixture builders, deep-chain builders and the link-invariant checker used by `tests/dom/` and `tests/slow/` |

@@ -30,26 +30,48 @@ fn clone_one(doc: Document, i: int, owner: NodeId) -> NodeId {
     c
 }
 
-fn clone_children(doc: Document, from: int, to: NodeId, owner: NodeId) {
-    let mut ch = doc.firsts[from]
-    while ch >= 0 {
-        let cc = clone_rec(doc, ch, owner, true)
+// Deep clone with an explicit stack of frames, so depth is limited by memory, not by the call stack. A frame is the
+// next source child still to copy, plus the copy that receives it and the document slot that owns the copies. Frames
+// are visited in the order of the recursive definition (a node, then its children, then its template contents, then
+// the next sibling), so copies are allocated in the same order.
+fn clone_rec(doc: Document, i: int, owner: NodeId, deep: bool) -> NodeId {
+    let root = clone_one(doc, i, owner)
+    if !deep { return root }
+    let own = if doc.kinds[i] == DOCUMENT_NODE { root } else { owner }
+    let mut next: Vec<int> = []
+    let mut into: Vec<NodeId> = []
+    let mut owners: Vec<NodeId> = []
+    push_frames(doc, i, root, own, next, into, owners)
+    while next.len() > 0 {
+        let top = next.len() - 1
+        let ch = next[top]
+        if ch < 0 {
+            next.pop()
+            into.pop()
+            owners.pop()
+            continue
+        }
+        let to = into[top]
+        let ow = owners[top]
+        next[top] = doc.nexts[ch]
+        let cc = clone_one(doc, ch, ow)
         tree::link_before(doc, to.index, cc.index, -1)
-        ch = doc.nexts[ch]
+        push_frames(doc, ch, cc, ow, next, into, owners)
     }
+    root
 }
 
-fn clone_rec(doc: Document, i: int, owner: NodeId, deep: bool) -> NodeId {
-    let c = clone_one(doc, i, owner)
-    let own = if doc.kinds[i] == DOCUMENT_NODE { c } else { owner }
-    if deep {
-        clone_children(doc, i, c, own)
-        // Template cloning steps: the contents are copied only for a deep clone.
-        if doc.kinds[i] == ELEMENT_NODE && doc.contents[i] >= 0 && doc.contents[c.index] >= 0 {
-            clone_children(doc, doc.contents[i], doc.id_at(doc.contents[c.index]), own)
-        }
+// Frames for the children of source slot `i` (copied into `c`), pushed so that the contents of a template, which are
+// copied only for a deep clone, come after its children.
+fn push_frames(doc: Document, i: int, c: NodeId, own: NodeId, next: Vec<int>, into: Vec<NodeId>, owners: Vec<NodeId>) {
+    if doc.kinds[i] == ELEMENT_NODE && doc.contents[i] >= 0 && doc.contents[c.index] >= 0 {
+        next.push(doc.firsts[doc.contents[i]])
+        into.push(doc.id_at(doc.contents[c.index]))
+        owners.push(own)
     }
-    c
+    next.push(doc.firsts[i])
+    into.push(c)
+    owners.push(own)
 }
 
 // Node.cloneNode. The copy is detached, in the original's document (a cloned Document is its own).

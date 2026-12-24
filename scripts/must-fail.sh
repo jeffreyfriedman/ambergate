@@ -1,15 +1,38 @@
 #!/bin/sh
 # Mutation gate: each mutant plants a bug in the DOM core, the HTML tree builder or the extraction stage and its
-# suite must turn red. The file is restored after every mutant.
-# Usage: [MUST_FAIL_ONLY=tests/html] scripts/must-fail.sh [wj-binary]
+# suite must turn red. The file is restored after every mutant. The gate fails closed: every test target is run once
+# unmutated first and must be green, and a mutant run that times out (exit 124) is INVALID, never "killed".
+# A mutant that breaks a run-time bound (an exponential or quadratic blowup) is listed with a sixth argument,
+# `timeout`: for it alone the suite timing out against a green baseline is the kill.
+# Usage: [MUST_FAIL_ONLY=tests/html] [MUST_FAIL_TIMEOUT=20] scripts/must-fail.sh [wj-binary]
 set -u
 WJ="${1:-wj}"
+TIMEOUT="${MUST_FAIL_TIMEOUT:-20}"
 cd "$(dirname "$0")/.." || exit 2
 FAIL=0
+CHECKED=" "
+BAD=" "
+# Runs a test target's unmutated baseline once; returns non-zero (and reports) when it is not green.
+baseline_ok() {
+    target="$1"
+    case "$CHECKED" in *" $target "*) return 0 ;; esac
+    case "$BAD" in *" $target "*) return 1 ;; esac
+    "$WJ" test --interpret -j 2 --timeout "$TIMEOUT" "$target" >/dev/null 2>&1
+    brc=$?
+    if [ "$brc" -ne 0 ]; then
+        echo "BASELINE $target: INVALID (unmutated suite exit $brc$([ "$brc" -eq 124 ] && echo ', timed out'); mutants on it prove nothing)"
+        BAD="$BAD$target "; FAIL=1; return 1
+    fi
+    CHECKED="$CHECKED$target "
+    return 0
+}
 run_mutant() {
-    file="$1"; from="$2"; to="$3"; name="$4"; target="${5:-tests/dom}"
+    file="$1"; from="$2"; to="$3"; name="$4"; target="${5:-tests/dom}"; kill_by="${6:-}"
     # MUST_FAIL_ONLY=tests/html runs just the mutants whose test target starts with that prefix.
     case "$target" in "${MUST_FAIL_ONLY:-}"*) ;; *) return ;; esac
+    if [ "$target" != "tools/private_names_gate.wj" ] && ! baseline_ok "$target"; then
+        echo "MUTANT $name: INVALID (baseline not green)"; return
+    fi
     cp "$file" "$file.orig"
     python3 - "$file" "$from" "$to" <<'PY'
 import sys
@@ -31,10 +54,18 @@ PY
         else
             echo "MUTANT $name: SURVIVED (self-test stayed green)"; FAIL=1
         fi
-    elif "$WJ" test --interpret -j 2 --timeout 20 "$target" >/dev/null 2>&1; then
-        echo "MUTANT $name: SURVIVED (suite stayed green)"; FAIL=1
     else
-        echo "MUTANT $name: killed"
+        "$WJ" test --interpret -j 2 --timeout "$TIMEOUT" "$target" >/dev/null 2>&1
+        rc=$?
+        if [ "$rc" -eq 0 ]; then
+            echo "MUTANT $name: SURVIVED (suite stayed green)"; FAIL=1
+        elif [ "$rc" -eq 124 ] && [ "$kill_by" = "timeout" ]; then
+            echo "MUTANT $name: killed (timeout; its test bounds the run time and the baseline is green)"
+        elif [ "$rc" -eq 124 ]; then
+            echo "MUTANT $name: INVALID (suite timed out, so no assertion caught it)"; FAIL=1
+        else
+            echo "MUTANT $name: killed"
+        fi
     fi
     mv "$file.orig" "$file"
 }
@@ -43,10 +74,9 @@ run_mutant tools/private_names_gate.wj "return !term.word || after >= hay.len()"
 run_mutant tools/private_names_gate.wj "let bounded = !term.word || pos == 0" "let bounded = true || pos == 0" word-flag-no-start-boundary tools/private_names_gate.wj
 run_mutant tools/private_names_gate.wj "let word = strings.starts_with(line, \"w!\")" "let word = false" word-flag-ignored tools/private_names_gate.wj
 run_mutant src/dom/tree.wj "doc.prevs[node] = last" "doc.prevs[node] = -1" append-prev-link
-run_mutant src/dom/tree.wj "doc.prevs[before] = node" "doc.prevs[before] = before" insert-before-prev-link
+run_mutant src/dom/tree.wj "doc.prevs[before] = node" "doc.prevs[before] = pr" insert-before-prev-link
 run_mutant src/dom/tree.wj "if last >= 0 { doc.nexts[last] = node }" "if last >= 0 { doc.nexts[last] = -1 }" append-next-link
-run_mutant src/dom/insert.wj "remove_node(doc, n, false)
-        if !node_document" "if !node_document" insert-skips-detach
+run_mutant src/dom/insert.wj "for n in nodes { remove_node(doc, n, true) }" "for n in nodes { }" insert-fragment-skips-detach
 run_mutant src/dom/insert.wj "traverse::is_host_including_inclusive_ancestor(doc, node, parent)" "traverse::is_inclusive_ancestor(doc, node, parent)" template-cycle-host-walk
 run_mutant src/dom/create.wj "if !names::is_valid_element_local_name(local)" "if !names::is_name(local)" create-element-old-name-rule
 run_mutant src/dom/attrs.wj "if !names::is_valid_attribute_local_name(qname)" "if !names::is_name(qname)" set-attribute-old-name-rule
@@ -58,6 +88,8 @@ run_mutant src/dom/iter.wj " || parent.same(self.current) { return NodeId::none(
 run_mutant src/dom/insert.wj "tree::queue_child_list(doc, parent, added, removed, prev, reference)" "tree::queue_child_list(doc, parent, added, removed, prev, NodeId::none())" replace-child-record-next-sibling
 run_mutant src/dom/serialize.wj "if pub_id.len() > 0 || sys_id.len() > 0 {" "if pub_id.len() > 0 {" doctype-system-id-only
 run_mutant src/dom/names.wj "if element { is_valid_element_local_name(local) } else" "if false { is_valid_element_local_name(local) } else" extract-element-uses-attribute-rule
+run_mutant src/dom/serialize.wj "push_children(doc, contents, depth + 2, nodes, depths)" "push_children(doc, contents, depth + 1, nodes, depths)" serialize-template-contents-depth tests/dom/deep_test.wj
+run_mutant src/dom/clone.wj "tree::link_before(doc, to.index, cc.index, -1)" "tree::link_before(doc, to.index, cc.index, doc.firsts[to.index])" clone-reverses-children tests/dom/clone_test.wj
 run_mutant src/extract/text.wj "self.pending_space = true" "self.pending_space = false" text-drops-whitespace-collapse tests/extract/text_test.wj
 run_mutant src/extract/text.wj "if t == \"p\" { out.require(2) } else if html::is_block(t) { out.require(1) }
 " "if html::is_block(t) { out.require(1) }
@@ -109,7 +141,7 @@ run_mutant src/fuzz/minimize.wj 'checks += 1
 run_mutant src/fuzz/rng.wj '(self.src.next_u31() / 64) % n' 'self.src.next_u31() % 4' fuzz-rng-loses-range tests/fuzz
 run_mutant src/fuzz/casefile.wj 'let input = text[at + 5..]' 'let input = text[at + 4..]' fuzz-casefile-input-offset tests/fuzz
 run_mutant src/extract/markdown.wj 'if strike_depth == 0 {' 'if true {' markdown-nested-strike-fence tests/fuzz
-run_mutant src/css/serialize.wj '"#${serialize_name(value, is_id)}"' '"#${serialize_name(value, false)}"' css-id-hash-start-escape tests/css
+run_mutant src/css/serialize.wj '"#${serialize_name(value, is_id)}"' '"#${serialize_name(value, false)}"' css-id-hash-start-escape tests/css/serialize_pairs_test.wj
 # The step budget: a new quadratic scan must fail the run even with known.txt in force (known.txt covers no site that
 # deep nesting uses), whether it reports no site or borrows the name of a site that is listed elsewhere.
 run_mutant src/html/tree_stack.wj 'tb.keys.push(key)
@@ -141,7 +173,7 @@ run_mutant src/style/matcher.wj "let mut ci = mode == CASE_INSENSITIVE" "let mut
 run_mutant src/style/matcher.wj "if rel == COMB_CHILD { return traverse::parent_element(doc, cur).same(anchor) }" "if rel == COMB_CHILD { return true }" selector-has-child-anchor tests/style/match_test.wj
 run_mutant src/style/matcher.wj "if cx.rel == COMB_NEXT && !sibling_comb_after(cx, -1) { return (false, steps) }" "" selector-has-next-sibling-reaches-all-siblings tests/style/review_test.wj
 run_mutant src/style/matcher.wj "if doc.is_document(ctx.scope) { return doc.parent(el).same(ctx.scope) }" "if doc.is_document(ctx.scope) { return false }" selector-scope-document-query tests/style/review_test.wj
-run_mutant src/style/matcher.wj "if comb == COMB_DESCENDANT { return (false, steps) }" "" selector-descendant-exhaustion-not-global tests/style/steps_test.wj
+run_mutant src/style/matcher.wj "if comb == COMB_DESCENDANT { return (false, steps) }" "" selector-descendant-exhaustion-not-global tests/style/steps_test.wj timeout
 run_mutant src/style/matcher.wj "                    if comb == COMB_DESCENDANT { return (false, steps) }
 " "" selector-descendant-retry-exhaustion-not-global tests/style/steps_test.wj
 run_mutant src/style/matcher.wj "have == ascii_lower(want)" "ascii_lower(have) == ascii_lower(want)" selector-element-name-lowercases-both-sides tests/style/review_test.wj
@@ -276,9 +308,9 @@ run_mutant tests/shell/readme_test.wj 'tail.split("`").collect::<Vec<string>>()[
 # Outside-the-project refusal: the message must name the project directory, so an alias spelling can be told apart.
 run_mutant src/shell/extract_cmd.wj 'the project directory ${root})' 'the project directory)' outside-message-omits-project-directory tests/shell/file_boundary_test.wj
 # Selector query memo: not recording the answers makes `html div` over a deep chain quadratic again.
-run_mutant src/style/matcher.wj "    for idx in path { memo.known[j][idx] = mark }" "" query-memo-answers-not-recorded tests/style/query_perf_test.wj
+run_mutant src/style/matcher.wj "    for idx in path { memo.known[j][idx] = mark }" "" query-memo-answers-not-recorded tests/style/query_perf_test.wj timeout
 # Selector query memo: a memo that is never pure sends every query down the quadratic chain walk; the step counts (not the timer) must see it.
-run_mutant src/style/matcher.wj "    let mut pure = cx.rel == COMB_NONE && n >= 2" "    let mut pure = false" query-memo-never-pure tests/style/query_perf_test.wj
+run_mutant src/style/matcher.wj "    let mut pure = cx.rel == COMB_NONE && n >= 2" "    let mut pure = false" query-memo-never-pure tests/style/query_perf_test.wj timeout
 # Markdown: adjacent struck runs must merge, or the output carries a four-tilde run that GFM pairs wrongly.
 run_mutant src/extract/md_writer.wj 'self.strike_end == self.cur.len() as int && self.cur.ends_with("~~")' 'false' markdown-adjacent-strikes-not-merged tests/extract/markdown_test.wj
 # Tilde oracle: skipping `<...>` link destinations only to the first `)` flags a tilde run inside a correct destination.
@@ -295,7 +327,7 @@ run_mutant src/font/scan.wj "acc_add(acc, base, stride, c, dyv * (SUB - xm))" "a
 run_mutant src/font/ttf.wj "if u16_at(d, end_codes + mid * 2) < cp { lo = mid + 1 } else { hi = mid }" "if u16_at(d, end_codes + mid * 2) <= cp { lo = mid + 1 } else { hi = mid }" font-cmap-segment-search-skips-end-code tests/font/font_test.wj
 # Fonts: contour ends must strictly increase and the shared component budget must hold.
 run_mutant src/font/outline.wj "if ends[c2] <= ends[c2 - 1] { return }" "if ends[c2] < ends[c2 - 1] { return }" font-contour-ends-not-strict tests/font/hostile_test.wj
-run_mutant src/font/outline.wj "if budget[0] > MAX_COMPONENTS {" "if budget[0] > 100000000 {" font-component-budget-unbounded tests/font/hostile_test.wj
+run_mutant src/font/outline.wj "if budget[0] > MAX_COMPONENTS {" "if budget[0] > 100000000 {" font-component-budget-unbounded tests/font/hostile_test.wj timeout
 # Fonts: the total point count across components is capped, not only each glyph.
 run_mutant src/font/outline.wj "    if budget[1] > MAX_POINTS {" "    if false {" font-total-points-uncapped tests/font/hostile_test.wj
 # Image decoding: the Paeth tie-break, the Adam7 pass origins and the sample scaling must each turn the independent PNG fixtures red.
