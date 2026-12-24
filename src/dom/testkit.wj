@@ -2,6 +2,7 @@
 use crate::dom::document::Document
 use crate::dom::node::*
 use crate::dom::insert
+use crate::dom::tree
 
 pub fn html_doc(d: Document) -> NodeId { d.new_document(true) }
 
@@ -77,4 +78,34 @@ pub fn some<T>(o: Option<T>) -> T {
         Some(v) => v,
         None => panic("some: unexpected None"),
     }
+}
+
+// A chain of `depth` nested elements under a fresh html document, linked directly (the checked insert walks the
+// ancestors on every call). Returns the outermost and the innermost element.
+pub fn chain(d: Document, doc: NodeId, depth: int) -> Vec<NodeId> {
+    let mut ends: Vec<NodeId> = []
+    let top = el(d, doc, "div")
+    let mut cur = top
+    let mut i = 1
+    while i < depth {
+        let n = el(d, doc, "div")
+        tree::link_before(d, cur.index, n.index, -1)
+        cur = n
+        i += 1
+    }
+    ends.push(top)
+    ends.push(cur)
+    ends
+}
+
+pub fn depth_below(d: Document, start: NodeId) -> int {
+    let mut depth = 1
+    let mut cur = start
+    loop {
+        let kids = d.children(cur)
+        if kids.len() == 0 { break }
+        cur = kids[0]
+        depth += 1
+    }
+    depth
 }

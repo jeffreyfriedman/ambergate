@@ -1,0 +1,16 @@
+// Cloning a very long chain: 1.2 million nested elements, deeper than any call stack. It needs about a minute of
+// interpreter time, so it lives apart from tests/dom, whose mutants run under scripts/must-fail.sh's 20 second timeout.
+use crate::dom::testkit
+use crate::dom::document::Document
+use crate::dom::clone
+
+@test
+fn deep_clone_of_a_million_node_chain() {
+    let mut d = Document::new()
+    let doc = testkit::html_doc(d)
+    let n = 1200000
+    let ends = testkit::chain(d, doc, n)
+    let c = testkit::must(clone::clone_node(d, ends[0], true))
+    assert(!c.same(ends[0]))
+    assert_eq(testkit::depth_below(d, c), n)
+}
