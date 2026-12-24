@@ -35,6 +35,7 @@ No global state: one `Tokenizer` value owns everything.
 | `tree_sets.wj` | Special, formatting, scope-boundary and implied-end sets |
 | `tree_state.wj` | `TreeBuilder` and the insertion-mode constants |
 | `tree_stack.wj` | Stack of open elements: push/pop, scope checks, implied end tags, clear-back-to helpers |
+| `tree_depth.wj` | End-of-parse pass that enforces the 512-deep nesting cap on whatever path attached a node (adoption agency, template contents) |
 | `tree_insert.wj` | Appropriate place (foster parenting, template contents), element, text and comment insertion, RCDATA/RAWTEXT/script entry |
 | `tree_format.wj` | Active formatting elements: markers, Noah's Ark, reconstruction |
 | `tree_adoption.wj` | The adoption agency algorithm |

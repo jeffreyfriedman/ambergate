@@ -1,5 +1,7 @@
-// Nesting depth cap: elements never nest deeper than tree_insert::MAX_DEPTH in the tree, however deep the markup,
-// and a very deep document parses without recursion. The checks walk the tree iteratively.
+// Nesting depth cap: elements never nest deeper than tree_insert::MAX_DEPTH in the tree, however deep the markup and
+// however the tree builder attached them (insertion at the current node, the adoption agency's reparenting, template
+// contents), and a very deep document parses without recursion. A template element and its contents count as one
+// level. The checks walk the tree iteratively.
 use crate::dom::node::*
 use crate::html::parse
 use crate::html::tree_insert
@@ -36,12 +38,44 @@ fn max_element_depth(r: parse::ParseResult) -> int {
         let n = nodes.pop().unwrap_or(NodeId::none())
         let d = depths.pop().unwrap_or(0)
         if d > best && r.dom.kind(n) == ELEMENT_NODE { best = d }
+        let contents = r.dom.template_contents(n)
+        if contents.is_some() {
+            nodes.push(contents)
+            depths.push(d)
+        }
         for c in r.dom.children(n) {
             nodes.push(c)
-            depths.push(d + 1)
+            depths.push(if r.dom.kind(c) == ELEMENT_NODE { d + 1 } else { d })
         }
     }
     best
+}
+
+// How many elements named `local` are in the tree (template contents included).
+fn count_elements(r: parse::ParseResult, local: string) -> int {
+    let mut nodes: Vec<NodeId> = [r.root]
+    let mut count = 0
+    while nodes.len() > 0 {
+        let n = nodes.pop().unwrap_or(NodeId::none())
+        if r.dom.is_html_element(n, local) { count += 1 }
+        let contents = r.dom.template_contents(n)
+        if contents.is_some() { nodes.push(contents) }
+        for c in r.dom.children(n) { nodes.push(c) }
+    }
+    count
+}
+
+// Whether any template element has a child of its own: the parser must put everything in the contents fragment.
+fn template_has_direct_child(r: parse::ParseResult) -> bool {
+    let mut nodes: Vec<NodeId> = [r.root]
+    while nodes.len() > 0 {
+        let n = nodes.pop().unwrap_or(NodeId::none())
+        if r.dom.is_html_element(n, "template") && r.dom.children(n).len() > 0 { return true }
+        let contents = r.dom.template_contents(n)
+        if contents.is_some() { nodes.push(contents) }
+        for c in r.dom.children(n) { nodes.push(c) }
+    }
+    false
 }
 
 @test
@@ -78,4 +112,57 @@ fn ten_thousand_deep_nested_tables_and_formatting_parse_without_overflow() {
     let n = 10000
     let r = parse::parse_document("${repeat("<table><td><b>", n / 10)}${repeat("<i>", n)}")
     assert(max_element_depth(r) <= tree_insert::MAX_DEPTH + 2)
+}
+
+@test
+fn a_template_at_the_cap_keeps_its_children_in_its_contents() {
+    // html, body and 508 divs put the template at depth 511; the div inside it is at 512, so its span is past the cap.
+    let r = parse::parse_document("${repeat("<div>", tree_insert::MAX_DEPTH - 4)}<template><div><span>x</span></div></template>")
+    assert(!template_has_direct_child(r), "a template element has children of its own")
+    assert(max_element_depth(r) <= tree_insert::MAX_DEPTH)
+    assert_eq(count_elements(r, "span"), 1)
+    assert_eq(count_elements(r, "div"), tree_insert::MAX_DEPTH - 3)
+}
+
+@test
+fn a_template_just_below_the_cap_keeps_its_children_in_its_contents() {
+    for k in [6, 5, 3, 2] {
+        let r = parse::parse_document("${repeat("<div>", tree_insert::MAX_DEPTH - k)}<template><div><span>x</span></div></template>")
+        assert(!template_has_direct_child(r), "template at ${k}: children of its own")
+        assert(max_element_depth(r) <= tree_insert::MAX_DEPTH)
+        assert_eq(count_elements(r, "span"), 1)
+    }
+}
+
+@test
+fn the_adoption_agency_cannot_nest_past_the_cap() {
+    let n = 3000
+    let a = parse::parse_document(repeat("<a><div>", n))
+    assert(max_element_depth(a) <= tree_insert::MAX_DEPTH, "a/div depth ${max_element_depth(a)}")
+    assert_eq(count_elements(a, "div"), n)
+    let nobr = parse::parse_document(repeat("<nobr><div>", n))
+    assert(max_element_depth(nobr) <= tree_insert::MAX_DEPTH, "nobr/div depth ${max_element_depth(nobr)}")
+    assert_eq(count_elements(nobr, "div"), n)
+}
+
+@test
+fn adoption_agency_end_tags_past_the_cap_stay_within_the_cap() {
+    let r = parse::parse_document("${repeat("<div>", 600)}${repeat("<b><div>x</b>", 200)}")
+    assert(max_element_depth(r) <= tree_insert::MAX_DEPTH, "depth ${max_element_depth(r)}")
+    assert_eq(count_elements(r, "div"), 800)
+}
+
+@test
+fn nested_templates_cannot_nest_past_the_cap() {
+    let n = 2000
+    let r = parse::parse_document(repeat("<template>", n))
+    assert(max_element_depth(r) <= tree_insert::MAX_DEPTH, "template depth ${max_element_depth(r)}")
+    assert(!template_has_direct_child(r), "a template element has children of its own")
+    assert_eq(count_elements(r, "template"), n)
+}
+
+@test
+fn a_deep_fragment_is_capped_too() {
+    let r = parse::parse_fragment(repeat("<a><div>", 1500), "http://www.w3.org/1999/xhtml", "div")
+    assert(max_element_depth(r) <= tree_insert::MAX_DEPTH - 1, "fragment depth ${max_element_depth(r)}")
 }

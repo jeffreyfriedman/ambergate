@@ -5,6 +5,7 @@ use crate::dom::html_ops
 use crate::dom::node::*
 use crate::html::core::Tokenizer
 use crate::html::state::State
+use crate::html::tree_depth
 use crate::html::tree_driver
 use crate::html::tree_reset
 use crate::html::tree_select
@@ -25,6 +26,7 @@ pub struct ParseResult {
 }
 
 fn finish(tb: TreeBuilder, root: NodeId) -> ParseResult {
+    tree_depth::enforce(tb.dom, tb.doc)
     tree_select::update_selected_content(tb.dom, root)
     let mut errors: Vec<string> = []
     for e in tb.tok.parse_errors() { errors.push(e.code) }

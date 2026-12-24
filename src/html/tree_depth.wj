@@ -1,0 +1,45 @@
+// The nesting depth guarantee (browsers cap the parser's DOM depth at 512 so that recursive consumers of the tree stay
+// bounded; the HTML standard sets no limit). Elements are attached in several places: insertion at the current node,
+// the adoption agency's reparenting, template contents. `tree_insert` caps the common path as it goes; this pass is
+// the single chokepoint that makes the guarantee hold for the finished tree whatever path built it. Depth counts
+// elements from the Document down, html being 1, and a template element and its contents count as one level. An
+// element that would sit deeper is moved, with its subtree, to the end of the element at depth MAX_DEPTH - 1 above it
+// (that element's template contents when it is a template), and the pass repeats for what it moved. Iterative.
+use crate::dom::document::Document
+use crate::dom::html_ops
+use crate::dom::node::*
+use crate::html::tree_insert::MAX_DEPTH
+
+// Where children of `anchor` go: a template element's contents, otherwise the element itself.
+fn attach_parent(dom: Document, anchor: NodeId) -> NodeId {
+    if dom.is_html_element(anchor, "template") { dom.template_contents(anchor) } else { anchor }
+}
+
+pub fn enforce(dom: Document, doc: NodeId) {
+    let mut nodes: Vec<NodeId> = [doc]
+    let mut depths: Vec<int> = [0]
+    let mut anchors: Vec<NodeId> = [NodeId::none()]
+    while nodes.len() > 0 {
+        let n = nodes.pop().unwrap_or(NodeId::none())
+        let d = depths.pop().unwrap_or(0)
+        let mut anchor = anchors.pop().unwrap_or(NodeId::none())
+        if dom.is_element(n) && d == MAX_DEPTH - 1 { anchor = n }
+        let contents = dom.template_contents(n)
+        if contents.is_some() {
+            nodes.push(contents)
+            depths.push(d)
+            anchors.push(anchor)
+        }
+        for c in dom.children(n) {
+            let mut cd = d
+            if dom.is_element(c) { cd = d + 1 }
+            if cd > MAX_DEPTH {
+                html_ops::insert_at(dom, InsertLocation { parent: attach_parent(dom, anchor), before: NodeId::none() }, c)
+                cd = MAX_DEPTH
+            }
+            nodes.push(c)
+            depths.push(cd)
+            anchors.push(anchor)
+        }
+    }
+}
